@@ -1,0 +1,27 @@
+[
+  {
+    "Author": "Wardrobe",
+    "Name": "Wardrobe Bridge",
+    "InternalName": "WardrobeBridge",
+    "Punchline": "Local bridge between the Wardrobe desktop app and Penumbra.",
+    "Description": "Exposes a localhost HTTP API so the Wardrobe desktop app can list and toggle Penumbra mods.",
+    "AssemblyVersion": "0.1.0.0",
+    "TestingAssemblyVersion": "0.1.0.0",
+    "RepoUrl": "https://github.com/juush/wardrobe-bridge",
+    "ApplicableVersion": "any",
+    "DalamudApiLevel": 15,
+    "TestingDalamudApiLevel": 15,
+    "IsHide": "False",
+    "IsTestingExclusive": "False",
+    "DownloadCount": 0,
+    "LastUpdate": 0,
+    "DownloadLinkInstall": "https://github.com/juush/wardrobe-bridge/releases/latest/download/latest.zip",
+    "DownloadLinkUpdate": "https://github.com/juush/wardrobe-bridge/releases/latest/download/latest.zip",
+    "DownloadLinkTesting": "https://github.com/juush/wardrobe-bridge/releases/latest/download/latest.zip",
+    "Tags": [
+      "wardrobe",
+      "penumbra",
+      "bridge"
+    ]
+  }
+]

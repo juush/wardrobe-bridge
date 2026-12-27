@@ -1,0 +1,30 @@
+using Dalamud.Configuration;
+using Dalamud.Plugin;
+
+namespace WardrobeBridge;
+
+[Serializable]
+public sealed class Configuration : IPluginConfiguration
+{
+    public int Version { get; set; } = 1;
+
+    /// <summary>Port the local HTTP bridge listens on. Must match Wardrobe Settings.</summary>
+    public int Port { get; set; } = 5731;
+
+    /// <summary>Penumbra collection to toggle mods in. Empty = the game's current collection.</summary>
+    public string? Collection { get; set; }
+
+    /// <summary>
+    /// The Penumbra plugin config folder (contains mod_filesystem/organization.json and mod_data.db).
+    /// Empty = detect it next to WardrobeBridge's own config folder.
+    /// </summary>
+    public string? PenumbraConfigDir { get; set; }
+
+    /// <summary>
+    /// Duplicate groups the user chose to ignore. Each entry is the sorted list of mod directory
+    /// names in the group (joined with '|'), so the group isn't reported again unless it changes.
+    /// </summary>
+    public List<string> IgnoredDuplicateGroups { get; set; } = new();
+
+    public void Save(IDalamudPluginInterface pi) => pi.SavePluginConfig(this);
+}

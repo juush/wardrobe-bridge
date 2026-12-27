@@ -1,0 +1,14 @@
+# build output
+bin/
+obj/
+
+# user / IDE
+*.user
+*.suo
+.vs/
+.idea/
+.vscode/
+
+# local / secrets
+*.log
+.env*

@@ -1,0 +1,15 @@
+<Project Sdk="Dalamud.NET.Sdk/15.0.0">
+
+  <PropertyGroup>
+    <Version>0.1.0</Version>
+    <AssemblyName>WardrobeBridge</AssemblyName>
+    <RootNamespace>WardrobeBridge</RootNamespace>
+    <Authors>Wardrobe</Authors>
+    <Description>Local HTTP bridge between the Wardrobe desktop app and Penumbra.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Penumbra.Api" Version="5.19.2" />
+  </ItemGroup>
+
+</Project>
