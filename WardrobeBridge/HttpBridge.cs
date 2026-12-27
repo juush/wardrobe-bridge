@@ -100,7 +100,7 @@ public sealed class HttpBridge : IDisposable
         Dictionary<string, string> Headers,
         string Body);
 
-    private sealed record HttpResponse(int Status, object Payload);
+    private sealed record HttpResponse(int Status, object Payload, string ContentType = "application/json");
 
     private async Task HandleAsync(TcpClient client, CancellationToken ct)
     {
@@ -129,7 +129,7 @@ public sealed class HttpBridge : IDisposable
                     LogRing.Warn($"Request failed: {e.Message}");
                     resp = new(500, new { error = e.Message });
                 }
-                await WriteResponseAsync(stream, resp.Status, resp.Payload, ct).ConfigureAwait(false);
+                await WriteResponseAsync(stream, resp.Status, resp.Payload, resp.ContentType, ct).ConfigureAwait(false);
             }
             catch (Exception) when (ct.IsCancellationRequested)
             {
@@ -261,6 +261,8 @@ public sealed class HttpBridge : IDisposable
             return new(200, new { result = _lastDuplicateResult });
         if (req.Method == "GET" && req.Path == "/mods/detail")
             return HandleModDetail(req);
+        if (req.Method == "GET" && req.Path == "/mods/image")
+            return HandleModImage(req);
         if (req.Method == "POST" && req.Path == "/mods/enabled")
             return HandleSetEnabled(req);
         if (req.Method == "POST" && req.Path == "/mods/setting")
@@ -277,6 +279,10 @@ public sealed class HttpBridge : IDisposable
             return HandleMoveMod(req);
         if (req.Method == "POST" && req.Path == "/mods/copy")
             return HandleCopyMod(req);
+        if (req.Method == "POST" && req.Path == "/mods/add")
+            return HandleAddMod(req);
+        if (req.Method == "POST" && req.Path == "/mods/install")
+            return HandleInstallMod(req);
         if (req.Method == "POST" && req.Path == "/mods/trash")
             return HandleTrashMods(req);
         if (req.Method == "POST" && req.Path == "/trash/empty")
@@ -428,6 +434,50 @@ public sealed class HttpBridge : IDisposable
                 copies.Add(copy);
             }
             return new(200, new { copies, folders = _folders.List(), mods = Mods(json.Value<string>("collection")) });
+        }
+        catch (ModFolders.BridgeException e) { return new(e.Status, new { error = e.Message }); }
+    }
+
+    private HttpResponse HandleAddMod(HttpRequest req)
+    {
+        try
+        {
+            var json = ParseBody(req);
+            var directory = json.Value<string>("directory");
+            if (string.IsNullOrWhiteSpace(directory))
+                return new(400, new { error = "Expected { \"directory\": string }." });
+
+            var root = _penumbra.ModRoot();
+            if (string.IsNullOrWhiteSpace(root))
+                return new(409, new { error = "Penumbra mod directory not available." });
+            if (!Directory.Exists(Path.Combine(root, directory.Trim())))
+                return new(404, new { error = $"Mod directory '{directory}' is missing on disk." });
+
+            var ec = _penumbra.AddMod(directory.Trim());
+            if (ec != PenumbraApiEc.Success && ec != PenumbraApiEc.NothingChanged)
+                return new(409, new { error = $"Penumbra returned {ec} while adding '{directory}'." });
+
+            return new(200, new { added = directory.Trim(), mods = Mods(json.Value<string>("collection")) });
+        }
+        catch (ModFolders.BridgeException e) { return new(e.Status, new { error = e.Message }); }
+    }
+
+    private HttpResponse HandleInstallMod(HttpRequest req)
+    {
+        try
+        {
+            var json = ParseBody(req);
+            var path = json.Value<string>("path");
+            if (string.IsNullOrWhiteSpace(path))
+                return new(400, new { error = "Expected { \"path\": string }." });
+            if (!File.Exists(path))
+                return new(404, new { error = $"Mod package '{path}' not found." });
+
+            var ec = _penumbra.InstallMod(path);
+            if (ec != PenumbraApiEc.Success)
+                return new(409, new { error = $"Penumbra returned {ec} while installing '{Path.GetFileName(path)}'." });
+
+            return new(200, new { installed = Path.GetFileName(path) });
         }
         catch (ModFolders.BridgeException e) { return new(e.Status, new { error = e.Message }); }
     }
@@ -817,8 +867,39 @@ public sealed class HttpBridge : IDisposable
             description = meta.Description,
             author = meta.Author,
             version = meta.Version,
+            image = meta.Image,
             groups,
         });
+    }
+
+    /// <summary>
+    /// The mod's preview image bytes (from its meta.json image field). Content-Type is set
+    /// from the file extension; 404 when the mod has no image.
+    /// </summary>
+    private HttpResponse HandleModImage(HttpRequest req)
+    {
+        var id = QueryParam(req, "id");
+        if (string.IsNullOrWhiteSpace(id))
+            return new(400, new { error = "Missing mod id." });
+        var meta = _meta.Get(id);
+        if (string.IsNullOrWhiteSpace(meta.Image))
+            return new(404, new { error = "This mod has no image." });
+        var root = _penumbra.ModRoot();
+        if (string.IsNullOrWhiteSpace(root))
+            return new(404, new { error = "Mod root not found." });
+        var full = Path.Combine(root, id, meta.Image.Replace('/', Path.DirectorySeparatorChar));
+        if (!File.Exists(full))
+            return new(404, new { error = "Image file not found." });
+        var ext = Path.GetExtension(full).ToLowerInvariant();
+        var contentType = ext switch
+        {
+            ".png" => "image/png",
+            ".gif" => "image/gif",
+            ".webp" => "image/webp",
+            ".bmp" => "image/bmp",
+            _ => "image/jpeg",
+        };
+        return new HttpResponse(200, File.ReadAllBytes(full), contentType);
     }
 
     private HttpResponse HandleSetSetting(HttpRequest req)
@@ -894,12 +975,15 @@ public sealed class HttpBridge : IDisposable
     }
 
     /// <summary>
-    /// Enabled mods in the collection whose changed items overlap the given mod's. Each conflict
-    /// lists the overlapping game paths so the app can show what the two mods fight over.
+    /// Enabled mods in the collection whose actually-applied file redirections overlap the given
+    /// mod's. Only the files each mod really contributes (enabled, with its selected options)
+    /// count, which matches how Penumbra's own conflict check works; the old
+    /// GetChangedItems comparison counted every option and produced false positives.
     /// </summary>
     private object[] FindConflicts(Guid collectionId, string id)
     {
-        var mine = _penumbra.ChangedItems(id);
+        var mySelected = _penumbra.CurrentSettings(collectionId, id);
+        var mine = _meta.AppliedFiles(id, mySelected);
         if (mine.Length == 0)
             return Array.Empty<object>();
 
@@ -913,7 +997,8 @@ public sealed class HttpBridge : IDisposable
                 !states.TryGetValue(otherDir, out var st) || !st.Enabled)
                 continue;
 
-            var theirs = _penumbra.ChangedItems(otherDir);
+            var otherSelected = _penumbra.CurrentSettings(collectionId, otherDir);
+            var theirs = _meta.AppliedFiles(otherDir, otherSelected);
             if (theirs.Length == 0)
                 continue;
             var shared = theirs.Where(mySet.Contains).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(p => p, StringComparer.OrdinalIgnoreCase).ToArray();
@@ -945,11 +1030,12 @@ public sealed class HttpBridge : IDisposable
         author = meta.Author,
         priority,
         description = meta.Description,
+        image = meta.Image,
     };
 
-    private static async Task WriteResponseAsync(NetworkStream stream, int status, object payload, CancellationToken ct)
+    private static async Task WriteResponseAsync(NetworkStream stream, int status, object payload, string contentType, CancellationToken ct)
     {
-        var body = Encoding.UTF8.GetBytes(JsonConvert.SerializeObject(payload));
+        var body = payload is byte[] bytes ? bytes : Encoding.UTF8.GetBytes(JsonConvert.SerializeObject(payload));
         var reason = status switch
         {
             200 => "OK",
@@ -961,7 +1047,7 @@ public sealed class HttpBridge : IDisposable
         };
         var head =
             $"HTTP/1.1 {status} {reason}\r\n" +
-            "Content-Type: application/json\r\n" +
+            $"Content-Type: {contentType}\r\n" +
             $"Content-Length: {body.Length}\r\n" +
             "Connection: close\r\n" +
             "\r\n";

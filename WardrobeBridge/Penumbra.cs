@@ -28,6 +28,7 @@ public sealed class Penumbra : IDisposable
     private readonly DeleteMod _deleteMod;
     private readonly ReloadMod _reloadMod;
     private readonly AddMod _addMod;
+    private readonly InstallMod _installMod;
     private readonly GetChangedItems _getChangedItems;
 
     public Penumbra(IDalamudPluginInterface pi, IObjectTable objects, IFramework framework, IPluginLog log)
@@ -51,6 +52,7 @@ public sealed class Penumbra : IDisposable
         _deleteMod = new DeleteMod(pi);
         _reloadMod = new ReloadMod(pi);
         _addMod = new AddMod(pi);
+        _installMod = new InstallMod(pi);
         _getChangedItems = new GetChangedItems(pi);
     }
 
@@ -302,6 +304,17 @@ public sealed class Penumbra : IDisposable
         catch (Exception e)
         {
             _log.Warning(e, "WardrobeBridge: ReloadMod failed");
+            return PenumbraApiEc.UnknownError;
+        }
+    }
+
+    /// <summary>Unpack and install a mod package (.pmp, .ttmp2, .ttmp, .pcp) the way a manual install does.</summary>
+    public PenumbraApiEc InstallMod(string modFilePackagePath)
+    {
+        try { return _installMod.Invoke(modFilePackagePath); }
+        catch (Exception e)
+        {
+            _log.Warning(e, "WardrobeBridge: InstallMod failed");
             return PenumbraApiEc.UnknownError;
         }
     }
