@@ -512,15 +512,22 @@ public sealed class HttpBridge : IDisposable
     }
 
     /// <summary>
-    /// Only allow loopback callers: Host must be localhost and, if an Origin header is present (browser
-    /// request), it must not be a web origin. Blocks DNS-rebinding and drive-by web page requests.
+    /// The host Wardrobe is connecting from, e.g. "127.0.0.1:5731". Requests must use this
+    /// exact Host header so another device on the network or a DNS-rebinding page cannot
+    /// reach the bridge.
     /// </summary>
-    private static bool IsAllowedRequest(HttpRequest req)
+    private string ExpectedHost => $"127.0.0.1:{_config.Port}";
+
+    /// <summary>
+    /// Only allow loopback callers: Host must be the exact loopback address and port the
+    /// bridge listens on, and browser requests (which always send Origin) are refused. Blocks
+    /// LAN access, DNS rebinding and drive-by web page requests.
+    /// </summary>
+    private bool IsAllowedRequest(HttpRequest req)
     {
-        if (req.Headers.TryGetValue("Host", out var host) && !string.IsNullOrEmpty(host) &&
-            !host.StartsWith("127.0.0.1", StringComparison.Ordinal) &&
-            !host.StartsWith("localhost", StringComparison.OrdinalIgnoreCase) &&
-            !host.StartsWith("[::1]", StringComparison.Ordinal))
+        if (!req.Headers.TryGetValue("Host", out var host) || string.IsNullOrEmpty(host))
+            return false;
+        if (!string.Equals(host.Trim(), ExpectedHost, StringComparison.OrdinalIgnoreCase))
             return false;
 
         // Desktop clients send no Origin; browsers always do.
