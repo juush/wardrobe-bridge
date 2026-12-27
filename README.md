@@ -4,6 +4,15 @@ Dalamud plugin that exposes a small localhost HTTP API for the Wardrobe desktop
 app to list and toggle Penumbra mods. Toggles go through Penumbra's IPC API
 (`TrySetMod`), so changes apply immediately in-game.
 
+## Install (users)
+
+In-game: `/xlplugins` → Settings → **Experimental** → Custom Plugin Repositories,
+paste:
+
+    https://raw.githubusercontent.com/juush/wardrobe-bridge/main/repo.json
+
+Save, then install **Wardrobe Bridge** from the plugin list.
+
 ## Build
 
 Requires the .NET SDK and a Dalamud installation (auto-detected at

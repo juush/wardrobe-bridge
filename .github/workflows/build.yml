@@ -20,6 +20,13 @@ jobs:
         with:
           dotnet-version: '10.0.x'
 
+      - name: Download Dalamud
+        run: |
+          mkdir -p "$HOME/.xlcore/dalamud/Hooks/dev"
+          curl -fsSL -o dalamud.zip https://goatcorp.github.io/dalamud-distrib/latest.zip
+          unzip -q -o dalamud.zip -d "$HOME/.xlcore/dalamud/Hooks/dev"
+          ls "$HOME/.xlcore/dalamud/Hooks/dev" | head -5
+
       - name: Build plugin
         run: dotnet build -c Release WardrobeBridge/WardrobeBridge.csproj
 
