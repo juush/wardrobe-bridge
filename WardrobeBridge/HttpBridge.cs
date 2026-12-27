@@ -289,6 +289,12 @@ public sealed class HttpBridge : IDisposable
             return HandleGlamourerState();
         if (req.Method == "GET" && req.Path == "/logs")
             return new(200, new { lines = LogRing.Snapshot() });
+        if (req.Method == "POST" && req.Path == "/logs/clear")
+        {
+            LogRing.Clear();
+            LogRing.Info("Logs cleared");
+            return new(200, new { lines = LogRing.Snapshot() });
+        }
 
         return new(404, new { error = "Not found." });
     }

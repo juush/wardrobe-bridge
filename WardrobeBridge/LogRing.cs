@@ -33,6 +33,13 @@ public static class LogRing
             return Lines.ToArray();
     }
 
+    /// <summary>Drop all buffered lines (Settings → Logs → Clear logs).</summary>
+    public static void Clear()
+    {
+        lock (Gate)
+            Lines.Clear();
+    }
+
     public static string ToText()
     {
         var sb = new StringBuilder();
