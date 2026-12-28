@@ -12,7 +12,7 @@ internal static class TabletChrome
     // at any game UI scale (same trick Dalamud windows use).
     public const float BaseWidth = 760f;
     public const float BaseHeight = 520f;
-    public const float Bezel = 10f;
+    public const float Bezel = 11f;
     public const float Radius = 18f;
     public const float HeaderHeight = 46f;
 
