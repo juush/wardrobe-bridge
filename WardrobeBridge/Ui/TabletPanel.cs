@@ -162,7 +162,8 @@ public sealed class TabletPanel : IUiPanel
             }
 
             // Android-style system navigation bar at the bottom of the screen: Back and Home.
-            DrawNavBar(new Vector2(contentPos.X, contentPos.Y + contentSize.Y), new Vector2(contentSize.X, navH), scale);
+            // It lives in the pinhole notch at the bottom centre, below the standard bezel line.
+            DrawNavBar(new Vector2(contentPos.X, tabletTop.Y + baseSize.Y - navH - 1f), new Vector2(contentSize.X, navH), scale);
 
             // Minimize (-") button in the top-right corner of the tablet frame.
             var minW = 30f * scale;
