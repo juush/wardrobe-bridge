@@ -44,6 +44,8 @@ public sealed class TabletPanel : IUiPanel
     private bool _homeDragMoved;
     private int _homeDragStartCol;
     private int _homeDragStartRow;
+    private bool _miniDragging;
+    private Vector2 _miniDragOffset;
     private Vector2 _dragOffset;
 
     // Side drawer: slides out over the right edge when a mod is clicked. 0 = closed, 1 = open.
@@ -65,7 +67,22 @@ public sealed class TabletPanel : IUiPanel
         _textures = textures;
     }
 
-    public void Toggle() => _config.TabletOpen = !_config.TabletOpen;
+    public void Toggle()
+    {
+        if (!_config.TabletOpen)
+        {
+            _config.TabletOpen = true;
+            _config.TabletMinimized = false;
+        }
+        else if (_config.TabletMinimized)
+        {
+            _config.TabletMinimized = false;
+        }
+        else
+        {
+            _config.TabletOpen = false;
+        }
+    }
 
     public void Draw()
     {
@@ -73,6 +90,11 @@ public sealed class TabletPanel : IUiPanel
             return;
 
         var scale = MathF.Max(0.75f, ImGui.GetFontSize() / 18f);
+        if (_config.TabletMinimized)
+        {
+            DrawMinimizedBar(scale);
+            return;
+        }
         var baseSize = new Vector2(TabletChrome.BaseWidth * scale, TabletChrome.BaseHeight * scale);
         var drawerH = 300f * scale;
 
@@ -124,12 +146,106 @@ public sealed class TabletPanel : IUiPanel
             ImGui.PopClipRect();
             TabletChrome.EndScreen();
 
+            // Minimize (-") button in the top-right corner of the tablet frame.
+            var minW = 30f * scale;
+            var minH = 22f * scale;
+            var minPos = tabletTop + new Vector2(baseSize.X - minW - 14f * scale, 4f * scale);
+            ImGui.SetCursorScreenPos(minPos);
+            if (ImGui.InvisibleButton("##minimize-tablet", new Vector2(minW, minH)))
+            {
+                _config.TabletMinimized = true;
+                _config.Save(Plugin.PluginInterface);
+            }
+            if (ImGui.IsItemHovered())
+                ImGui.GetWindowDrawList().AddRectFilled(minPos, minPos + new Vector2(minW, minH), ImGui.ColorConvertFloat4ToU32(TabletChrome.RowHover), 10f);
+            var minusP = minPos + new Vector2(minW * 0.5f, minH * 0.5f);
+            ImGui.GetWindowDrawList().AddLine(minusP - new Vector2(5f * scale, 0f), minusP + new Vector2(5f * scale, 0f), ImGui.ColorConvertFloat4ToU32(TabletChrome.Text), 2f * scale);
+
             if (_drawerT > 0.001f)
                 DrawDrawer(tabletTop, baseSize, scale, drawerH, eased);
             HandleDrag();
             _fileDialog.Draw();
 
             TabletChrome.PopStyle();
+        }
+        else
+        {
+            ImGui.PopStyleColor();
+            ImGui.PopStyleVar(2);
+        }
+        ImGui.End();
+    }
+
+    /// <summary>The collapsed tablet: a small draggable pill with the Wardrobe name and an expand button.</summary>
+    private void DrawMinimizedBar(float scale)
+    {
+        var w = 190f * scale;
+        var h = 44f * scale;
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, Vector2.Zero);
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowRounding, h * 0.5f);
+        ImGui.PushStyleColor(ImGuiCol.WindowBg, new Vector4(0f, 0f, 0f, 0f));
+        var flags = ImGuiWindowFlags.NoDecoration | ImGuiWindowFlags.NoBackground | ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoMove;
+        ImGui.SetNextWindowSize(new Vector2(w, h), ImGuiCond.Always);
+        if (_config.TabletMiniX >= 0f && _config.TabletMiniY >= 0f)
+            ImGui.SetNextWindowPos(new Vector2(_config.TabletMiniX, _config.TabletMiniY), ImGuiCond.Always);
+        else
+        {
+            var vp = ImGui.GetMainViewport();
+            ImGui.SetNextWindowPos(new Vector2(vp.Pos.X + 24f, vp.Pos.Y + vp.Size.Y - h - 24f), ImGuiCond.Always);
+        }
+        if (ImGui.Begin("Wardrobe Tablet Mini", flags))
+        {
+            ImGui.PopStyleColor();
+            ImGui.PopStyleVar(2);
+
+            var dl = ImGui.GetWindowDrawList();
+            var p = ImGui.GetWindowPos();
+            dl.AddRectFilled(p, p + new Vector2(w, h), ImGui.ColorConvertFloat4ToU32(TabletChrome.BezelColor), h * 0.5f);
+            dl.AddRectFilled(p + new Vector2(5f, 5f), p + new Vector2(w - 5f, h - 5f), ImGui.ColorConvertFloat4ToU32(TabletChrome.Body), (h - 10f) * 0.5f);
+
+            // Drag the pill to move it; usual click/drag distinction is not needed since the
+            // whole pill except the expand button is the drag handle.
+            var mouse = ImGui.GetIO().MousePos;
+            var expandW = 32f * scale;
+            var onExpand = mouse.X >= p.X + w - expandW - 6f && mouse.X <= p.X + w - 6f && mouse.Y >= p.Y + 6f && mouse.Y <= p.Y + h - 6f;
+            if (ImGui.IsMouseClicked(ImGuiMouseButton.Left))
+            {
+                if (onExpand)
+                {
+                    _config.TabletMinimized = false;
+                    _config.Save(Plugin.PluginInterface);
+                }
+                else if (mouse.X >= p.X && mouse.X <= p.X + w && mouse.Y >= p.Y && mouse.Y <= p.Y + h)
+                {
+                    _miniDragging = true;
+                    _miniDragOffset = mouse - p;
+                }
+            }
+            if (_miniDragging)
+            {
+                if (!ImGui.IsMouseDown(ImGuiMouseButton.Left))
+                {
+                    _miniDragging = false;
+                    _config.Save(Plugin.PluginInterface);
+                }
+                else
+                {
+                    var target = mouse - _miniDragOffset;
+                    _config.TabletMiniX = target.X;
+                    _config.TabletMiniY = target.Y;
+                }
+            }
+
+            var lineH = ImGui.GetTextLineHeight();
+            dl.AddCircleFilled(p + new Vector2(22f * scale, h * 0.5f), 5f * scale, ImGui.ColorConvertFloat4ToU32(TabletChrome.Accent));
+            dl.AddText(new Vector2(p.X + 34f * scale, p.Y + (h - lineH) * 0.5f), ImGui.ColorConvertFloat4ToU32(TabletChrome.Text), "Wardrobe");
+
+            // Expand chevron on the right.
+            var ep = p + new Vector2(w - expandW - 6f, 6f);
+            var eh = h - 12f;
+            if (onExpand)
+                dl.AddRectFilled(ep, ep + new Vector2(expandW, eh), ImGui.ColorConvertFloat4ToU32(TabletChrome.RowHover), eh * 0.5f);
+            dl.AddText(ep + new Vector2((expandW - ImGui.CalcTextSize("^").X) * 0.5f, (eh - lineH) * 0.5f), ImGui.ColorConvertFloat4ToU32(TabletChrome.Text), "^");
         }
         else
         {
@@ -308,8 +424,6 @@ public sealed class TabletPanel : IUiPanel
     /// </summary>
     private void DrawHome(Vector2 contentSize, float scale)
     {
-        DrawHeader("Wardrobe", back: false, scale);
-
         var dl = ImGui.GetWindowDrawList();
         var tileW = 120f * scale;
         var tileH = 132f * scale;
@@ -433,8 +547,6 @@ public sealed class TabletPanel : IUiPanel
     /// <summary>The Settings app: wallpaper selection and other tablet options.</summary>
     private void DrawSettings(Vector2 contentSize, float scale)
     {
-        DrawHeader("Settings", back: true, scale);
-
         var dl = ImGui.GetWindowDrawList();
         var w = contentSize.X;
         var rowH = 38f * scale;
@@ -481,7 +593,6 @@ public sealed class TabletPanel : IUiPanel
     private void DrawModList(Vector2 contentSize, float scale)
     {
         RefreshIfStale();
-        DrawHeader(_folderFilter.Length > 0 ? _folderFilter : "Mods", back: _folderFilter.Length > 0, scale);
 
         var mods = _mods ?? Array.Empty<ModEntry>();
         var query = _search.Trim();
@@ -570,7 +681,6 @@ public sealed class TabletPanel : IUiPanel
     {
         RefreshIfStale();
         RefreshFoldersIfStale();
-        DrawHeader("Folders", back: true, scale);
         DrawSearchBar(contentSize, scale);
 
         var query = _search.Trim();

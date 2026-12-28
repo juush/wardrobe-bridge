@@ -29,6 +29,13 @@ public sealed class Configuration : IPluginConfiguration
     /// <summary></summary>
     public bool TabletOpen { get; set; }
 
+    /// <summary>Tablet collapsed to a small draggable bar.</summary>
+    public bool TabletMinimized { get; set; }
+
+    /// <summary>Saved position of the minimized bar; X &lt; 0 = not set yet.</summary>
+    public float TabletMiniX { get; set; } = -1f;
+    public float TabletMiniY { get; set; } = -1f;
+
     /// <summary>
     /// Home-screen app tile position in grid cells (column, row). -1 = not placed yet (use the
     /// centred default slot).
