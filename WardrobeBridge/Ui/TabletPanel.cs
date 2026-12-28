@@ -532,9 +532,9 @@ public sealed class TabletPanel : IUiPanel
     private void DrawHome(Vector2 contentSize, float scale)
     {
         var dl = ImGui.GetWindowDrawList();
-        var tileW = 120f * scale;
-        var tileH = 132f * scale;
-        var gap = 18f * scale;
+        var tileW = 84f * scale;
+        var tileH = 96f * scale;
+        var gap = 14f * scale;
         var cols = Math.Max(1, (int)((contentSize.X + gap) / (tileW + gap)));
         var rows = Math.Max(1, (int)((contentSize.Y + gap) / (tileH + gap)));
         var gridX = ImGui.GetCursorScreenPos().X + (contentSize.X - (cols * tileW + (cols - 1) * gap)) * 0.5f;
@@ -556,7 +556,7 @@ public sealed class TabletPanel : IUiPanel
             }
         }
 
-        var iconS = 68f * scale;
+        var iconS = 46f * scale;
         var mouse = ImGui.GetIO().MousePos;
 
         foreach (var app in _apps!)
@@ -602,12 +602,12 @@ public sealed class TabletPanel : IUiPanel
                 dl.AddRectFilled(p, p + new Vector2(tileW, tileH), ImGui.ColorConvertFloat4ToU32(TabletChrome.RowHover), 16f);
 
             var ip = p + new Vector2((tileW - iconS) * 0.5f, 10f * scale);
-            dl.AddRectFilled(ip, ip + new Vector2(iconS, iconS), ImGui.ColorConvertFloat4ToU32(app.IconColor), 16f);
+            dl.AddRectFilled(ip, ip + new Vector2(iconS, iconS), ImGui.ColorConvertFloat4ToU32(app.IconColor), 12f);
             var gs = ImGui.CalcTextSize(app.Glyph);
             dl.AddText(ip + new Vector2((iconS - gs.X) * 0.5f, (iconS - gs.Y) * 0.5f), ImGui.ColorConvertFloat4ToU32(TabletChrome.Text), app.Glyph);
 
             var ls = ImGui.CalcTextSize(app.Label);
-            dl.AddText(new Vector2(p.X + (tileW - ls.X) * 0.5f, ip.Y + iconS + 8f * scale), ImGui.ColorConvertFloat4ToU32(TabletChrome.Text), app.Label);
+            dl.AddText(new Vector2(p.X + (tileW - ls.X) * 0.5f, ip.Y + iconS + 6f * scale), ImGui.ColorConvertFloat4ToU32(TabletChrome.Text), app.Label);
 
             // A click (press+release without moving to another cell) opens the app.
             if (released && !app.DragMoved)
