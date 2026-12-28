@@ -56,8 +56,8 @@ public sealed class Plugin : IDalamudPlugin
         PluginInterface.UiBuilder.Draw += _ui.Draw;
         PluginInterface.UiBuilder.OpenConfigUi += ToggleTablet;
         PluginInterface.UiBuilder.OpenMainUi += ToggleTablet;
-        Commands.AddHandler("wr", new Dalamud.Game.Command.CommandInfo((_, _) => ToggleTablet()) { HelpMessage = "Toggle the Wardrobe tablet" });
-        Commands.AddHandler("wardrobe", new Dalamud.Game.Command.CommandInfo((_, _) => ToggleTablet()) { HelpMessage = "Toggle the Wardrobe tablet" });
+        Commands.AddHandler("/wr", new Dalamud.Game.Command.CommandInfo((_, _) => ToggleTablet()) { HelpMessage = "Toggle the Wardrobe tablet" });
+        Commands.AddHandler("/wardrobe", new Dalamud.Game.Command.CommandInfo((_, _) => ToggleTablet()) { HelpMessage = "Toggle the Wardrobe tablet" });
     }
 
     private void ToggleTablet()
@@ -71,8 +71,8 @@ public sealed class Plugin : IDalamudPlugin
         PluginInterface.UiBuilder.Draw -= _ui.Draw;
         PluginInterface.UiBuilder.OpenConfigUi -= ToggleTablet;
         PluginInterface.UiBuilder.OpenMainUi -= ToggleTablet;
-        Commands.RemoveHandler("wr");
-        Commands.RemoveHandler("wardrobe");
+        Commands.RemoveHandler("/wr");
+        Commands.RemoveHandler("/wardrobe");
         _bridge.Dispose();
         _penumbra.Dispose();
     }
