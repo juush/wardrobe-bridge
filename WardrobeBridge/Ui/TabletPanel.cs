@@ -32,9 +32,9 @@ public sealed class TabletPanel : IUiPanel
     private DateTime _foldersFetchedAt = DateTime.MinValue;
     private readonly List<(Vector2 Min, Vector2 Max)> _dragRects = new();
     private readonly List<string> _colRoots = new() { string.Empty };
+    private bool _detailFromFolders;
     private bool _dragging;
     private Vector2 _dragOffset;
-
     private sealed record ModEntry(string Directory, string Name, bool Enabled, string? Author, string? Version, string? Folder);
     private sealed record FolderRow(string Path, string Name, int Depth, int Count);
 
@@ -114,7 +114,8 @@ public sealed class TabletPanel : IUiPanel
                 if (_screen == Screen.Detail)
                 {
                     _selectedDir = null;
-                    _screen = Screen.Mods;
+                    _screen = _detailFromFolders ? Screen.Folders : Screen.Mods;
+                    _detailFromFolders = false;
                 }
                 else if (_screen == Screen.Folders)
                 {
@@ -308,8 +309,9 @@ public sealed class TabletPanel : IUiPanel
         RefreshFoldersIfStale();
         DrawHeader("Folders", back: true, scale);
 
+        var allMods = _mods ?? Array.Empty<ModEntry>();
         var rows = _foldersCache ?? new List<FolderRow>();
-        if (rows.Count == 0)
+        if (rows.Count == 0 && allMods.Length == 0)
         {
             ImGui.PushStyleColor(ImGuiCol.Text, ImGui.ColorConvertFloat4ToU32(TabletChrome.Muted));
             ImGui.TextUnformatted("No folders.");
@@ -320,12 +322,13 @@ public sealed class TabletPanel : IUiPanel
         var topY = ImGui.GetCursorScreenPos().Y;
         var colH = contentSize.Y - (topY - ImGui.GetWindowPos().Y) - 16f * scale;
         if (colH < 40f) colH = 40f;
-        var gap = 10f * scale;
-        var colW = (contentSize.X - gap) * 0.5f;
+        var gap = 8f * scale;
         var leftX = ImGui.GetCursorScreenPos().X;
 
-        // Show at most the last two columns of the navigation chain.
-        var start = Math.Max(0, _colRoots.Count - 2);
+        // Show at most the last three columns of the navigation chain.
+        var start = Math.Max(0, _colRoots.Count - 3);
+        var shown = _colRoots.Count - start;
+        var colW = (contentSize.X - gap * (shown - 1)) / Math.Max(1, shown);
         for (var ci = start; ci < _colRoots.Count; ci++)
         {
             var root = _colRoots[ci];
@@ -334,37 +337,30 @@ public sealed class TabletPanel : IUiPanel
             ImGui.SetCursorScreenPos(new Vector2(colX, topY));
             if (ImGui.BeginChild($"##folders-col-{childIndex}", new Vector2(colW, colH), false))
             {
-                // "N mods in this folder" quick action at the top of the deeper column.
-                if (root.Length > 0)
+                var dl = ImGui.GetWindowDrawList();
+                var rowH = 36f * scale;
+
+                // "All mods" pseudo-folder at the top of the root column.
+                if (root.Length == 0)
                 {
-                    var count = rows.FirstOrDefault(r => r.Path.Equals(root, StringComparison.OrdinalIgnoreCase))?.Count ?? 0;
-                    var label = $"Show {count} mod{(count == 1 ? "" : "s")} in this folder";
-                    if (ImGui.InvisibleButton($"##showmods-{childIndex}", new Vector2(colW, 34f * scale)))
+                    var p = ImGui.GetCursorScreenPos();
+                    var w = ImGui.GetContentRegionAvail().X;
+                    var selected = _colRoots.Count == 1;
+                    if (ImGui.InvisibleButton($"##allmods-{childIndex}", new Vector2(w, rowH)))
                     {
-                        _folderFilter = root;
-                        _search = string.Empty;
-                        _screen = Screen.Mods;
-                        ResetColumns();
+                        _colRoots.RemoveRange(1, _colRoots.Count - 1);
                         return;
                     }
-                    if (ImGui.IsItemHovered())
-                    {
-                        var hp = ImGui.GetItemRectMin();
-                        ImGui.GetWindowDrawList().AddRectFilled(hp, hp + new Vector2(colW, 34f * scale), ImGui.ColorConvertFloat4ToU32(TabletChrome.RowHover), 10f);
-                    }
-                    var hp2 = ImGui.GetItemRectMin();
-                    ImGui.GetWindowDrawList().AddText(hp2 + new Vector2(10f * scale, (34f * scale - ImGui.GetTextLineHeight()) * 0.5f), ImGui.ColorConvertFloat4ToU32(TabletChrome.Accent), label);
+                    if (selected || ImGui.IsItemHovered())
+                        dl.AddRectFilled(p, p + new Vector2(w, rowH), ImGui.ColorConvertFloat4ToU32(selected ? TabletChrome.AccentDim : TabletChrome.RowHover), 10f);
+                    dl.AddText(new Vector2(p.X + 10f * scale, p.Y + (rowH - ImGui.GetTextLineHeight()) * 0.5f), ImGui.ColorConvertFloat4ToU32(TabletChrome.Text), "All mods");
+                    var total = $"{allMods.Length}";
+                    var ts = ImGui.CalcTextSize(total);
+                    dl.AddText(new Vector2(p.X + w - ts.X - 10f * scale, p.Y + (rowH - ImGui.GetTextLineHeight()) * 0.5f), ImGui.ColorConvertFloat4ToU32(TabletChrome.Muted), total);
                 }
 
+                // Subfolders of this folder.
                 var children = rows.Where(r => IsDirectChild(r.Path, root)).ToList();
-                if (children.Count == 0)
-                {
-                    ImGui.PushStyleColor(ImGuiCol.Text, ImGui.ColorConvertFloat4ToU32(TabletChrome.Muted));
-                    ImGui.TextUnformatted("No subfolders");
-                    ImGui.PopStyleColor();
-                }
-                var rowH = 38f * scale;
-                var dl = ImGui.GetWindowDrawList();
                 for (var i = 0; i < children.Count; i++)
                 {
                     var f = children[i];
@@ -381,10 +377,50 @@ public sealed class TabletPanel : IUiPanel
                     var hovered = ImGui.IsItemHovered();
                     if (selected || hovered)
                         dl.AddRectFilled(p, p + new Vector2(w, rowH), ImGui.ColorConvertFloat4ToU32(selected ? TabletChrome.AccentDim : TabletChrome.RowHover), 10f);
-                    dl.AddText(new Vector2(p.X + 10f * scale, p.Y + (rowH - ImGui.GetTextLineHeight()) * 0.5f), ImGui.ColorConvertFloat4ToU32(TabletChrome.Text), f.Name);
+                    dl.AddText(new Vector2(p.X + 10f * scale, p.Y + (rowH - ImGui.GetTextLineHeight()) * 0.5f), ImGui.ColorConvertFloat4ToU32(TabletChrome.Text), f.Name + "/");
                     var count = $"{f.Count} mod{(f.Count == 1 ? "" : "s")}";
                     var cs = ImGui.CalcTextSize(count);
                     dl.AddText(new Vector2(p.X + w - cs.X - 10f * scale, p.Y + (rowH - ImGui.GetTextLineHeight()) * 0.5f), ImGui.ColorConvertFloat4ToU32(TabletChrome.Muted), count);
+                }
+
+                // Mods directly in this folder (root column = all mods, any folder).
+                var modsHere = root.Length == 0
+                    ? allMods
+                    : allMods.Where(m => string.Equals(m.Folder ?? string.Empty, root, StringComparison.OrdinalIgnoreCase)).ToArray();
+                if (modsHere.Length > 0 && (children.Count > 0 || root.Length == 0))
+                {
+                    var sepY = ImGui.GetCursorScreenPos().Y + 4f * scale;
+                    dl.AddLine(new Vector2(ImGui.GetCursorScreenPos().X + 8f * scale, sepY), new Vector2(ImGui.GetCursorScreenPos().X + ImGui.GetContentRegionAvail().X - 8f * scale, sepY), ImGui.ColorConvertFloat4ToU32(TabletChrome.RowHover), 1f);
+                    ImGui.Dummy(new Vector2(0f, 8f * scale));
+                }
+                for (var i = 0; i < modsHere.Length; i++)
+                {
+                    var m = modsHere[i];
+                    var p = ImGui.GetCursorScreenPos();
+                    var w = ImGui.GetContentRegionAvail().X;
+                    var toggleW = 20f * 1.75f;
+                    var rowW2 = w - toggleW - 8f * scale;
+                    if (ImGui.InvisibleButton($"##fm-{childIndex}-{i}", new Vector2(rowW2, rowH)))
+                    {
+                        _selectedDir = m.Directory;
+                        _detailFromFolders = true;
+                        _screen = Screen.Detail;
+                        return;
+                    }
+                    if (ImGui.IsItemHovered())
+                        dl.AddRectFilled(p, p + new Vector2(w, rowH), ImGui.ColorConvertFloat4ToU32(TabletChrome.RowHover), 10f);
+                    dl.AddText(new Vector2(p.X + 10f * scale, p.Y + (rowH - ImGui.GetTextLineHeight()) * 0.5f), ImGui.ColorConvertFloat4ToU32(m.Enabled ? TabletChrome.Text : TabletChrome.Muted), m.Name);
+                    ImGui.SetCursorScreenPos(new Vector2(p.X + rowW2 + 4f * scale, p.Y + (rowH - 20f) * 0.5f));
+                    if (TabletChrome.Toggle($"##fm-en-{childIndex}-{i}", m.Enabled, 20f))
+                    {
+                        var collection = _penumbra.ActiveCollection(_config.Collection);
+                        if (collection is { } c)
+                        {
+                            _penumbra.SetEnabled(c.Id, m.Directory, !m.Enabled);
+                            _mods = _mods?.Select(x => x.Directory == m.Directory ? x with { Enabled = !x.Enabled } : x).ToArray();
+                        }
+                    }
+                    ImGui.SetCursorScreenPos(new Vector2(p.X, p.Y + rowH));
                 }
             }
             ImGui.EndChild();
