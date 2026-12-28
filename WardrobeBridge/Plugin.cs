@@ -27,6 +27,8 @@ public sealed class Plugin : IDalamudPlugin
     private readonly ModFolders _folders;
     private readonly Glamourer _glamourer;
     private readonly UiHost _ui;
+    private readonly TabletPanel _tablet;
+    private readonly ModMeta _meta;
 
     public Plugin()
     {
@@ -39,18 +41,31 @@ public sealed class Plugin : IDalamudPlugin
         folders.ApplyPenumbraConfigDir(_configuration.PenumbraConfigDir);
         _folders = folders;
         var meta = new ModMeta(_penumbra, Log);
+        _meta = meta;
         _glamourer = new Glamourer(PluginInterface, Objects, Framework, Log);
         _bridge = new HttpBridge(_configuration, _penumbra, _glamourer, meta, folders, Log, PluginInterface);
         _bridge.Start();
 
         // Headless for now: no panels are registered. Future UI modules call _ui.Add(panel).
         _ui = new UiHost();
+        _tablet = new TabletPanel(_penumbra, _folders, _meta, _configuration, Log);
+        _ui.Add(_tablet);
         PluginInterface.UiBuilder.Draw += _ui.Draw;
+        PluginInterface.UiBuilder.OpenConfigUi += ToggleTablet;
+        PluginInterface.UiBuilder.OpenMainUi += ToggleTablet;
+    }
+
+    private void ToggleTablet()
+    {
+        _tablet.Toggle();
+        _configuration.Save(PluginInterface);
     }
 
     public void Dispose()
     {
         PluginInterface.UiBuilder.Draw -= _ui.Draw;
+        PluginInterface.UiBuilder.OpenConfigUi -= ToggleTablet;
+        PluginInterface.UiBuilder.OpenMainUi -= ToggleTablet;
         _bridge.Dispose();
         _penumbra.Dispose();
     }

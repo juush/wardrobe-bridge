@@ -26,5 +26,8 @@ public sealed class Configuration : IPluginConfiguration
     /// </summary>
     public List<string> IgnoredDuplicateGroups { get; set; } = new();
 
+    /// <summary></summary>
+    public bool TabletOpen { get; set; }
+
     public void Save(IDalamudPluginInterface pi) => pi.SavePluginConfig(this);
 }
