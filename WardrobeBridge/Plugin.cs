@@ -19,6 +19,9 @@ public sealed class Plugin : IDalamudPlugin
     [PluginService]
     internal static IFramework Framework { get; private set; } = null!;
 
+    [PluginService]
+    internal static ICommandManager Commands { get; private set; } = null!;
+
     public const string Name = "WardrobeBridge";
 
     private readonly Configuration _configuration;
@@ -53,6 +56,8 @@ public sealed class Plugin : IDalamudPlugin
         PluginInterface.UiBuilder.Draw += _ui.Draw;
         PluginInterface.UiBuilder.OpenConfigUi += ToggleTablet;
         PluginInterface.UiBuilder.OpenMainUi += ToggleTablet;
+        Commands.AddHandler("wr", new Dalamud.Game.Command.CommandInfo((_, _) => ToggleTablet()) { HelpMessage = "Toggle the Wardrobe tablet" });
+        Commands.AddHandler("wardrobe", new Dalamud.Game.Command.CommandInfo((_, _) => ToggleTablet()) { HelpMessage = "Toggle the Wardrobe tablet" });
     }
 
     private void ToggleTablet()
@@ -66,6 +71,8 @@ public sealed class Plugin : IDalamudPlugin
         PluginInterface.UiBuilder.Draw -= _ui.Draw;
         PluginInterface.UiBuilder.OpenConfigUi -= ToggleTablet;
         PluginInterface.UiBuilder.OpenMainUi -= ToggleTablet;
+        Commands.RemoveHandler("wr");
+        Commands.RemoveHandler("wardrobe");
         _bridge.Dispose();
         _penumbra.Dispose();
     }
