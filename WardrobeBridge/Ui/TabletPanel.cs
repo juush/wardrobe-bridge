@@ -30,6 +30,9 @@ public sealed class TabletPanel : IUiPanel
     private string _folderFilter = string.Empty;
     private List<FolderRow>? _foldersCache;
     private DateTime _foldersFetchedAt = DateTime.MinValue;
+    private readonly List<(Vector2 Min, Vector2 Max)> _dragRects = new();
+    private bool _dragging;
+    private Vector2 _dragOffset;
 
     private sealed record ModEntry(string Directory, string Name, bool Enabled, string? Author, string? Version, string? Folder);
     private sealed record FolderRow(string Path, string Name, int Depth, int Count);
@@ -60,12 +63,20 @@ public sealed class TabletPanel : IUiPanel
         ImGui.PushStyleColor(ImGuiCol.WindowBg, new Vector4(0f, 0f, 0f, 0f));
         var flags = ImGuiWindowFlags.NoDecoration | ImGuiWindowFlags.NoBackground | ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoMove;
         ImGui.SetNextWindowSize(size, ImGuiCond.Always);
+        if (_config.TabletPosX >= 0f && _config.TabletPosY >= 0f)
+            ImGui.SetNextWindowPos(new Vector2(_config.TabletPosX, _config.TabletPosY), ImGuiCond.Always);
+        else
+        {
+            var center = ImGui.GetMainViewport().GetCenter();
+            ImGui.SetNextWindowPos(center, ImGuiCond.Always, new Vector2(0.5f, 0.5f));
+        }
         if (ImGui.Begin("Wardrobe Tablet", flags))
         {
             ImGui.PopStyleColor();
             ImGui.PopStyleVar(2);
 
             TabletChrome.PushStyle();
+            _dragRects.Clear();
             TabletChrome.BeginScreen("tablet-screen", size, out _, out var contentSize);
             switch (_screen)
             {
@@ -74,6 +85,7 @@ public sealed class TabletPanel : IUiPanel
                 default: DrawModList(contentSize, scale); break;
             }
             TabletChrome.EndScreen();
+            HandleDrag();
 
             TabletChrome.PopStyle();
         }
@@ -85,7 +97,7 @@ public sealed class TabletPanel : IUiPanel
         ImGui.End();
     }
 
-    private void DrawHeader(string title, bool back, float scale)
+    private void DrawHeader(string title, bool back, float scale, bool registerDrag = true)
     {
         var dl = ImGui.GetWindowDrawList();
         var p = ImGui.GetCursorScreenPos();
@@ -95,7 +107,8 @@ public sealed class TabletPanel : IUiPanel
         ImGui.PushStyleColor(ImGuiCol.Text, ImGui.ColorConvertFloat4ToU32(TabletChrome.Text));
         if (back)
         {
-            if (ImGui.InvisibleButton("##back", new Vector2(36f * scale, h)))
+            var backHit = ImGui.InvisibleButton("##back", new Vector2(36f * scale, h));
+            if (backHit)
             {
                 if (_screen == Screen.Detail)
                 {
@@ -129,6 +142,10 @@ public sealed class TabletPanel : IUiPanel
         dl.AddText(new Vector2(closeP.X + 12f * scale, closeP.Y + h * 0.5f - ImGui.GetTextLineHeight() * 0.5f), ImGui.ColorConvertFloat4ToU32(TabletChrome.Muted), "x");
         ImGui.PopStyleColor();
 
+        var titleStart = p.X + (back ? 40f * scale : 4f * scale);
+        if (registerDrag)
+            _dragRects.Add((new Vector2(titleStart, p.Y), new Vector2(p.X + w - 36f * scale, p.Y + h)));
+
         dl.AddLine(new Vector2(p.X, p.Y + h), new Vector2(p.X + w, p.Y + h), ImGui.ColorConvertFloat4ToU32(TabletChrome.RowHover), 1f);
         ImGui.SetCursorScreenPos(new Vector2(p.X, p.Y + h + 8f * scale));
     }
@@ -157,6 +174,39 @@ public sealed class TabletPanel : IUiPanel
         catch (Exception e)
         {
             _log.Warning(e, "WardrobeBridge: tablet refresh failed");
+        }
+    }
+
+    /// <summary>Drag the tablet by its title/header strip; the position is saved to the config.</summary>
+    private void HandleDrag()
+    {
+        var io = ImGui.GetIO();
+        if (ImGui.IsMouseClicked(ImGuiMouseButton.Left) && !ImGui.IsAnyItemHovered())
+        {
+            var mouse = io.MousePos;
+            foreach (var (min, max) in _dragRects)
+            {
+                if (mouse.X >= min.X && mouse.X <= max.X && mouse.Y >= min.Y && mouse.Y <= max.Y)
+                {
+                    _dragging = true;
+                    _dragOffset = mouse - ImGui.GetWindowPos();
+                    break;
+                }
+            }
+        }
+        if (_dragging)
+        {
+            if (!ImGui.IsMouseDown(ImGuiMouseButton.Left))
+            {
+                _dragging = false;
+                _config.Save(Plugin.PluginInterface);
+            }
+            else
+            {
+                var target = io.MousePos - _dragOffset;
+                _config.TabletPosX = target.X;
+                _config.TabletPosY = target.Y;
+            }
         }
     }
 
