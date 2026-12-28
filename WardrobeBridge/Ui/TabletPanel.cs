@@ -24,8 +24,8 @@ public sealed class TabletPanel : IUiPanel
     private string _search = string.Empty;
     private string? _selectedDir;
 
-    private enum Screen { Mods, Detail, Folders }
-    private Screen _screen = Screen.Folders;
+    private enum Screen { Home, Mods, Detail, Folders }
+    private Screen _screen = Screen.Home;
     /// <summary>Folder the mod list is filtered to ("" = all folders).</summary>
     private string _folderFilter = string.Empty;
     private List<FolderRow>? _foldersCache;
@@ -101,10 +101,12 @@ public sealed class TabletPanel : IUiPanel
 
             ImGui.PushClipRect(contentPos, contentPos + contentSize, true);
             ImGui.SetCursorScreenPos(contentPos);
-            if (_screen == Screen.Folders)
-                DrawFolders(contentSize, scale);
-            else
-                DrawModList(contentSize, scale);
+            switch (_screen)
+            {
+                case Screen.Home: DrawHome(contentSize, scale); break;
+                case Screen.Folders: DrawFolders(contentSize, scale); break;
+                default: DrawModList(contentSize, scale); break;
+            }
             ImGui.PopClipRect();
             TabletChrome.EndScreen();
 
@@ -141,8 +143,12 @@ public sealed class TabletPanel : IUiPanel
                 }
                 else if (_screen == Screen.Folders)
                 {
-                    _screen = Screen.Mods;
+                    _screen = Screen.Home;
                     ResetColumns();
+                }
+                else if (_screen == Screen.Mods)
+                {
+                    _screen = Screen.Home;
                 }
                 else if (_folderFilter.Length > 0)
                 {
@@ -244,6 +250,49 @@ public sealed class TabletPanel : IUiPanel
         ImGui.SetNextItemWidth(w);
         ImGui.InputTextWithHint("##search", "Search mods...", ref _search, 128);
         ImGui.SetCursorScreenPos(new Vector2(p.X, p.Y + ImGui.GetFrameHeight() + 10f * scale));
+    }
+
+    /// <summary>
+    /// The tablet's home screen: a launcher with the installed "apps". For now there is one,
+    /// Penumbra, which opens the mod browser (the Miller-column folders view).
+    /// </summary>
+    private void DrawHome(Vector2 contentSize, float scale)
+    {
+        DrawHeader("Wardrobe", back: false, scale);
+
+        var dl = ImGui.GetWindowDrawList();
+        var tileW = 120f * scale;
+        var tileH = 132f * scale;
+        var gap = 18f * scale;
+        var cols = Math.Max(1, (int)((contentSize.X + gap) / (tileW + gap)));
+        var startX = ImGui.GetCursorScreenPos().X + (contentSize.X - (cols * tileW + (cols - 1) * gap)) * 0.5f;
+        var startY = ImGui.GetCursorScreenPos().Y + 14f * scale;
+
+        var p = new Vector2(startX, startY);
+        var hovered = ImGui.InvisibleButton("##app-penumbra", new Vector2(tileW, tileH));
+        if (ImGui.IsItemHovered())
+            dl.AddRectFilled(p, p + new Vector2(tileW, tileH), ImGui.ColorConvertFloat4ToU32(TabletChrome.RowHover), 16f);
+
+        // App icon: rounded accent tile with a glyph.
+        var iconS = 68f * scale;
+        var ip = p + new Vector2((tileW - iconS) * 0.5f, 10f * scale);
+        dl.AddRectFilled(ip, ip + new Vector2(iconS, iconS), ImGui.ColorConvertFloat4ToU32(TabletChrome.Accent), 16f);
+        var glyph = "P";
+        var gs = ImGui.CalcTextSize(glyph);
+        dl.AddText(ip + new Vector2((iconS - gs.X) * 0.5f, (iconS - gs.Y) * 0.5f), ImGui.ColorConvertFloat4ToU32(TabletChrome.Text), glyph);
+
+        var label = "Penumbra";
+        var ls = ImGui.CalcTextSize(label);
+        dl.AddText(new Vector2(p.X + (tileW - ls.X) * 0.5f, ip.Y + iconS + 8f * scale), ImGui.ColorConvertFloat4ToU32(TabletChrome.Text), label);
+
+        if (hovered)
+        {
+            _screen = Screen.Folders;
+            ResetColumns();
+            _search = string.Empty;
+            _folderFilter = string.Empty;
+            CloseDrawer();
+        }
     }
 
     private void DrawModList(Vector2 contentSize, float scale)
