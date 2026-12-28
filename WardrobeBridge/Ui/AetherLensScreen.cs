@@ -280,17 +280,20 @@ internal sealed class AetherLensScreen
         leftW = MathF.Min(leftW, contentSize.X - 160f * scale);
         var rightW = contentSize.X - leftW - gap;
 
-        // Left: the image; caption underneath.
+        // Left: image fills the column; caption + timestamp pinned at the bottom under it.
         ImGui.SetCursorScreenPos(new Vector2(contentPos.X, top));
         ImGui.BeginChild("##aetherlens-post-left", new Vector2(leftW, bodyH), false, ImGuiWindowFlags.None);
         var ldl = ImGui.GetWindowDrawList();
         var imgW = leftW - 8f * scale;
-        var imgH = MathF.Min(imgW, bodyH * 0.72f);
-        var imgMin = ImGui.GetCursorScreenPos();
+        var capH = 46f * scale;
+        var imgH = MathF.Max(40f, bodyH - capH);
+        var leftX = contentPos.X;
+        var imgMin = new Vector2(leftX, top);
         var imgMax = imgMin + new Vector2(imgW, imgH);
         DrawImageCover(ldl, ImageFor(post.ImageUrl), imgMin, imgMax, 12f * scale);
         ImGui.Dummy(new Vector2(imgW, imgH));
 
+        ImGui.SetCursorScreenPos(new Vector2(leftX, top + imgH + 4f * scale));
         ImGui.PushStyleColor(ImGuiCol.Text, TabletChrome.GuiColor(TabletChrome.Text));
         ImGui.TextWrapped(post.Body);
         ImGui.PopStyleColor();
