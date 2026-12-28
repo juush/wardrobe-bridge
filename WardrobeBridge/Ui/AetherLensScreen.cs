@@ -112,6 +112,28 @@ internal sealed class AetherLensScreen
         return p.Username;
     }
 
+    /// <summary>
+    /// Draws the texture cover-fit into [min,max] (scaled up to fill, centered, excess cropped) so it
+    /// is never squished; the clip rect keeps it inside the box with the given corner radius.
+    /// Falls back to a placeholder rect when the texture is missing.
+    /// </summary>
+    private static void DrawImageCover(ImDrawListPtr dl, ISharedImmediateTexture? tex, Vector2 min, Vector2 max, float rounding)
+    {
+        var wrap = tex?.GetWrapOrDefault();
+        if (wrap is null || wrap.Width <= 0 || wrap.Height <= 0)
+        {
+            dl.AddRectFilled(min, max, TabletChrome.GuiColor(TabletChrome.Track), rounding);
+            return;
+        }
+        var box = max - min;
+        var scale = MathF.Max(box.X / wrap.Width, box.Y / wrap.Height);
+        var drawSize = new Vector2(wrap.Width * scale, wrap.Height * scale);
+        var drawPos = min + (box - drawSize) * 0.5f;
+        dl.PushClipRect(min, max, true);
+        dl.AddImageRounded(wrap.Handle, drawPos, drawPos + drawSize, Vector2.Zero, Vector2.One, 0xFFFFFFFFu, rounding);
+        dl.PopClipRect();
+    }
+
     public void Draw(Vector2 contentPos, Vector2 contentSize, float scale)
     {
         var posts = AetherLensFeed.Posts;
@@ -178,12 +200,7 @@ internal sealed class AetherLensScreen
             // Thumbnail square on the right.
             var thumb = 60f * scale;
             var tMin = new Vector2(cardMax.X - thumb - 12f * scale, cardMin.Y + (cardH - thumb) * 0.5f);
-            var tex = ImageFor(p.ImageUrl);
-            var wrap = tex?.GetWrapOrDefault();
-            if (wrap is not null)
-                dl.AddImageRounded(wrap.Handle, tMin, tMin + new Vector2(thumb, thumb), Vector2.Zero, Vector2.One, 0xFFFFFFFFu, 8f * scale);
-            else
-                dl.AddRectFilled(tMin, tMin + new Vector2(thumb, thumb), TabletChrome.GuiColor(TabletChrome.Track), 8f * scale);
+            DrawImageCover(dl, ImageFor(p.ImageUrl), tMin, tMin + new Vector2(thumb, thumb), 8f * scale);
 
             ImGui.InvisibleButton($"##aetherlens-post-{p.Id}", new Vector2(cardW, cardH));
             if (ImGui.IsItemClicked())
@@ -227,12 +244,7 @@ internal sealed class AetherLensScreen
         var imgH = MathF.Min(imgW, bodyH * 0.72f);
         var imgMin = ImGui.GetCursorScreenPos();
         var imgMax = imgMin + new Vector2(imgW, imgH);
-        var tex = ImageFor(post.ImageUrl);
-        var wrap = tex?.GetWrapOrDefault();
-        if (wrap is not null)
-            ldl.AddImageRounded(wrap.Handle, imgMin, imgMax, Vector2.Zero, Vector2.One, 0xFFFFFFFFu, 12f * scale);
-        else
-            ldl.AddRectFilled(imgMin, imgMax, TabletChrome.GuiColor(TabletChrome.Track), 12f * scale);
+        DrawImageCover(ldl, ImageFor(post.ImageUrl), imgMin, imgMax, 12f * scale);
         ImGui.Dummy(new Vector2(imgW, imgH));
 
         ImGui.PushStyleColor(ImGuiCol.Text, TabletChrome.GuiColor(TabletChrome.Text));
