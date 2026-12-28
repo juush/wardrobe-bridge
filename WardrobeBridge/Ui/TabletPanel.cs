@@ -32,6 +32,7 @@ public sealed class TabletPanel : IUiPanel
     private DateTime _foldersFetchedAt = DateTime.MinValue;
     private readonly List<(Vector2 Min, Vector2 Max)> _dragRects = new();
     private readonly List<string> _colRoots = new() { string.Empty };
+    private float _easedDrawer;
     private bool _dragging;
     private Vector2 _dragOffset;
 
@@ -73,6 +74,7 @@ public sealed class TabletPanel : IUiPanel
         if (_drawerT <= 0.001f && _drawerDir is null)
             _drawerClosingDir = null;
         var eased = 1f - (1f - _drawerT) * (1f - _drawerT); // ease-out
+        _easedDrawer = eased;
         var size = new Vector2(baseSize.X, baseSize.Y + drawerH * eased);
 
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(0f, 0f));
@@ -97,14 +99,15 @@ public sealed class TabletPanel : IUiPanel
             TabletChrome.BeginScreen("tablet-screen", size, out var contentPos, out var contentSize);
 
             // The main view always gets the base size so its layout does not reflow while the
-            // drawer slides in; it is clipped to that area.
+            // drawer slides in; its height is clipped to whatever the drawer has not yet covered.
             var mainSize = new Vector2(contentSize.X, contentSize.Y - drawerH);
-            ImGui.PushClipRect(contentPos, contentPos + mainSize, true);
+            var visibleMain = new Vector2(mainSize.X, mainSize.Y + drawerH * (1f - eased));
+            ImGui.PushClipRect(contentPos, contentPos + visibleMain, true);
             ImGui.SetCursorScreenPos(contentPos);
             if (_screen == Screen.Folders)
-                DrawFolders(mainSize, scale);
+                DrawFolders(visibleMain, scale);
             else
-                DrawModList(mainSize, scale);
+                DrawModList(visibleMain, scale);
             ImGui.PopClipRect();
 
             if (_drawerT > 0.001f)
@@ -341,10 +344,12 @@ public sealed class TabletPanel : IUiPanel
             return;
         }
 
+        // The columns fill the full tablet height even while the bottom sheet is sliding open; the
+        // clip rect in Draw hides the part behind it.
+        var fullH = contentSize.Y + 300f * scale * _easedDrawer;
         var topY = ImGui.GetCursorScreenPos().Y;
-        var colH = contentSize.Y - (topY - ImGui.GetWindowPos().Y) - 16f * scale;
-        if (colH < 40f) colH = 40f;
-        var gap = 8f * scale;
+        var contentTop = ImGui.GetWindowPos().Y;
+        var colH = MathF.Max(80f * scale, fullH - (topY - contentTop) - 16f * scale);        var gap = 8f * scale;
         var leftX = ImGui.GetCursorScreenPos().X;
 
         // Always reserve three equal columns; deeper chains drop the leftmost column and shift the
