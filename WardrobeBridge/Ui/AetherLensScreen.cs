@@ -56,6 +56,7 @@ internal sealed class AetherLensScreen
     private readonly Dictionary<string, ISharedImmediateTexture?> _texturesByUrl = new(StringComparer.Ordinal);
     private readonly HashSet<string> _failed = new(StringComparer.Ordinal);
     private string? _openPostId;
+    private string _commentDraft = string.Empty;
 
     public AetherLensScreen(ITextureProvider textures, IPluginLog log)
     {
@@ -65,7 +66,11 @@ internal sealed class AetherLensScreen
 
     public bool IsOpenPost => _openPostId is not null;
 
-    public void ClosePost() => _openPostId = null;
+    public void ClosePost()
+    {
+        _openPostId = null;
+        _commentDraft = string.Empty;
+    }
 
     /// <summary>Downloads (once) a local file for the remote image URL and returns it as a texture.</summary>
     private ISharedImmediateTexture? ImageFor(string url)
@@ -192,13 +197,15 @@ internal sealed class AetherLensScreen
 
     private void DrawPost(AetherLensPost post, Vector2 contentPos, Vector2 contentSize, float scale)
     {
+        EnsureCommentsRequested(post.Id);
+
         var dl = ImGui.GetWindowDrawList();
 
         // Back row + author.
         ImGui.SetCursorScreenPos(new Vector2(contentPos.X + 4f * scale, contentPos.Y + 2f * scale));
         if (ImGui.InvisibleButton("##aetherlens-back", new Vector2(64f * scale, 22f * scale)))
         {
-            _openPostId = null;
+            ClosePost();
             return;
         }
         var backHovered = ImGui.IsItemHovered();
@@ -206,27 +213,127 @@ internal sealed class AetherLensScreen
         dl.AddText(new Vector2(contentPos.X + 76f * scale, contentPos.Y + 2f * scale), TabletChrome.GuiColor(TabletChrome.Text), AuthorOf(post));
 
         var top = contentPos.Y + 30f * scale;
-        ImGui.SetCursorScreenPos(new Vector2(contentPos.X, top));
-        ImGui.BeginChild("##aetherlens-post-detail", new Vector2(contentSize.X, contentSize.Y - 30f * scale), false, ImGuiWindowFlags.None);
-        dl = ImGui.GetWindowDrawList();
+        var bodyH = contentSize.Y - 30f * scale;
+        var gap = 10f * scale;
+        var leftW = MathF.Max(contentSize.X * 0.55f, contentSize.X - 300f * scale);
+        leftW = MathF.Min(leftW, contentSize.X - 160f * scale);
+        var rightW = contentSize.X - leftW - gap;
 
-        // Image: full width square.
-        var size = MathF.Min(contentSize.X, contentSize.Y * 0.75f);
+        // Left: the image; caption underneath.
+        ImGui.SetCursorScreenPos(new Vector2(contentPos.X, top));
+        ImGui.BeginChild("##aetherlens-post-left", new Vector2(leftW, bodyH), false, ImGuiWindowFlags.None);
+        var ldl = ImGui.GetWindowDrawList();
+        var imgW = leftW - 8f * scale;
+        var imgH = MathF.Min(imgW, bodyH * 0.72f);
         var imgMin = ImGui.GetCursorScreenPos();
-        var imgMax = imgMin + new Vector2(contentSize.X, size);
+        var imgMax = imgMin + new Vector2(imgW, imgH);
         var tex = ImageFor(post.ImageUrl);
         var wrap = tex?.GetWrapOrDefault();
         if (wrap is not null)
-            dl.AddImageRounded(wrap.Handle, imgMin, imgMax, Vector2.Zero, Vector2.One, 0xFFFFFFFFu, 12f * scale);
+            ldl.AddImageRounded(wrap.Handle, imgMin, imgMax, Vector2.Zero, Vector2.One, 0xFFFFFFFFu, 12f * scale);
         else
-            dl.AddRectFilled(imgMin, imgMax, TabletChrome.GuiColor(TabletChrome.Track), 12f * scale);
-        ImGui.Dummy(new Vector2(contentSize.X, size));
+            ldl.AddRectFilled(imgMin, imgMax, TabletChrome.GuiColor(TabletChrome.Track), 12f * scale);
+        ImGui.Dummy(new Vector2(imgW, imgH));
 
         ImGui.PushStyleColor(ImGuiCol.Text, TabletChrome.GuiColor(TabletChrome.Text));
         ImGui.TextWrapped(post.Body);
         ImGui.PopStyleColor();
         ImGui.TextDisabled(post.CreatedAt.ToLocalTime().ToString("MMM d, yyyy H:mm"));
+        ImGui.EndChild();
+
+        // Right: comments list (scrolling) + comment box at the bottom.
+        var rx = contentPos.X + leftW + gap;
+        ImGui.SetCursorScreenPos(new Vector2(rx, top));
+        ImGui.BeginChild("##aetherlens-comments", new Vector2(rightW, bodyH), false, ImGuiWindowFlags.None);
+        var rdl = ImGui.GetWindowDrawList();
+        var comments = AetherLensComments.For(post.Id);
+        var headerH = 22f * scale;
+        rdl.AddText(new Vector2(ImGui.GetCursorScreenPos().X, ImGui.GetCursorScreenPos().Y), TabletChrome.GuiColor(TabletChrome.Muted), $"Comments ({comments.Length})");
+        ImGui.Dummy(new Vector2(0f, headerH));
+
+        var boxH = ImGui.GetFrameHeight() + 6f * scale;
+        var listH = MathF.Max(20f, bodyH - headerH - boxH);
+        ImGui.BeginChild("##aetherlens-comment-list", new Vector2(rightW, listH), false, ImGuiWindowFlags.None);
+        var cdl = ImGui.GetWindowDrawList();
+        if (comments.Length == 0)
+        {
+            ImGui.PushStyleColor(ImGuiCol.Text, TabletChrome.GuiColor(TabletChrome.Muted));
+            ImGui.TextWrapped("No comments yet.");
+            ImGui.PopStyleColor();
+        }
+        foreach (var c in comments)
+        {
+            var cardMin = ImGui.GetCursorScreenPos();
+            var cardW = ImGui.GetContentRegionAvail().X;
+            // Wrap the body to the card width so the height fits the text.
+            var wrapped = WrapText(c.Body, cardW - 16f * scale);
+            var lineH = ImGui.GetTextLineHeight();
+            var cardH = 12f * scale + lineH + wrapped.Length * lineH + 8f * scale;
+            var cardMax = cardMin + new Vector2(cardW, cardH);
+            ImGui.Dummy(new Vector2(cardW, cardH));
+            cdl.AddRectFilled(cardMin, cardMax, TabletChrome.GuiColor(TabletChrome.Surface), 10f * scale);
+            cdl.AddText(cardMin + new Vector2(8f * scale, 5f * scale), TabletChrome.GuiColor(TabletChrome.Accent), c.Author);
+            cdl.AddText(cardMin + new Vector2(8f * scale, 5f * scale + lineH), TabletChrome.GuiColor(TabletChrome.Text), wrapped);
+        }
+        ImGui.EndChild();
+
+        // Comment box pinned under the list.
+        ImGui.SetCursorScreenPos(new Vector2(rx, top + bodyH - ImGui.GetFrameHeight() - 4f * scale));
+        var inputW = rightW - 62f * scale;
+        ImGui.SetNextItemWidth(inputW);
+        ImGui.InputTextWithHint("##aetherlens-comment-input", "Write a comment...", ref _commentDraft, 500);
+        ImGui.SameLine(0f, 4f * scale);
+        var canSend = !string.IsNullOrWhiteSpace(_commentDraft);
+        var sendW = rightW - inputW - 8f * scale;
+        ImGui.SetCursorScreenPos(new Vector2(rx + inputW + 6f * scale, top + bodyH - ImGui.GetFrameHeight() - 4f * scale));
+        if (ImGui.InvisibleButton("##aetherlens-send", new Vector2(sendW, ImGui.GetFrameHeight())) && canSend)
+        {
+            var body = _commentDraft.Trim();
+            AetherLensComments.AddPending(post.Id, body);
+            AetherLensComments.AddLocal(post.Id, "You", body);
+            _commentDraft = string.Empty;
+        }
+        var sendHover = ImGui.IsItemHovered();
+        var sendMin = ImGui.GetItemRectMin();
+        var sendMax = ImGui.GetItemRectMax();
+        var sdl = ImGui.GetWindowDrawList();
+        sdl.AddRectFilled(sendMin, sendMax, TabletChrome.GuiColor(canSend ? (sendHover ? TabletChrome.Accent : TabletChrome.AccentDim) : TabletChrome.Track), 8f * scale);
+        var sw = ImGui.CalcTextSize("Send").X;
+        sdl.AddText(new Vector2(sendMin.X + (sendMax.X - sendMin.X - sw) * 0.5f, sendMin.Y + 2f * scale), TabletChrome.GuiColor(TabletChrome.Text), "Send");
 
         ImGui.EndChild();
+    }
+
+    private void EnsureCommentsRequested(string postId)
+    {
+        if (_requestedPostId == postId) return;
+        _requestedPostId = postId;
+        AetherLensComments.Request(postId);
+    }
+
+    private string? _requestedPostId;
+
+    /// <summary>Simple greedy word wrap: joins lines that fit into the given pixel width.</summary>
+    private string WrapText(string text, float width)
+    {
+        if (width <= 10f) return text;
+        var words = text.Split(' ');
+        var lines = new List<string>();
+        var cur = string.Empty;
+        foreach (var w in words)
+        {
+            var attempt = cur.Length == 0 ? w : cur + " " + w;
+            if (ImGui.CalcTextSize(attempt).X <= width || cur.Length == 0)
+            {
+                cur = attempt;
+            }
+            else
+            {
+                lines.Add(cur);
+                cur = w;
+            }
+        }
+        if (cur.Length > 0) lines.Add(cur);
+        return string.Join("\n", lines);
     }
 }

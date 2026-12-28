@@ -307,6 +307,22 @@ public sealed class HttpBridge : IDisposable
             return new(200, new { lines = LogRing.Snapshot() });
         if (req.Method == "POST" && req.Path == "/notify")
             return HandleNotify(req);
+        if (req.Method == "GET" && req.Path == "/aetherlens/comments")
+            return new(200, new { post_id = QueryParam(req, "post_id"), comments = Ui.AetherLensComments.For(QueryParam(req, "post_id") ?? "") });
+        if (req.Method == "GET" && req.Path == "/aetherlens/requests")
+            return new(200, new { post_ids = Ui.AetherLensComments.TakeRequests() });
+        if (req.Method == "GET" && req.Path == "/aetherlens/pending")
+            return new(200, new { comments = Ui.AetherLensComments.Pending });
+        if (req.Method == "POST" && req.Path == "/aetherlens/pending/ack")
+        {
+            try
+            {
+                var ack = JObject.Parse(req.Body);
+                Ui.AetherLensComments.AckPending(ack["ids"]?.Select(t => t.ToString()) ?? Enumerable.Empty<string>());
+                return new(200, new { ok = true });
+            }
+            catch { return new(400, new { error = "Invalid JSON body." }); }
+        }
         if (req.Method == "POST" && req.Path == "/logs/clear")
         {
             LogRing.Clear();
@@ -362,6 +378,27 @@ public sealed class HttpBridge : IDisposable
             }
             Ui.AetherLensFeed.Set(posts);
             LogRing.Info($"Notify: aetherlens_feed={posts.Count}");
+        }
+        if (json["aetherlens_comments"] is JObject commentsObj)
+        {
+            var postId = commentsObj["post_id"]?.ToString() ?? "";
+            var list = new List<Ui.AetherLensComment>();
+            if (commentsObj["comments"] is JArray commentArray)
+            {
+                foreach (var item in commentArray.OfType<JObject>())
+                {
+                    DateTime.TryParse(item["created_at"]?.ToString(), out var created);
+                    list.Add(new Ui.AetherLensComment
+                    {
+                        Id = item["id"]?.ToString() ?? "",
+                        Author = item["author"]?.ToString() ?? "",
+                        Body = item["body"]?.ToString() ?? "",
+                        CreatedAt = created == default ? DateTime.UtcNow : created.ToUniversalTime(),
+                    });
+                }
+            }
+            if (postId.Length > 0) Ui.AetherLensComments.Set(postId, list);
+            LogRing.Info($"Notify: aetherlens_comments={list.Count} for {postId}");
         }
         return new(200, new { ok = true });
     }
