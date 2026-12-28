@@ -46,4 +46,18 @@ internal sealed class AppTheme
         Track = new Vector4(0.220f, 0.196f, 0.310f, 1f),
         Surface = new Vector4(0.157f, 0.137f, 0.220f, 1f),
     };
+
+    /// <summary>AetherLens' warm purple/pink gradient feel, used inside the AetherLens feed app.</summary>
+    public static AppTheme AetherLens { get; } = new()
+    {
+        Body = new Vector4(0.110f, 0.094f, 0.141f, 0.98f),
+        Bezel = new Vector4(0.078f, 0.067f, 0.102f, 1f),
+        Text = new Vector4(0.929f, 0.878f, 0.961f, 1f),
+        Muted = new Vector4(0.929f, 0.878f, 0.961f, 0.60f),
+        Accent = new Vector4(0.835f, 0.294f, 0.576f, 1f),
+        AccentDim = new Vector4(0.835f, 0.294f, 0.576f, 0.28f),
+        RowHover = new Vector4(0.180f, 0.137f, 0.220f, 1f),
+        Track = new Vector4(0.243f, 0.188f, 0.298f, 1f),
+        Surface = new Vector4(0.165f, 0.129f, 0.212f, 1f),
+    };
 }

@@ -32,7 +32,7 @@ public sealed class TabletPanel : IUiPanel
     private bool _onlyUpdates;
     private string? _selectedDir;
 
-    private enum Screen { Home, Mods, Detail, Folders, Settings }
+    private enum Screen { Home, Mods, Detail, Folders, Settings, AetherLens }
     private Screen _screen = Screen.Home;
     /// <summary>Folder the mod list is filtered to ("" = all folders).</summary>
     private string _folderFilter = string.Empty;
@@ -44,6 +44,7 @@ public sealed class TabletPanel : IUiPanel
     private bool _dragging;
     private float _navHomeT = 1f;
     private readonly StatusBar _statusBar = new();
+    private readonly AetherLensScreen _aetherLens;
     private List<HomeApp>? _apps;
     private bool _miniDragging;
     private Vector2 _miniDragOffset;
@@ -69,6 +70,7 @@ public sealed class TabletPanel : IUiPanel
         _config = config;
         _log = log;
         _textures = textures;
+        _aetherLens = new AetherLensScreen(textures, log);
     }
 
     public void Toggle()
@@ -140,7 +142,7 @@ public sealed class TabletPanel : IUiPanel
             // uses its own. Push the colors after the app's frame is drawn so the body/bezel follow.
             var theme = _screen == Screen.Folders || _screen == Screen.Mods || _screen == Screen.Detail
                 ? AppTheme.Penumbra
-                : AppTheme.Wardrobe;
+                : _screen == Screen.AetherLens ? AppTheme.AetherLens : AppTheme.Wardrobe;
             var navH = 22f * scale;
             var statusH = StatusBar.Height(scale);
             var wallpaperBg = _screen == Screen.Home ? _wallpaper : null;
@@ -157,6 +159,7 @@ public sealed class TabletPanel : IUiPanel
                 {
                     case Screen.Home: DrawHome(contentSize, scale); break;
                     case Screen.Settings: DrawSettings(contentSize, scale); break;
+                    case Screen.AetherLens: _aetherLens.Draw(contentPos, contentSize, scale); break;
                     case Screen.Folders: DrawFolders(contentSize, scale); break;
                     default: DrawModList(contentSize, scale); break;
                 }
@@ -273,6 +276,11 @@ public sealed class TabletPanel : IUiPanel
     /// <summary>Android Back: close the drawer, then step back toward the launcher.</summary>
     private void GoBack()
     {
+        if (_screen == Screen.AetherLens && _aetherLens.IsOpenPost)
+        {
+            _aetherLens.ClosePost();
+            return;
+        }
         if (_drawerDir is not null)
         {
             CloseDrawer();
@@ -292,6 +300,10 @@ public sealed class TabletPanel : IUiPanel
                 _screen = Screen.Home;
         }
         else if (_screen == Screen.Settings)
+        {
+            _screen = Screen.Home;
+        }
+        else if (_screen == Screen.AetherLens)
         {
             _screen = Screen.Home;
         }
@@ -648,6 +660,7 @@ public sealed class TabletPanel : IUiPanel
         {
             new() { Id = "penumbra", Label = "Penumbra", Glyph = "P", IconColor = AppTheme.Penumbra.Accent, DefaultCol = -1, DefaultRow = 0, Col = _config.HomeTileCol, Row = _config.HomeTileRow },
             new() { Id = "settings", Label = "Settings", Glyph = "S", IconColor = TabletChrome.Surface, DefaultCol = 0, DefaultRow = 0, Col = _config.SettingsTileCol, Row = _config.SettingsTileRow },
+            new() { Id = "aetherlens", Label = "AetherLens", Glyph = "A", IconColor = new Vector4(0.55f, 0.36f, 0.78f, 1f), DefaultCol = 1, DefaultRow = 0, Col = _config.AetherLensTileCol, Row = _config.AetherLensTileRow },
         };
     }
 
@@ -664,6 +677,11 @@ public sealed class TabletPanel : IUiPanel
             {
                 _config.SettingsTileCol = app.Col;
                 _config.SettingsTileRow = app.Row;
+            }
+            else if (app.Id == "aetherlens")
+            {
+                _config.AetherLensTileCol = app.Col;
+                _config.AetherLensTileRow = app.Row;
             }
         }
         _config.Save(Plugin.PluginInterface);
@@ -682,6 +700,10 @@ public sealed class TabletPanel : IUiPanel
         else if (id == "settings")
         {
             _screen = Screen.Settings;
+        }
+        else if (id == "aetherlens")
+        {
+            _screen = Screen.AetherLens;
         }
     }
 

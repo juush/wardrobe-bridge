@@ -343,6 +343,26 @@ public sealed class HttpBridge : IDisposable
                 Ui.ModUpdatesProvider.Instance.Count = ids.Count;
             LogRing.Info($"Notify: mod_update_ids={ids.Count}");
         }
+        if (json["aetherlens_feed"] is JArray feedArray)
+        {
+            var posts = new List<Ui.AetherLensPost>();
+            foreach (var item in feedArray.OfType<JObject>())
+            {
+                DateTime.TryParse(item["created_at"]?.ToString(), out var created);
+                posts.Add(new Ui.AetherLensPost
+                {
+                    Id = item["id"]?.ToString() ?? "",
+                    Body = item["body"]?.ToString() ?? "",
+                    StoreName = item["store_name"]?.ToString() ?? "",
+                    Username = item["username"]?.ToString() ?? "",
+                    DisplayName = item["display_name"]?.ToString() ?? "",
+                    ImageUrl = item["image_url"]?.ToString() ?? "",
+                    CreatedAt = created == default ? DateTime.UtcNow : created.ToUniversalTime(),
+                });
+            }
+            Ui.AetherLensFeed.Set(posts);
+            LogRing.Info($"Notify: aetherlens_feed={posts.Count}");
+        }
         return new(200, new { ok = true });
     }
 
