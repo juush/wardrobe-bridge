@@ -19,7 +19,7 @@ public sealed class ModMeta
         _log = log;
     }
 
-    public sealed record ModMetaEntry(string? Description, string? Author, string? Version, string? Image);
+    public sealed record ModMetaEntry(string? Description, string? Author, string? Version, string? Image, IReadOnlyList<string>? ExtraImages = null);
 
     public ModMetaEntry Get(string modDirectory)
     {
@@ -38,11 +38,14 @@ public sealed class ModMeta
                 return cached.Entry;
 
             var json = JObject.Parse(File.ReadAllText(path));
+            var image = ResolveImage(modDirectory, json);
+            var extraImages = ScanImages(modDirectory, image);
             var entry = new ModMetaEntry(
                 json.Value<string>("Description"),
                 json.Value<string>("Author"),
                 json.Value<string>("Version"),
-                ResolveImage(modDirectory, json));
+                image,
+                extraImages);
             _cache[path] = (info.LastWriteTimeUtc, entry);
             return entry;
         }
@@ -55,10 +58,12 @@ public sealed class ModMeta
 
     /// <summary>
     /// The mod's preview image, if its meta.json names one: `Image` / `ImagePath` / `Picture` /
-    /// `Preview` / `Thumbnail`, or a URL inside `Website` is NOT used (that is the mod page).
+    /// `Preview` / `Thumbnail` (keys matched case-insensitively). A local path is returned
+    /// relative to the mod folder; an http(s) URL is returned as-is and fetched by the app.
+    /// A URL inside `Website` is NOT used (that is the mod page).
     /// If meta.json names none, the mod folder is scanned for loose image files (preferring
     /// names like preview / image / thumbnail / header, at the folder root or in an
-    /// images/ preview/ folder). Returns the path of the image inside the mod folder, or null.
+    /// images/ preview/ folder). Returns the path or URL, or null.
     /// </summary>
     private string? ResolveImage(string modDirectory, JObject json)
     {
@@ -68,13 +73,16 @@ public sealed class ModMeta
 
         foreach (var key in new[] { "Image", "ImagePath", "Picture", "Preview", "Thumbnail" })
         {
-            var value = json.Value<string>(key);
+            var token = json.GetValue(key, StringComparison.OrdinalIgnoreCase);
+            var value = token?.Type == JTokenType.String ? token.Value<string>() : null;
             if (string.IsNullOrWhiteSpace(value)) continue;
             value = value.Trim();
-            // Remote URLs would need a network fetch; only local files in the mod folder are served.
-            if (value.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
-                value.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ||
-                value.Contains(':')) continue;
+            // Remote URLs are passed to the app, which downloads them itself (https only).
+            if (value.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ||
+                value.StartsWith("http://", StringComparison.OrdinalIgnoreCase))
+                return value;
+            // Other schemes (data:, file:, drive paths) are not served.
+            if (value.Contains(':')) continue;
             var rel = value.Replace('\\', '/').TrimStart('/');
             if (rel.Split('/').Any(part => part == "..")) continue;
             var full = Path.Combine(modDir, rel.Replace('/', Path.DirectorySeparatorChar));
@@ -100,22 +108,7 @@ public sealed class ModMeta
     {
         if (!Directory.Exists(modDir)) return null;
         var candidates = new List<string>();
-        try
-        {
-            foreach (var f in Directory.EnumerateFiles(modDir))
-                if (IsImageFile(f)) candidates.Add(f);
-            foreach (var sub in new[] { "images", "preview", "previews", "thumbs", "thumbnails" })
-            {
-                var dir = Path.Combine(modDir, sub);
-                if (!Directory.Exists(dir)) continue;
-                foreach (var f in Directory.EnumerateFiles(dir))
-                    if (IsImageFile(f)) candidates.Add(f);
-            }
-        }
-        catch
-        {
-            return null;
-        }
+        CollectImages(modDir, 2, candidates);
         if (candidates.Count == 0) return null;
 
         var preferred = new[] { "preview", "image", "thumbnail", "thumb", "header", "banner", "cover" };
@@ -128,7 +121,66 @@ public sealed class ModMeta
         return Path.GetRelativePath(modDir, best).Replace('\\', '/');
     }
 
-    private static readonly ModMetaEntry Empty = new(null, null, null, null);
+    /// <summary>
+    /// All preview images found in the mod folder (root plus up to two levels of subfolders),
+    /// keeping <paramref name="primary"/> first when it is a local file. Used for the detail
+    /// card's image gallery.
+    /// </summary>
+    private IReadOnlyList<string>? ScanImages(string modDirectory, string? primary)
+    {
+        var root = _penumbra.ModRoot();
+        if (string.IsNullOrWhiteSpace(root)) return null;
+        var modDir = Path.Combine(root, modDirectory);
+        if (!Directory.Exists(modDir)) return null;
+        var found = new List<string>();
+        CollectImages(modDir, 2, found);
+        if (found.Count == 0) return null;
+        var preferred = new[] { "preview", "image", "thumbnail", "thumb", "header", "banner", "cover" };
+        var ordered = found
+            .Select(f => Path.GetRelativePath(modDir, f).Replace('\\', '/'))
+            .OrderByDescending(rel => preferred.Any(p =>
+                Path.GetFileNameWithoutExtension(rel).Contains(p, StringComparison.OrdinalIgnoreCase)))
+            .ThenBy(rel => rel.Length)
+            .ThenBy(rel => rel, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        if (!string.IsNullOrEmpty(primary) && ordered.Remove(primary))
+            ordered.Insert(0, primary);
+        return ordered;
+    }
+
+    /// <summary>
+    /// Collect image files under <paramref name="dir"/> up to <paramref name="depth"/> subfolder
+    /// levels deep (0 = files directly in dir). Unreadable folders are skipped.
+    /// </summary>
+    private static void CollectImages(string dir, int depth, List<string> found)
+    {
+        try
+        {
+            foreach (var f in Directory.EnumerateFiles(dir))
+                if (IsImageFile(f)) found.Add(f);
+        }
+        catch
+        {
+            return;
+        }
+        if (depth <= 0) return;
+        IEnumerable<string> subdirs;
+        try
+        {
+            subdirs = Directory.EnumerateDirectories(dir);
+        }
+        catch
+        {
+            return;
+        }
+        foreach (var sub in subdirs)
+            CollectImages(sub, depth - 1, found);
+    }
+
+    /// <summary>Forget all cached metadata so the next Get re-reads meta.json and rescans folders.</summary>
+    public void ClearCache() => _cache.Clear();
+
+    private static readonly ModMetaEntry Empty = new(null, null, null, null, null);
 
     /// <summary>
     /// True when the mod has an on-disk definition file (live or .bak): a default_mod.json or a

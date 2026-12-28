@@ -253,6 +253,12 @@ public sealed class HttpBridge : IDisposable
             return HandleSetConfig(req);
         if (req.Method == "GET" && req.Path == "/mods")
             return new(200, Mods(QueryParam(req, "collection")));
+        if (req.Method == "POST" && req.Path == "/mods/rescan")
+        {
+            // Drop cached metadata so every mod's meta.json and image folders are re-read.
+            _meta.ClearCache();
+            return new(200, Mods(QueryParam(req, "collection")));
+        }
         if (req.Method == "GET" && req.Path == "/mods/duplicates")
             return HandleDuplicates(req);
         if (req.Method == "GET" && req.Path == "/mods/duplicates/progress")
@@ -269,6 +275,10 @@ public sealed class HttpBridge : IDisposable
             return HandleSetSetting(req);
         if (req.Method == "GET" && req.Path == "/folders")
             return HandleFolders();
+        if (req.Method == "GET" && req.Path == "/folders/open")
+            return HandleFolderOpenPath(req);
+        if (req.Method == "GET" && req.Path == "/mods/open")
+            return HandleModOpenPath(req);
         if (req.Method == "GET" && req.Path == "/collections")
             return HandleCollections(req);
         if (req.Method == "POST" && req.Path == "/folders")
@@ -366,6 +376,59 @@ public sealed class HttpBridge : IDisposable
     {
         try { return new(200, new { folders = _folders.List() }); }
         catch (ModFolders.BridgeException e) { return new(e.Status, new { error = e.Message }); }
+    }
+
+    /// <summary>The on-disk directory of a mod (under Penumbra's mod root).</summary>
+    private HttpResponse HandleModOpenPath(HttpRequest req)
+    {
+        var id = QueryParam(req, "id");
+        if (string.IsNullOrWhiteSpace(id))
+            return new(400, new { error = "Missing mod id." });
+        var root = _penumbra.ModRoot();
+        if (string.IsNullOrWhiteSpace(root) || !Directory.Exists(root))
+            return new(409, new { error = "Penumbra mod directory not available." });
+        var rel = id.Replace('\\', '/').Trim('/');
+        if (rel.Split('/').Any(part => part == ".."))
+            return new(400, new { error = "Invalid mod id." });
+        var full = Path.Combine(root, rel.Replace('/', Path.DirectorySeparatorChar));
+        if (!Directory.Exists(full))
+            return new(404, new { error = "Mod directory not found on disk." });
+        return new(200, new { path = full });
+    }
+
+    /// <summary>
+    /// The on-disk directory to open for a folder: the mod root for "" or when the folder has no
+    /// real directory of its own (Penumbra folders are virtual prefixes), the folder directory
+    /// when one exists, else the directory of a mod inside the folder.
+    /// </summary>
+    private HttpResponse HandleFolderOpenPath(HttpRequest req)
+    {
+        var root = _penumbra.ModRoot();
+        if (string.IsNullOrWhiteSpace(root) || !Directory.Exists(root))
+            return new(409, new { error = "Penumbra mod directory not available." });
+        string rel;
+        try { rel = ModFolders.NormalizeFolder(QueryParam(req, "path")); }
+        catch (ModFolders.BridgeException e) { return new(e.Status, new { error = e.Message }); }
+        if (rel.Length == 0)
+            return new(200, new { path = root });
+
+        var direct = Path.Combine(root, rel.Replace('/', Path.DirectorySeparatorChar));
+        if (Directory.Exists(direct))
+            return new(200, new { path = direct });
+
+        foreach (var dir in _penumbra.ModList().Keys)
+        {
+            var f = _folders.FolderOf(dir);
+            if (f.Equals(rel, StringComparison.OrdinalIgnoreCase) ||
+                f.StartsWith(rel + "/", StringComparison.OrdinalIgnoreCase))
+            {
+                var modDir = Path.Combine(root, dir);
+                if (Directory.Exists(modDir))
+                    return new(200, new { path = modDir });
+            }
+        }
+        // Empty virtual folder: open the mod root instead.
+        return new(200, new { path = root });
     }
 
     private HttpResponse HandleCreateFolder(HttpRequest req)
@@ -868,6 +931,7 @@ public sealed class HttpBridge : IDisposable
             author = meta.Author,
             version = meta.Version,
             image = meta.Image,
+            images = meta.ExtraImages,
             groups,
         });
     }
@@ -882,12 +946,21 @@ public sealed class HttpBridge : IDisposable
         if (string.IsNullOrWhiteSpace(id))
             return new(400, new { error = "Missing mod id." });
         var meta = _meta.Get(id);
-        if (string.IsNullOrWhiteSpace(meta.Image))
+        var requested = QueryParam(req, "path");
+        var relImage = string.IsNullOrWhiteSpace(requested) ? meta.Image : requested;
+        if (string.IsNullOrWhiteSpace(relImage))
             return new(404, new { error = "This mod has no image." });
+        // A remote image URL is fetched by the app itself; /mods/image only serves local files.
+        if (relImage.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+            relImage.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+            return new(404, new { error = "This mod's image is a remote URL." });
         var root = _penumbra.ModRoot();
         if (string.IsNullOrWhiteSpace(root))
             return new(404, new { error = "Mod root not found." });
-        var full = Path.Combine(root, id, meta.Image.Replace('/', Path.DirectorySeparatorChar));
+        var rel = relImage.Replace('\\', '/').TrimStart('/');
+        if (rel.Split('/').Any(part => part == ".."))
+            return new(400, new { error = "Invalid image path." });
+        var full = Path.Combine(root, id, rel.Replace('/', Path.DirectorySeparatorChar));
         if (!File.Exists(full))
             return new(404, new { error = "Image file not found." });
         var ext = Path.GetExtension(full).ToLowerInvariant();
@@ -1047,6 +1120,7 @@ public sealed class HttpBridge : IDisposable
         priority,
         description = meta.Description,
         image = meta.Image,
+        images = meta.ExtraImages,
     };
 
     private static async Task WriteResponseAsync(NetworkStream stream, int status, object payload, string contentType, CancellationToken ct)
