@@ -54,6 +54,9 @@ public sealed class TabletPanel : IUiPanel
     private sealed record ModEntry(string Directory, string Name, bool Enabled, string? Author, string? Version, string? Folder);
     private sealed record FolderRow(string Path, string Name, int Depth, int Count);
 
+    /// <summary>A mod the app reported an update for: directory (or name) from /notify.</summary>
+    private bool HasUpdate(ModEntry mod) => ModUpdatesProvider.Instance.HasUpdate(mod.Directory, mod.Name);
+
     public string Id => "wardrobe-tablet";
 
     public TabletPanel(Penumbra penumbra, ModFolders folders, ModMeta meta, Configuration config, IPluginLog log, ITextureProvider textures)

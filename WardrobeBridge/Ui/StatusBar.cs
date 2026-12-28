@@ -128,6 +128,28 @@ internal sealed class ModUpdatesProvider : IStatusProvider
     public static readonly ModUpdatesProvider Instance = new();
     public int Count { get; set; }
 
+    private readonly HashSet<string> _ids = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Replaces the set of mods that have an update (directory or name keys).</summary>
+    public void SetMods(IEnumerable<string> ids)
+    {
+        _ids.Clear();
+        foreach (var id in ids)
+        {
+            var key = id.Trim();
+            if (key.Length > 0)
+                _ids.Add(key);
+        }
+    }
+
+    public bool HasUpdate(string? directory, string? name)
+    {
+        if (_ids.Count == 0) return false;
+        if (!string.IsNullOrEmpty(directory) && (_ids.Contains(directory!) || _ids.Contains(System.IO.Path.GetFileName(directory.TrimEnd('/', '\\')))))
+            return true;
+        return !string.IsNullOrEmpty(name) && _ids.Contains(name!);
+    }
+
     public IEnumerable<StatusItem> GetItems()
     {
         // Always present, even with nothing to show: the chip reads 0 instead of disappearing.

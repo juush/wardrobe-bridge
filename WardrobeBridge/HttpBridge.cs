@@ -335,6 +335,14 @@ public sealed class HttpBridge : IDisposable
             Ui.ModUpdatesProvider.Instance.Count = updates;
             LogRing.Info($"Notify: mod_updates={updates}");
         }
+        if (json["mod_update_ids"] is JArray idArray)
+        {
+            var ids = idArray.Select(t => t.ToString()).Where(s => !string.IsNullOrWhiteSpace(s)).ToList();
+            Ui.ModUpdatesProvider.Instance.SetMods(ids);
+            if (json["mod_updates"] is null)
+                Ui.ModUpdatesProvider.Instance.Count = ids.Count;
+            LogRing.Info($"Notify: mod_update_ids={ids.Count}");
+        }
         return new(200, new { ok = true });
     }
 
