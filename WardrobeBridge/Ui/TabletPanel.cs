@@ -165,6 +165,16 @@ public sealed class TabletPanel : IUiPanel
             // It lives in the pinhole notch at the bottom centre, below the standard bezel line.
             DrawNavBar(new Vector2(contentPos.X, tabletTop.Y + baseSize.Y - navH - 1f), new Vector2(contentSize.X, navH), scale);
 
+            // Drag the tablet by its bezel frame: the strips around the screen, not the screen
+            // content itself (apps/buttons live there).
+            var bezel = new Vector2(TabletChrome.Bezel);
+            var screenMinPt = tabletTop + bezel;
+            var screenMaxPt = tabletTop + baseSize - bezel;
+            _dragRects.Add((tabletTop, new Vector2(tabletTop.X + baseSize.X, screenMinPt.Y))); // top
+            _dragRects.Add((new Vector2(tabletTop.X, screenMinPt.Y), new Vector2(screenMinPt.X, screenMaxPt.Y))); // left
+            _dragRects.Add((new Vector2(screenMaxPt.X, screenMinPt.Y), new Vector2(tabletTop.X + baseSize.X, screenMaxPt.Y))); // right
+            _dragRects.Add((new Vector2(tabletTop.X, screenMaxPt.Y), tabletTop + baseSize)); // bottom
+
             // Minimize (-") button in the top-right corner of the tablet frame.
             var minW = 30f * scale;
             var minH = 22f * scale;
