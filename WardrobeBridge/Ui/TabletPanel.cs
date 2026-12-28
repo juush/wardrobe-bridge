@@ -25,7 +25,7 @@ public sealed class TabletPanel : IUiPanel
     private string? _selectedDir;
 
     private enum Screen { Mods, Detail, Folders }
-    private Screen _screen = Screen.Mods;
+    private Screen _screen = Screen.Folders;
     /// <summary>Folder the mod list is filtered to ("" = all folders).</summary>
     private string _folderFilter = string.Empty;
     private List<FolderRow>? _foldersCache;
