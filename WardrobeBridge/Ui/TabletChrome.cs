@@ -142,22 +142,25 @@ internal static class TabletChrome
         contentPos = screenMin + contentInset;
         contentSize = screenSize - contentInset - new System.Numerics.Vector2(contentInset.X, bottomInset);
 
-        // Wallpaper: cover-fit the image into the screen area, clipped to the rounded screen.
+        // Wallpaper: cover-fit the image into the screen area, clipped to the rounded screen. It
+        // spills a few pixels into the bezel so it looks like it runs under the frame edge.
         if (background is not null)
         {
             var wrap = background.GetWrapOrDefault();
             if (wrap is not null && wrap.Width > 0 && wrap.Height > 0)
             {
-                var scale = MathF.Max(contentSize.X / wrap.Width, contentSize.Y / wrap.Height);
+                var spill = 3f;
+                var wallMin = screenMin - new System.Numerics.Vector2(spill);
+                var wallMax = screenMax + new System.Numerics.Vector2(spill);
+                var wallSize = wallMax - wallMin;
+                var scale = MathF.Max(wallSize.X / wrap.Width, wallSize.Y / wrap.Height);
                 var drawSize = new System.Numerics.Vector2(wrap.Width * scale, wrap.Height * scale);
-                var drawPos = contentPos + (contentSize - drawSize) * 0.5f;
-                // Clip the oversized cover-fit image to the screen area and round its corners,
-                // otherwise it spills past the tablet edges.
-                dl.PushClipRect(contentPos, contentPos + contentSize, true);
-                dl.AddImageRounded(wrap.Handle, drawPos, drawPos + drawSize, new System.Numerics.Vector2(0, 0), new System.Numerics.Vector2(1, 1), 0xFFFFFFFFu, Radius - 6f);
+                var drawPos = wallMin + (wallSize - drawSize) * 0.5f;
+                dl.PushClipRect(wallMin, wallMax, true);
+                dl.AddImageRounded(wrap.Handle, drawPos, drawPos + drawSize, new System.Numerics.Vector2(0, 0), new System.Numerics.Vector2(1, 1), 0xFFFFFFFFu, Radius - 2f);
                 dl.PopClipRect();
                 // Subtle dark veil so text stays readable over bright photos.
-                dl.AddRectFilled(contentPos, contentPos + contentSize, ImGui.ColorConvertFloat4ToU32(new System.Numerics.Vector4(0.075f, 0.071f, 0.106f, 0.55f)), Radius - 6f);
+                dl.AddRectFilled(wallMin, wallMax, ImGui.ColorConvertFloat4ToU32(new System.Numerics.Vector4(0.075f, 0.071f, 0.106f, 0.55f)), Radius - 2f);
             }
         }
 
