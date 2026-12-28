@@ -136,7 +136,11 @@ internal static class TabletChrome
                 var scale = MathF.Max(contentSize.X / wrap.Width, contentSize.Y / wrap.Height);
                 var drawSize = new System.Numerics.Vector2(wrap.Width * scale, wrap.Height * scale);
                 var drawPos = contentPos + (contentSize - drawSize) * 0.5f;
-                dl.AddImage(wrap.Handle, drawPos, drawPos + drawSize);
+                // Clip the oversized cover-fit image to the screen area and round its corners,
+                // otherwise it spills past the tablet edges.
+                dl.PushClipRect(contentPos, contentPos + contentSize, true);
+                dl.AddImageRounded(wrap.Handle, drawPos, drawPos + drawSize, new System.Numerics.Vector2(0, 0), new System.Numerics.Vector2(1, 1), 0xFFFFFFFFu, Radius - 6f);
+                dl.PopClipRect();
                 // Subtle dark veil so text stays readable over bright photos.
                 dl.AddRectFilled(contentPos, contentPos + contentSize, ImGui.ColorConvertFloat4ToU32(new System.Numerics.Vector4(0.075f, 0.071f, 0.106f, 0.55f)), Radius - 6f);
             }
@@ -145,9 +149,11 @@ internal static class TabletChrome
         // Camera dot, like a tablet in portrait.
         dl.AddCircleFilled(new System.Numerics.Vector2(p.X + size.X * 0.5f, p.Y + Bezel * 0.5f), 2.2f, ImGui.ColorConvertFloat4ToU32(new System.Numerics.Vector4(0.157f, 0.196f, 0.224f, 1f)));
 
+        // Transparent child background so the wallpaper shows through; the color must be pushed
+        // before BeginChild or the child paints its opaque Body background over the wallpaper.
+        ImGui.PushStyleColor(ImGuiCol.ChildBg, ImGui.ColorConvertFloat4ToU32(new System.Numerics.Vector4(0, 0, 0, 0)));
         ImGui.SetCursorScreenPos(contentPos);
         ImGui.BeginChild(id, contentSize, false, ImGuiWindowFlags.None);
-        ImGui.PushStyleColor(ImGuiCol.ChildBg, ImGui.ColorConvertFloat4ToU32(new System.Numerics.Vector4(0, 0, 0, 0)));
     }
 
     public static void EndScreen()
