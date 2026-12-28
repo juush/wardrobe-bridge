@@ -953,16 +953,19 @@ public sealed class HttpBridge : IDisposable
         if (col is not { } c)
             return new(409, new { error = "No active Penumbra collection." });
 
-        // Find mods that edit any of the same game files as this mod before changing anything, so
+        // Enable/disable first, then find mods that edit any of the same game files as this mod so
         // the app can warn about conflicts. Only enabling (or changing a setting) can conflict with
-        // what is already on; disabling frees files up.
-        var conflicts = Array.Empty<object>();
-        if (enabled.Value)
-            conflicts = FindConflicts(c.Id, id);
-
+        // what is already on; disabling frees files up. Computing this after SetEnabled matters:
+        // Penumbra only reports current settings (selected option groups) for enabled mods, and a
+        // mod's files usually live in its option groups — asking before enabling returned no
+        // applied files and missed the conflict entirely.
         var ec = _penumbra.SetEnabled(c.Id, id, enabled.Value);
         if (ec != PenumbraApiEc.Success && ec != PenumbraApiEc.NothingChanged)
             return new(409, new { error = $"Penumbra returned {ec}." });
+
+        var conflicts = Array.Empty<object>();
+        if (enabled.Value)
+            conflicts = FindConflicts(c.Id, id);
 
         var name = _penumbra.ModList().TryGetValue(id, out var n) ? n : id;
         var state = _penumbra.GetState(c.Id, id);
@@ -975,6 +978,19 @@ public sealed class HttpBridge : IDisposable
     }
 
     /// <summary>
+    /// The files a mod actually applies in the collection's current selection: the on-disk
+    /// definition (live JSON, or Penumbra's .bak of it) supplies the option->files mapping and
+    /// Penumbra's IPC supplies the live selected option names. A mod with no definition file at
+    /// all (raw folder mod) falls back to Penumbra's changed-items list, which ignores selection.
+    /// </summary>
+    private string[] AppliedFiles(string modDirectory, Dictionary<string, List<string>> selected)
+    {
+        if (_meta.HasDefinition(modDirectory))
+            return _meta.AppliedFiles(modDirectory, selected);
+        return _penumbra.ChangedItems(modDirectory);
+    }
+
+    /// <summary>
     /// Enabled mods in the collection whose actually-applied file redirections overlap the given
     /// mod's. Only the files each mod really contributes (enabled, with its selected options)
     /// count, which matches how Penumbra's own conflict check works; the old
@@ -982,8 +998,7 @@ public sealed class HttpBridge : IDisposable
     /// </summary>
     private object[] FindConflicts(Guid collectionId, string id)
     {
-        var mySelected = _penumbra.CurrentSettings(collectionId, id);
-        var mine = _meta.AppliedFiles(id, mySelected);
+        var mine = AppliedFiles(id, _penumbra.CurrentSettings(collectionId, id));
         if (mine.Length == 0)
             return Array.Empty<object>();
 
@@ -998,17 +1013,18 @@ public sealed class HttpBridge : IDisposable
                 continue;
 
             var otherSelected = _penumbra.CurrentSettings(collectionId, otherDir);
-            var theirs = _meta.AppliedFiles(otherDir, otherSelected);
+            var theirs = AppliedFiles(otherDir, otherSelected);
             if (theirs.Length == 0)
                 continue;
             var shared = theirs.Where(mySet.Contains).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(p => p, StringComparer.OrdinalIgnoreCase).ToArray();
             if (shared.Length == 0)
                 continue;
 
-            var meta = _meta.Get(otherDir);
+            // The conflict entry only needs name/enabled for the list; the modal loads the
+            // conflicting mod's full detail on demand, so skip the meta.json read here.
             conflicts.Add((otherName, new
             {
-                mod = ModDto(otherDir, otherName, st.Enabled, st.Priority, meta),
+                mod = ModDto(otherDir, otherName, st.Enabled, st.Priority, new ModMeta.ModMetaEntry(null, null, null, null)),
                 shared_items = shared,
             }));
         }

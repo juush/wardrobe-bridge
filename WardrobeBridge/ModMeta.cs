@@ -131,10 +131,30 @@ public sealed class ModMeta
     private static readonly ModMetaEntry Empty = new(null, null, null, null);
 
     /// <summary>
+    /// True when the mod has an on-disk definition file (live or .bak): a default_mod.json or a
+    /// group_*.json, which carries its option->files mapping.
+    /// </summary>
+    public bool HasDefinition(string modDirectory)
+    {
+        var root = _penumbra.ModRoot();
+        if (string.IsNullOrWhiteSpace(root))
+            return false;
+        var dir = Path.Combine(root, modDirectory);
+        if (!Directory.Exists(dir))
+            return false;
+        return FindModFile(dir, "default_mod.json", "default_mod.json.bak") is not null || GroupFiles(dir).Any();
+    }
+
+    /// <summary>
     /// The game paths a mod actually redirects in the current selection: the default_mod.json
     /// Files plus the Files of the selected option in every group. Mirrors what Penumbra applies
     /// to the collection cache (unselected options contribute nothing), so overlapping paths
     /// between two mods here are real conflicts, not just shared potential items.
+    ///
+    /// Penumbra 1.7.x keeps its live mod data in mod_data.db and leaves the old JSON definitions
+    /// on disk as *.json.bak, so prefer the live JSON when present and read the .bak otherwise.
+    /// The selected option names come from Penumbra's IPC (CurrentSettings), so which files apply
+    /// always follows the live selection; only the option->files mapping is read from disk.
     /// </summary>
     public string[] AppliedFiles(string modDirectory, Dictionary<string, List<string>> selected)
     {
@@ -146,14 +166,15 @@ public sealed class ModMeta
             return Array.Empty<string>();
 
         var files = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        AddFiles(files, Path.Combine(dir, "default_mod.json"), null);
-        foreach (var groupFile in Directory.EnumerateFiles(dir, "group_*.json"))
+        AddFiles(files, FindModFile(dir, "default_mod.json", "default_mod.json.bak"));
+        var seenGroups = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var groupFile in GroupFiles(dir))
         {
             try
             {
                 var group = JObject.Parse(File.ReadAllText(groupFile));
                 var groupName = group.Value<string>("Name");
-                if (string.IsNullOrEmpty(groupName))
+                if (string.IsNullOrEmpty(groupName) || !seenGroups.Add(groupName))
                     continue;
                 var chosen = selected.TryGetValue(groupName, out var sel) ? sel : new List<string>();
                 if (group["Options"] is not JArray options)
@@ -174,12 +195,50 @@ public sealed class ModMeta
         return files.ToArray();
     }
 
-    private static void AddFiles(HashSet<string> files, string path, string? _)
+    /// <summary>
+    /// The existing path of a mod definition file, preferring the live name over Penumbra's
+    /// .bak of it (null when neither exists).
+    /// </summary>
+    private static string? FindModFile(string dir, string live, string backup)
     {
+        var path = Path.Combine(dir, live);
+        if (File.Exists(path)) return path;
+        path = Path.Combine(dir, backup);
+        return File.Exists(path) ? path : null;
+    }
+
+    /// <summary>
+    /// The mod's group definition files, live group_*.json first, then group_*.json.bak for
+    /// groups that only exist as backups (Penumbra 1.7.x migrated the live data into mod_data.db).
+    /// </summary>
+    private static IEnumerable<string> GroupFiles(string dir)
+    {
+        var live = new List<string>();
+        var backup = new List<string>();
         try
         {
-            if (!File.Exists(path))
-                return;
+            foreach (var f in Directory.EnumerateFiles(dir))
+            {
+                var name = Path.GetFileName(f);
+                if (!name.StartsWith("group_", StringComparison.OrdinalIgnoreCase)) continue;
+                if (name.EndsWith(".json.bak", StringComparison.OrdinalIgnoreCase)) backup.Add(f);
+                else if (name.EndsWith(".json", StringComparison.OrdinalIgnoreCase)) live.Add(f);
+            }
+        }
+        catch
+        {
+            yield break;
+        }
+        foreach (var f in live) yield return f;
+        foreach (var f in backup) yield return f;
+    }
+
+    private static void AddFiles(HashSet<string> files, string? path)
+    {
+        if (path is null)
+            return;
+        try
+        {
             var json = JObject.Parse(File.ReadAllText(path));
             AddFileKeys(files, json["Files"] as JObject);
         }
