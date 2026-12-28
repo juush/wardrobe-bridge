@@ -134,7 +134,7 @@ public sealed class TabletPanel : IUiPanel
             var theme = _screen == Screen.Folders || _screen == Screen.Mods || _screen == Screen.Detail
                 ? AppTheme.Penumbra
                 : AppTheme.Wardrobe;
-            var navH = 36f * scale;
+            var navH = 22f * scale;
             var wallpaperBg = _screen == Screen.Home ? _wallpaper : null;
             Vector2 contentPos, contentSize;
             TabletChrome.SetTheme(theme);
@@ -162,6 +162,7 @@ public sealed class TabletPanel : IUiPanel
             }
 
             // Android-style system navigation bar at the bottom of the screen: Back and Home.
+            // Its pill is drawn inside the screen; only a slim band is reserved under the content.
             DrawNavBar(new Vector2(contentPos.X, contentPos.Y + contentSize.Y), new Vector2(contentSize.X, navH), scale);
 
             // Drag the tablet by its bezel frame: the strips around the screen, not the screen

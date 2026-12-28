@@ -149,7 +149,7 @@ internal static class TabletChrome
             var wrap = background.GetWrapOrDefault();
             if (wrap is not null && wrap.Width > 0 && wrap.Height > 0)
             {
-                var spill = 3f;
+                var spill = 5f;
                 var wallMin = screenMin - new System.Numerics.Vector2(spill);
                 var wallMax = screenMax + new System.Numerics.Vector2(spill);
                 var wallSize = wallMax - wallMin;
@@ -157,10 +157,10 @@ internal static class TabletChrome
                 var drawSize = new System.Numerics.Vector2(wrap.Width * scale, wrap.Height * scale);
                 var drawPos = wallMin + (wallSize - drawSize) * 0.5f;
                 dl.PushClipRect(wallMin, wallMax, true);
-                dl.AddImageRounded(wrap.Handle, drawPos, drawPos + drawSize, new System.Numerics.Vector2(0, 0), new System.Numerics.Vector2(1, 1), 0xFFFFFFFFu, Radius - 2f);
+                dl.AddImageRounded(wrap.Handle, drawPos, drawPos + drawSize, new System.Numerics.Vector2(0, 0), new System.Numerics.Vector2(1, 1), 0xFFFFFFFFu, Radius);
                 dl.PopClipRect();
                 // Subtle dark veil so text stays readable over bright photos.
-                dl.AddRectFilled(wallMin, wallMax, ImGui.ColorConvertFloat4ToU32(new System.Numerics.Vector4(0.075f, 0.071f, 0.106f, 0.55f)), Radius - 2f);
+                dl.AddRectFilled(wallMin, wallMax, ImGui.ColorConvertFloat4ToU32(new System.Numerics.Vector4(0.075f, 0.071f, 0.106f, 0.55f)), Radius);
             }
         }
 
