@@ -134,11 +134,14 @@ public sealed class TabletPanel : IUiPanel
             var theme = _screen == Screen.Folders || _screen == Screen.Mods || _screen == Screen.Detail
                 ? AppTheme.Penumbra
                 : AppTheme.Wardrobe;
+            var navH = 36f * scale;
+            var wallpaperBg = _screen == Screen.Home ? _wallpaper : null;
+            Vector2 contentPos, contentSize;
             TabletChrome.SetTheme(theme);
             TabletChrome.PushColors();
             try
             {
-                TabletChrome.BeginScreen("tablet-screen", baseSize, out var contentPos, out var contentSize, _wallpaper);
+                TabletChrome.BeginScreen("tablet-screen", baseSize, out contentPos, out contentSize, wallpaperBg, navH);
 
                 ImGui.PushClipRect(contentPos, contentPos + contentSize, true);
                 ImGui.SetCursorScreenPos(contentPos);
@@ -157,6 +160,9 @@ public sealed class TabletPanel : IUiPanel
                 TabletChrome.PopColors();
                 TabletChrome.SetTheme(AppTheme.Wardrobe);
             }
+
+            // Android-style system navigation bar at the bottom of the screen: Back and Home.
+            DrawNavBar(new Vector2(contentPos.X, contentPos.Y + contentSize.Y), new Vector2(contentSize.X, navH), scale);
 
             // Minimize (-") button in the top-right corner of the tablet frame.
             var minW = 30f * scale;
@@ -186,6 +192,82 @@ public sealed class TabletPanel : IUiPanel
             ImGui.PopStyleVar(2);
         }
         ImGui.End();
+    }
+
+    /// <summary>Android-style system navigation bar: triangle Back and circle Home (square is a no-op).</summary>
+    private void DrawNavBar(Vector2 pos, Vector2 size, float scale)
+    {
+        var dl = ImGui.GetWindowDrawList();
+        var h = size.Y;
+        // Bar background with a hairline top border.
+        dl.AddRectFilled(pos, pos + size, ImGui.ColorConvertFloat4ToU32(TabletChrome.Surface), 0f);
+        dl.AddLine(pos, pos + new Vector2(size.X, 0f), ImGui.ColorConvertFloat4ToU32(TabletChrome.Track), 1f);
+
+        var btnW = 56f * scale;
+        var midY = pos.Y + h * 0.5f;
+        var glyph = ImGui.ColorConvertFloat4ToU32(TabletChrome.Text);
+
+        // Back (triangle pointing left) at the right third, like Android's right-aligned trio.
+        var backPos = new Vector2(pos.X + size.X - btnW * 1.5f, pos.Y);
+        ImGui.SetCursorScreenPos(backPos);
+        var backHit = ImGui.InvisibleButton("##nav-back", new Vector2(btnW, h));
+        if (ImGui.IsItemHovered())
+            dl.AddRectFilled(backPos, backPos + new Vector2(btnW, h), ImGui.ColorConvertFloat4ToU32(TabletChrome.RowHover), 10f);
+        var bx = backPos.X + btnW * 0.5f;
+        dl.AddTriangleFilled(new Vector2(bx + 5f * scale, midY - 7f * scale), new Vector2(bx + 5f * scale, midY + 7f * scale), new Vector2(bx - 6f * scale, midY), glyph);
+
+        // Home (circle) on the far right.
+        var homePos = new Vector2(pos.X + size.X - btnW * 0.5f, pos.Y);
+        ImGui.SetCursorScreenPos(homePos);
+        var homeHit = ImGui.InvisibleButton("##nav-home", new Vector2(btnW, h));
+        if (ImGui.IsItemHovered())
+            dl.AddRectFilled(homePos, homePos + new Vector2(btnW, h), ImGui.ColorConvertFloat4ToU32(TabletChrome.RowHover), 10f);
+        dl.AddCircleFilled(new Vector2(homePos.X + btnW * 0.5f, midY), 7f * scale, glyph);
+
+        if (backHit)
+            GoBack();
+        if (homeHit)
+            GoHome();
+    }
+
+    /// <summary>Android Back: close the drawer, then step back toward the launcher.</summary>
+    private void GoBack()
+    {
+        if (_drawerDir is not null)
+        {
+            CloseDrawer();
+        }
+        else if (_screen == Screen.Folders)
+        {
+            _screen = Screen.Home;
+            ResetColumns();
+        }
+        else if (_screen == Screen.Mods)
+        {
+            if (_folderFilter.Length > 0)
+                _folderFilter = string.Empty;
+            else if (_search.Length > 0)
+                _search = string.Empty;
+            else
+                _screen = Screen.Home;
+        }
+        else if (_screen == Screen.Settings)
+        {
+            _screen = Screen.Home;
+        }
+        else
+        {
+            _screen = Screen.Home;
+        }
+    }
+
+    private void GoHome()
+    {
+        CloseDrawer();
+        _screen = Screen.Home;
+        _search = string.Empty;
+        _folderFilter = string.Empty;
+        ResetColumns();
     }
 
     /// <summary>The collapsed tablet: a small draggable pill with the Wardrobe name and an expand button.</summary>
