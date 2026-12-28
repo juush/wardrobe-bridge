@@ -131,17 +131,9 @@ internal static class TabletChrome
     {
         var dl = ImGui.GetWindowDrawList();
         var p = ImGui.GetCursorScreenPos();
-        var uiScale = size.X / BaseWidth;
         dl.AddRectFilled(p, p + size, ImGui.ColorConvertFloat4ToU32(BezelColor), Radius);
         var inner = new System.Numerics.Vector2(Bezel, Bezel);
-        // Standard bezel all round, except a pinhole notch at the bottom centre around the home
-        // button: there the screen extends down to 1 px from the edge.
         dl.AddRectFilled(p + inner, p + size - inner, ImGui.ColorConvertFloat4ToU32(Body), Radius - 6f);
-        var notchW = 176f * uiScale;
-        var notchTop = p.Y + size.Y - Bezel - 14f * uiScale;
-        var notchMin = new System.Numerics.Vector2(p.X + size.X * 0.5f - notchW * 0.5f, notchTop);
-        var notchMax = new System.Numerics.Vector2(p.X + size.X * 0.5f + notchW * 0.5f, p.Y + size.Y - 1f);
-        dl.AddRectFilled(notchMin, notchMax, ImGui.ColorConvertFloat4ToU32(Body), 10f * uiScale, ImDrawFlags.RoundCornersBottom);
 
         var screenMin = p + inner;
         var screenMax = p + size - inner;

@@ -162,8 +162,7 @@ public sealed class TabletPanel : IUiPanel
             }
 
             // Android-style system navigation bar at the bottom of the screen: Back and Home.
-            // It lives in the pinhole notch at the bottom centre, below the standard bezel line.
-            DrawNavBar(new Vector2(contentPos.X, tabletTop.Y + baseSize.Y - navH - 1f), new Vector2(contentSize.X, navH), scale);
+            DrawNavBar(new Vector2(contentPos.X, contentPos.Y + contentSize.Y), new Vector2(contentSize.X, navH), scale);
 
             // Drag the tablet by its bezel frame: the strips around the screen, not the screen
             // content itself (apps/buttons live there).
