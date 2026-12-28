@@ -32,30 +32,79 @@ internal static class TabletChrome
     /// <summary>Push the tablet's ImGui style (rounding, colors, spacing). Pair with PopStyle().</summary>
     public static void PushStyle()
     {
+        PushVars();
+        foreach (var c in StyleColors)
+            ImGui.PushStyleColor(c.Item1, GuiColor(c.Item2));
+    }
+
+    private static void PushVars()
+    {
         ImGui.PushStyleVar(ImGuiStyleVar.WindowRounding, Radius);
         ImGui.PushStyleVar(ImGuiStyleVar.ChildRounding, Radius - 4f);
         ImGui.PushStyleVar(ImGuiStyleVar.FrameRounding, 10f);
         ImGui.PushStyleVar(ImGuiStyleVar.GrabRounding, 10f);
         ImGui.PushStyleVar(ImGuiStyleVar.ScrollbarRounding, 10f);
+        ImGui.PushStyleVar(ImGuiStyleVar.PopupRounding, Radius - 4f);
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new System.Numerics.Vector2(Bezel + 6f, Bezel + 6f));
         ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new System.Numerics.Vector2(8f, 8f));
         ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new System.Numerics.Vector2(10f, 6f));
-
-        ImGui.PushStyleColor(ImGuiCol.FrameBg, GuiColor(Track));
-        ImGui.PushStyleColor(ImGuiCol.FrameBgHovered, GuiColor(Surface));
-        ImGui.PushStyleColor(ImGuiCol.FrameBgActive, GuiColor(AccentDim));
-        ImGui.PushStyleColor(ImGuiCol.CheckMark, GuiColor(Accent));
-        ImGui.PushStyleColor(ImGuiCol.Text, GuiColor(Text));
-        ImGui.PushStyleColor(ImGuiCol.TextDisabled, GuiColor(Muted));
-        ImGui.PushStyleColor(ImGuiCol.Border, GuiColor(Track));
-        ImGui.PushStyleColor(ImGuiCol.Separator, GuiColor(Track));
+        ImGui.PushStyleVar(ImGuiStyleVar.FrameBorderSize, 0f);
+        ImGui.PushStyleVar(ImGuiStyleVar.ChildBorderSize, 0f);
+        ImGui.PushStyleVar(ImGuiStyleVar.PopupBorderSize, 1f);
+        ImGui.PushStyleVar(ImGuiStyleVar.ScrollbarSize, 10f);
     }
 
     public static void PopStyle()
     {
-        ImGui.PopStyleColor(8);
-        ImGui.PopStyleVar(8);
+        ImGui.PopStyleColor(StyleColors.Length);
+        ImGui.PopStyleVar(13);
     }
+
+    private static readonly (ImGuiCol, System.Numerics.Vector4)[] StyleColors =
+    {
+        (ImGuiCol.Text, Text),
+        (ImGuiCol.TextDisabled, Muted),
+        (ImGuiCol.WindowBg, Body),
+        (ImGuiCol.ChildBg, Surface),
+        (ImGuiCol.PopupBg, Surface),
+        (ImGuiCol.Border, Track),
+        (ImGuiCol.BorderShadow, new System.Numerics.Vector4(0, 0, 0, 0)),
+        (ImGuiCol.FrameBg, Track),
+        (ImGuiCol.FrameBgHovered, RowHover),
+        (ImGuiCol.FrameBgActive, AccentDim),
+        (ImGuiCol.TitleBg, Surface),
+        (ImGuiCol.TitleBgActive, Surface),
+        (ImGuiCol.TitleBgCollapsed, Surface),
+        (ImGuiCol.MenuBarBg, Surface),
+        (ImGuiCol.ScrollbarBg, new System.Numerics.Vector4(0, 0, 0, 0)),
+        (ImGuiCol.ScrollbarGrab, Track),
+        (ImGuiCol.ScrollbarGrabHovered, RowHover),
+        (ImGuiCol.ScrollbarGrabActive, Accent),
+        (ImGuiCol.CheckMark, Accent),
+        (ImGuiCol.SliderGrab, Accent),
+        (ImGuiCol.SliderGrabActive, Accent),
+        (ImGuiCol.Button, Track),
+        (ImGuiCol.ButtonHovered, RowHover),
+        (ImGuiCol.ButtonActive, Accent),
+        (ImGuiCol.Header, AccentDim),
+        (ImGuiCol.HeaderHovered, RowHover),
+        (ImGuiCol.HeaderActive, Accent),
+        (ImGuiCol.Separator, Track),
+        (ImGuiCol.SeparatorHovered, Accent),
+        (ImGuiCol.SeparatorActive, Accent),
+        (ImGuiCol.ResizeGrip, new System.Numerics.Vector4(0, 0, 0, 0)),
+        (ImGuiCol.ResizeGripHovered, RowHover),
+        (ImGuiCol.ResizeGripActive, Accent),
+        (ImGuiCol.Tab, Track),
+        (ImGuiCol.TabHovered, RowHover),
+        (ImGuiCol.TextSelectedBg, AccentDim),
+        (ImGuiCol.TableHeaderBg, Surface),
+        (ImGuiCol.TableRowBg, new System.Numerics.Vector4(0, 0, 0, 0)),
+        (ImGuiCol.TableRowBgAlt, new System.Numerics.Vector4(1, 1, 1, 0.03f)),
+        (ImGuiCol.TableBorderLight, Track),
+        (ImGuiCol.TableBorderStrong, Track),
+        (ImGuiCol.ModalWindowDimBg, new System.Numerics.Vector4(0, 0, 0, 0.45f)),
+    };
 
     public static uint GuiColor(System.Numerics.Vector4 c) => ImGui.ColorConvertFloat4ToU32(c);
 
