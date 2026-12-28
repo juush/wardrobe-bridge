@@ -30,7 +30,7 @@ public sealed class TabletPanel : IUiPanel
     private string _search = string.Empty;
     private string? _selectedDir;
 
-    private enum Screen { Home, Mods, Detail, Folders }
+    private enum Screen { Home, Mods, Detail, Folders, Settings }
     private Screen _screen = Screen.Home;
     /// <summary>Folder the mod list is filtered to ("" = all folders).</summary>
     private string _folderFilter = string.Empty;
@@ -115,6 +115,7 @@ public sealed class TabletPanel : IUiPanel
             switch (_screen)
             {
                 case Screen.Home: DrawHome(contentSize, scale); break;
+                case Screen.Settings: DrawSettings(contentSize, scale); break;
                 case Screen.Folders: DrawFolders(contentSize, scale); break;
                 default: DrawModList(contentSize, scale); break;
             }
@@ -152,6 +153,10 @@ public sealed class TabletPanel : IUiPanel
                 if (_drawerDir is not null)
                 {
                     CloseDrawer();
+                }
+                else if (_screen == Screen.Settings)
+                {
+                    _screen = Screen.Home;
                 }
                 else if (_screen == Screen.Folders)
                 {
@@ -371,28 +376,87 @@ public sealed class TabletPanel : IUiPanel
             CloseDrawer();
         }
 
-        // Wallpaper selector row at the bottom of the home screen.
-        var rowY = gridY + tileH + 24f * scale;
-        ImGui.SetCursorScreenPos(new Vector2(p.X + (contentSize.X - tileW * 2f - gap) * 0.5f, rowY));
-        if (ImGui.InvisibleButton("##pick-wallpaper", new Vector2(tileW, 34f * scale)))
+        // Settings app tile: fixed cell (top-right), or the next free cell if the Penumbra tile is
+        // dragged there.
+        var settingsCol = cols - 1;
+        var settingsRow = 0;
+        if (settingsCol == cellCol && settingsRow == cellRow)
+            (settingsCol, settingsRow) = FindFreeCell(cols, rows, cellCol, cellRow);
+        var sp = new Vector2(gridX + settingsCol * (tileW + gap), gridY + settingsRow * (tileH + gap));
+        var settingsHovered = ImGui.InvisibleButton("##app-settings", new Vector2(tileW, tileH));
+        if (settingsHovered)
+        {
+            _screen = Screen.Settings;
+            CloseDrawer();
+        }
+        if (settingsHovered || ImGui.IsItemActive())
+            dl.AddRectFilled(sp, sp + new Vector2(tileW, tileH), ImGui.ColorConvertFloat4ToU32(TabletChrome.RowHover), 16f);
+        var sIcon = sp + new Vector2((tileW - iconS) * 0.5f, 10f * scale);
+        dl.AddRectFilled(sIcon, sIcon + new Vector2(iconS, iconS), ImGui.ColorConvertFloat4ToU32(TabletChrome.Surface), 16f);
+        var sGlyph = "S";
+        var sgs = ImGui.CalcTextSize(sGlyph);
+        dl.AddText(sIcon + new Vector2((iconS - sgs.X) * 0.5f, (iconS - sgs.Y) * 0.5f), ImGui.ColorConvertFloat4ToU32(TabletChrome.Text), sGlyph);
+        var sLabel = "Settings";
+        var sls = ImGui.CalcTextSize(sLabel);
+        dl.AddText(new Vector2(sp.X + (tileW - sls.X) * 0.5f, sIcon.Y + iconS + 8f * scale), ImGui.ColorConvertFloat4ToU32(TabletChrome.Text), sLabel);
+    }
+
+    /// <summary>Finds the first grid cell not equal to `takenCol, takenRow`.</summary>
+    private static (int Col, int Row) FindFreeCell(int cols, int rows, int takenCol, int takenRow)
+    {
+        for (var r = 0; r < rows; r++)
+            for (var c = 0; c < cols; c++)
+                if (c != takenCol || r != takenRow)
+                    return (c, r);
+        return (takenCol, takenRow);
+    }
+
+    /// <summary>The Settings app: wallpaper selection and other tablet options.</summary>
+    private void DrawSettings(Vector2 contentSize, float scale)
+    {
+        DrawHeader("Settings", back: true, scale);
+
+        var dl = ImGui.GetWindowDrawList();
+        var w = contentSize.X;
+        var rowH = 38f * scale;
+        var x = ImGui.GetCursorScreenPos().X;
+        var y = ImGui.GetCursorScreenPos().Y;
+
+        dl.AddText(new Vector2(x + 4f * scale, y + 2f * scale), ImGui.ColorConvertFloat4ToU32(TabletChrome.Muted), "Wallpaper");
+        y += 24f * scale;
+
+        // Pick / change wallpaper.
+        ImGui.SetCursorScreenPos(new Vector2(x, y));
+        if (ImGui.InvisibleButton("##pick-wallpaper", new Vector2(w, rowH)))
             PickWallpaper();
         var wpPos = ImGui.GetItemRectMin();
         if (ImGui.IsItemHovered())
-            dl.AddRectFilled(wpPos, wpPos + new Vector2(tileW, 34f * scale), ImGui.ColorConvertFloat4ToU32(TabletChrome.RowHover), 10f);
-        var wpText = string.IsNullOrEmpty(_config.TabletWallpaper) ? "Pick wallpaper" : "Change wallpaper";
-        dl.AddText(wpPos + new Vector2(10f * scale, (34f * scale - ImGui.GetTextLineHeight()) * 0.5f), ImGui.ColorConvertFloat4ToU32(TabletChrome.Text), wpText);
+            dl.AddRectFilled(wpPos, wpPos + new Vector2(w, rowH), ImGui.ColorConvertFloat4ToU32(TabletChrome.RowHover), 10f);
+        var wpText = string.IsNullOrEmpty(_config.TabletWallpaper) ? "Pick wallpaper..." : "Change wallpaper...";
+        dl.AddText(wpPos + new Vector2(10f * scale, (rowH - ImGui.GetTextLineHeight()) * 0.5f), ImGui.ColorConvertFloat4ToU32(TabletChrome.Text), wpText);
+        y += rowH + 8f * scale;
 
-        ImGui.SameLine(0f, gap);
-        if (ImGui.InvisibleButton("##clear-wallpaper", new Vector2(tileW, 34f * scale)))
+        // Clear wallpaper.
+        ImGui.SetCursorScreenPos(new Vector2(x, y));
+        if (ImGui.InvisibleButton("##clear-wallpaper", new Vector2(w, rowH)))
         {
             _config.TabletWallpaper = null;
             _config.Save(Plugin.PluginInterface);
         }
         var clPos = ImGui.GetItemRectMin();
         if (ImGui.IsItemHovered())
-            dl.AddRectFilled(clPos, clPos + new Vector2(tileW, 34f * scale), ImGui.ColorConvertFloat4ToU32(TabletChrome.RowHover), 10f);
-        var clText = "Clear wallpaper";
-        dl.AddText(clPos + new Vector2(10f * scale, (34f * scale - ImGui.GetTextLineHeight()) * 0.5f), ImGui.ColorConvertFloat4ToU32(string.IsNullOrEmpty(_config.TabletWallpaper) ? TabletChrome.Muted : TabletChrome.Text), clText);
+            dl.AddRectFilled(clPos, clPos + new Vector2(w, rowH), ImGui.ColorConvertFloat4ToU32(TabletChrome.RowHover), 10f);
+        var hasWallpaper = !string.IsNullOrEmpty(_config.TabletWallpaper);
+        dl.AddText(clPos + new Vector2(10f * scale, (rowH - ImGui.GetTextLineHeight()) * 0.5f), ImGui.ColorConvertFloat4ToU32(hasWallpaper ? TabletChrome.Text : TabletChrome.Muted), "Clear wallpaper");
+        y += rowH + 16f * scale;
+
+        if (hasWallpaper)
+        {
+            ImGui.SetCursorScreenPos(new Vector2(x + 4f * scale, y));
+            ImGui.PushStyleColor(ImGuiCol.Text, ImGui.ColorConvertFloat4ToU32(TabletChrome.Muted));
+            ImGui.TextWrapped(_config.TabletWallpaper);
+            ImGui.PopStyleColor();
+        }
     }
 
     private void DrawModList(Vector2 contentSize, float scale)
