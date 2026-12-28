@@ -40,6 +40,7 @@ public sealed class TabletPanel : IUiPanel
     private readonly List<string> _colRoots = new() { string.Empty };
     private float _easedDrawer;
     private bool _dragging;
+    private float _navHomeT = 1f;
     private List<HomeApp>? _apps;
     private bool _miniDragging;
     private Vector2 _miniDragOffset;
@@ -217,8 +218,11 @@ public sealed class TabletPanel : IUiPanel
 
         var pillW = 132f * scale;
         var pillH = 5f * scale;
-        var pMin = new Vector2(midX - pillW * 0.5f, midY - pillH * 0.5f);
-        var pMax = new Vector2(midX + pillW * 0.5f, midY + pillH * 0.5f);
+        // Home-button jump: while the click animation runs, the pill lifts briefly and settles.
+        var t = ImGui.GetIO().DeltaTime;
+        if (_navHomeT < 1f) _navHomeT = Math.Clamp(_navHomeT + t / 0.28f, 0f, 1f);
+        var jump = _navHomeT < 1f ? MathF.Sin(_navHomeT * MathF.PI) * 5f * scale : 0f;        var pMin = new Vector2(midX - pillW * 0.5f, midY - pillH * 0.5f - jump);
+        var pMax = new Vector2(midX + pillW * 0.5f, midY + pillH * 0.5f - jump);
 
         var hitMin = new Vector2(pMin.X - 14f * scale, pos.Y);
         var hitMax = new Vector2(pMax.X + 14f * scale, pos.Y + size.Y);
@@ -249,7 +253,10 @@ public sealed class TabletPanel : IUiPanel
             if (mx < midX)
                 GoBack();
             else
+            {
+                _navHomeT = 0f;
                 GoHome();
+            }
         }
     }
 
