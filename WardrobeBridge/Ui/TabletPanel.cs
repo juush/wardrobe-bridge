@@ -42,6 +42,8 @@ public sealed class TabletPanel : IUiPanel
     private bool _dragging;
     private bool _draggingHomeTile;
     private bool _homeDragMoved;
+    private int _homeDragStartCol;
+    private int _homeDragStartRow;
     private Vector2 _dragOffset;
 
     // Side drawer: slides out over the right edge when a mod is clicked. 0 = closed, 1 = open.
@@ -322,35 +324,52 @@ public sealed class TabletPanel : IUiPanel
         var cellCol = _config.HomeTileCol < 0 || _config.HomeTileCol >= cols ? defaultCol : _config.HomeTileCol;
         var cellRow = _config.HomeTileRow < 0 || _config.HomeTileRow >= rows ? 0 : _config.HomeTileRow;
 
+        // While dragging, the tile follows the cursor and snaps live to the nearest cell.
+        if (_draggingHomeTile)
+        {
+            var mouse = ImGui.GetIO().MousePos;
+            cellCol = Math.Clamp((int)MathF.Round((mouse.X - tileW * 0.5f - gridX) / (tileW + gap)), 0, cols - 1);
+            cellRow = Math.Clamp((int)MathF.Round((mouse.Y - tileH * 0.5f - gridY) / (tileH + gap)), 0, rows - 1);
+        }
+
+        var p = new Vector2(gridX + cellCol * (tileW + gap), gridY + cellRow * (tileH + gap));
+
+        ImGui.SetCursorScreenPos(p);
         var hovered = ImGui.InvisibleButton("##app-penumbra", new Vector2(tileW, tileH));
         var active = ImGui.IsItemActive();
         var clicked = ImGui.IsItemClicked();
 
-        // Drag handling: while the tile is held, move it with the cursor; on release snap to the
-        // nearest grid cell and save. A press that never leaves the tile is a click (opens the app).
-        if (active)
+        // Drag handling: press-and-hold and move to another cell -> snap; release saves. A press
+        // that never changes cell is a click (opens the app) -- decided on release, not on press,
+        // so the tile doesn't open the app the moment you start dragging it.
+        if (ImGui.IsItemActivated())
+        {
+            _draggingHomeTile = true;
+            _homeDragMoved = false;
+            _homeDragStartCol = cellCol;
+            _homeDragStartRow = cellRow;
+        }
+        var released = ImGui.IsItemDeactivated();
+        if (active && _draggingHomeTile)
         {
             var mouse = ImGui.GetIO().MousePos;
-            var targetCol = (int)MathF.Round((mouse.X - tileW * 0.5f - gridX) / (tileW + gap));
-            var targetRow = (int)MathF.Round((mouse.Y - tileH * 0.5f - gridY) / (tileH + gap));
-            var nextCol = Math.Clamp(targetCol, 0, cols - 1);
-            var nextRow = Math.Clamp(targetRow, 0, rows - 1);
-            if (nextCol != cellCol || nextRow != cellRow)
+            var nextCol = Math.Clamp((int)MathF.Round((mouse.X - tileW * 0.5f - gridX) / (tileW + gap)), 0, cols - 1);
+            var nextRow = Math.Clamp((int)MathF.Round((mouse.Y - tileH * 0.5f - gridY) / (tileH + gap)), 0, rows - 1);
+            if (nextCol != _homeDragStartCol || nextRow != _homeDragStartRow)
                 _homeDragMoved = true;
             cellCol = nextCol;
             cellRow = nextRow;
-            _draggingHomeTile = true;
         }
         else if (_draggingHomeTile)
         {
+            // Mouse released.
             _draggingHomeTile = false;
-            _homeDragMoved = false;
             _config.HomeTileCol = cellCol;
             _config.HomeTileRow = cellRow;
             _config.Save(Plugin.PluginInterface);
         }
 
-        var p = new Vector2(gridX + cellCol * (tileW + gap), gridY + cellRow * (tileH + gap));
+        p = new Vector2(gridX + cellCol * (tileW + gap), gridY + cellRow * (tileH + gap));
         if (hovered || active)
             dl.AddRectFilled(p, p + new Vector2(tileW, tileH), ImGui.ColorConvertFloat4ToU32(TabletChrome.RowHover), 16f);
 
@@ -366,8 +385,8 @@ public sealed class TabletPanel : IUiPanel
         var ls = ImGui.CalcTextSize(label);
         dl.AddText(new Vector2(p.X + (tileW - ls.X) * 0.5f, ip.Y + iconS + 8f * scale), ImGui.ColorConvertFloat4ToU32(TabletChrome.Text), label);
 
-        // A click only opens the app if the tile was not dragged to another cell.
-        if (clicked && !_homeDragMoved)
+        // A click (press+release without moving to another cell) opens the app.
+        if (released && !_homeDragMoved)
         {
             _screen = Screen.Folders;
             ResetColumns();
