@@ -43,6 +43,10 @@ public sealed class Configuration : IPluginConfiguration
     public int HomeTileCol { get; set; } = -1;
     public int HomeTileRow { get; set; } = -1;
 
+    /// <summary>Grid cell of the Settings app tile; -1 = not placed yet.</summary>
+    public int SettingsTileCol { get; set; } = -1;
+    public int SettingsTileRow { get; set; } = -1;
+
     /// <summary>Saved tablet window position; X &lt; 0 means "not set yet" (centered on first open).</summary>
     public float TabletPosX { get; set; } = -1f;
     public float TabletPosY { get; set; } = -1f;

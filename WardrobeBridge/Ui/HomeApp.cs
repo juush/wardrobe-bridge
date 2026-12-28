@@ -1,0 +1,42 @@
+using System.Numerics;
+
+namespace WardrobeBridge.Ui;
+
+/// <summary>
+/// An app on the tablet's home screen. One tile, one grid cell, draggable and snappable — all
+/// apps follow the same rules. State lives here (position, drag bookkeeping); TabletPanel
+/// draws them and acts on a click.
+/// </summary>
+internal sealed class HomeApp
+{
+    public required string Id { get; init; }
+    public required string Label { get; init; }
+    public required string Glyph { get; init; }
+    public Vector4 IconColor { get; init; } = TabletChrome.Accent;
+    /// <summary>Cell used when no position has been saved yet.</summary>
+    public int DefaultCol { get; init; }
+    public int DefaultRow { get; init; }
+
+    /// <summary>Current grid cell; -1 = not placed yet.</summary>
+    public int Col { get; set; } = -1;
+    public int Row { get; set; } = -1;
+
+    // Drag state (per app, shared rules).
+    public bool Dragging { get; set; }
+    public bool DragMoved { get; set; }
+    public int DragStartCol { get; set; }
+    public int DragStartRow { get; set; }
+
+    /// <summary>Loads the saved cell if it is inside the current grid.</summary>
+    public void Init(int cols, int rows)
+    {
+        if (Col < 0 || Col >= cols || Row < 0 || Row >= rows)
+        {
+            Col = Math.Clamp(DefaultCol < 0 ? cols / 2 : DefaultCol, 0, cols - 1);
+            Row = Math.Clamp(DefaultRow, 0, rows - 1);
+        }
+    }
+
+    public Vector2 CellPos(int idx, float gridX, float gridY, float tileW, float tileH, float gap)
+        => new(gridX + Col * (tileW + gap), gridY + Row * (tileH + gap));
+}

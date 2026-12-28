@@ -40,10 +40,7 @@ public sealed class TabletPanel : IUiPanel
     private readonly List<string> _colRoots = new() { string.Empty };
     private float _easedDrawer;
     private bool _dragging;
-    private bool _draggingHomeTile;
-    private bool _homeDragMoved;
-    private int _homeDragStartCol;
-    private int _homeDragStartRow;
+    private List<HomeApp>? _apps;
     private bool _miniDragging;
     private Vector2 _miniDragOffset;
     private Vector2 _dragOffset;
@@ -419,8 +416,8 @@ public sealed class TabletPanel : IUiPanel
     }
 
     /// <summary>
-    /// The tablet's home screen: a launcher with the installed "apps". For now there is one,
-    /// Penumbra, which opens the mod browser (the Miller-column folders view).
+    /// The tablet's home screen: a launcher grid. Every app is a <see cref="HomeApp"/> tile with the
+    /// same drag/snap rules; clicking one opens its screen.
     /// </summary>
     private void DrawHome(Vector2 contentSize, float scale)
     {
@@ -433,105 +430,122 @@ public sealed class TabletPanel : IUiPanel
         var gridX = ImGui.GetCursorScreenPos().X + (contentSize.X - (cols * tileW + (cols - 1) * gap)) * 0.5f;
         var gridY = ImGui.GetCursorScreenPos().Y + 14f * scale;
 
-        // Default slot: first cell, centred-ish (middle column when there is one).
-        var defaultCol = cols / 2;
-        var cellCol = _config.HomeTileCol < 0 || _config.HomeTileCol >= cols ? defaultCol : _config.HomeTileCol;
-        var cellRow = _config.HomeTileRow < 0 || _config.HomeTileRow >= rows ? 0 : _config.HomeTileRow;
+        if (_apps is null)
+            InitApps();
 
-        // While dragging, the tile follows the cursor and snaps live to the nearest cell.
-        if (_draggingHomeTile)
+        foreach (var app in _apps!)
+            app.Init(cols, rows);
+
+        // Resolve collisions: later apps get pushed to the first free cell.
+        for (var i = 1; i < _apps!.Count; i++)
         {
-            var mouse = ImGui.GetIO().MousePos;
-            cellCol = Math.Clamp((int)MathF.Round((mouse.X - tileW * 0.5f - gridX) / (tileW + gap)), 0, cols - 1);
-            cellRow = Math.Clamp((int)MathF.Round((mouse.Y - tileH * 0.5f - gridY) / (tileH + gap)), 0, rows - 1);
+            for (var j = 0; j < i; j++)
+            {
+                if (_apps[i].Col == _apps[j].Col && _apps[i].Row == _apps[j].Row)
+                    (_apps[i].Col, _apps[i].Row) = FindFreeCell(cols, rows, _apps[j].Col, _apps[j].Row);
+            }
         }
 
-        var p = new Vector2(gridX + cellCol * (tileW + gap), gridY + cellRow * (tileH + gap));
-
-        ImGui.SetCursorScreenPos(p);
-        var hovered = ImGui.InvisibleButton("##app-penumbra", new Vector2(tileW, tileH));
-        var active = ImGui.IsItemActive();
-        var clicked = ImGui.IsItemClicked();
-
-        // Drag handling: press-and-hold and move to another cell -> snap; release saves. A press
-        // that never changes cell is a click (opens the app) -- decided on release, not on press,
-        // so the tile doesn't open the app the moment you start dragging it.
-        if (ImGui.IsItemActivated())
-        {
-            _draggingHomeTile = true;
-            _homeDragMoved = false;
-            _homeDragStartCol = cellCol;
-            _homeDragStartRow = cellRow;
-        }
-        var released = ImGui.IsItemDeactivated();
-        if (active && _draggingHomeTile)
-        {
-            var mouse = ImGui.GetIO().MousePos;
-            var nextCol = Math.Clamp((int)MathF.Round((mouse.X - tileW * 0.5f - gridX) / (tileW + gap)), 0, cols - 1);
-            var nextRow = Math.Clamp((int)MathF.Round((mouse.Y - tileH * 0.5f - gridY) / (tileH + gap)), 0, rows - 1);
-            if (nextCol != _homeDragStartCol || nextRow != _homeDragStartRow)
-                _homeDragMoved = true;
-            cellCol = nextCol;
-            cellRow = nextRow;
-        }
-        else if (_draggingHomeTile)
-        {
-            // Mouse released.
-            _draggingHomeTile = false;
-            _config.HomeTileCol = cellCol;
-            _config.HomeTileRow = cellRow;
-            _config.Save(Plugin.PluginInterface);
-        }
-
-        p = new Vector2(gridX + cellCol * (tileW + gap), gridY + cellRow * (tileH + gap));
-        if (hovered || active)
-            dl.AddRectFilled(p, p + new Vector2(tileW, tileH), ImGui.ColorConvertFloat4ToU32(TabletChrome.RowHover), 16f);
-
-        // App icon: rounded accent tile with a glyph.
         var iconS = 68f * scale;
-        var ip = p + new Vector2((tileW - iconS) * 0.5f, 10f * scale);
-        dl.AddRectFilled(ip, ip + new Vector2(iconS, iconS), ImGui.ColorConvertFloat4ToU32(TabletChrome.Accent), 16f);
-        var glyph = "P";
-        var gs = ImGui.CalcTextSize(glyph);
-        dl.AddText(ip + new Vector2((iconS - gs.X) * 0.5f, (iconS - gs.Y) * 0.5f), ImGui.ColorConvertFloat4ToU32(TabletChrome.Text), glyph);
+        var mouse = ImGui.GetIO().MousePos;
 
-        var label = "Penumbra";
-        var ls = ImGui.CalcTextSize(label);
-        dl.AddText(new Vector2(p.X + (tileW - ls.X) * 0.5f, ip.Y + iconS + 8f * scale), ImGui.ColorConvertFloat4ToU32(TabletChrome.Text), label);
+        foreach (var app in _apps!)
+        {
+            // While dragging, the tile follows the cursor and snaps live to the nearest cell.
+            if (app.Dragging)
+            {
+                app.Col = Math.Clamp((int)MathF.Round((mouse.X - tileW * 0.5f - gridX) / (tileW + gap)), 0, cols - 1);
+                app.Row = Math.Clamp((int)MathF.Round((mouse.Y - tileH * 0.5f - gridY) / (tileH + gap)), 0, rows - 1);
+            }
 
-        // A click (press+release without moving to another cell) opens the app.
-        if (released && !_homeDragMoved)
+            var p = app.CellPos(0, gridX, gridY, tileW, tileH, gap);
+            ImGui.SetCursorScreenPos(p);
+            var hovered = ImGui.InvisibleButton($"##app-{app.Id}", new Vector2(tileW, tileH));
+            var active = ImGui.IsItemActive();
+
+            if (ImGui.IsItemActivated())
+            {
+                app.Dragging = true;
+                app.DragMoved = false;
+                app.DragStartCol = app.Col;
+                app.DragStartRow = app.Row;
+            }
+            var released = ImGui.IsItemDeactivated();
+            if (active && app.Dragging)
+            {
+                var nextCol = Math.Clamp((int)MathF.Round((mouse.X - tileW * 0.5f - gridX) / (tileW + gap)), 0, cols - 1);
+                var nextRow = Math.Clamp((int)MathF.Round((mouse.Y - tileH * 0.5f - gridY) / (tileH + gap)), 0, rows - 1);
+                if (nextCol != app.DragStartCol || nextRow != app.DragStartRow)
+                    app.DragMoved = true;
+                app.Col = nextCol;
+                app.Row = nextRow;
+            }
+            else if (app.Dragging)
+            {
+                app.Dragging = false;
+                if (app.DragMoved)
+                    SaveAppPositions();
+            }
+
+            p = app.CellPos(0, gridX, gridY, tileW, tileH, gap);
+            if (hovered || active)
+                dl.AddRectFilled(p, p + new Vector2(tileW, tileH), ImGui.ColorConvertFloat4ToU32(TabletChrome.RowHover), 16f);
+
+            var ip = p + new Vector2((tileW - iconS) * 0.5f, 10f * scale);
+            dl.AddRectFilled(ip, ip + new Vector2(iconS, iconS), ImGui.ColorConvertFloat4ToU32(app.IconColor), 16f);
+            var gs = ImGui.CalcTextSize(app.Glyph);
+            dl.AddText(ip + new Vector2((iconS - gs.X) * 0.5f, (iconS - gs.Y) * 0.5f), ImGui.ColorConvertFloat4ToU32(TabletChrome.Text), app.Glyph);
+
+            var ls = ImGui.CalcTextSize(app.Label);
+            dl.AddText(new Vector2(p.X + (tileW - ls.X) * 0.5f, ip.Y + iconS + 8f * scale), ImGui.ColorConvertFloat4ToU32(TabletChrome.Text), app.Label);
+
+            // A click (press+release without moving to another cell) opens the app.
+            if (released && !app.DragMoved)
+                OpenApp(app.Id);
+        }
+    }
+
+    private void InitApps()
+    {
+        _apps = new List<HomeApp>
+        {
+            new() { Id = "penumbra", Label = "Penumbra", Glyph = "P", IconColor = TabletChrome.Accent, DefaultCol = -1, DefaultRow = 0, Col = _config.HomeTileCol, Row = _config.HomeTileRow },
+            new() { Id = "settings", Label = "Settings", Glyph = "S", IconColor = TabletChrome.Surface, DefaultCol = 0, DefaultRow = 0, Col = _config.SettingsTileCol, Row = _config.SettingsTileRow },
+        };
+    }
+
+    private void SaveAppPositions()
+    {
+        foreach (var app in _apps ?? new List<HomeApp>())
+        {
+            if (app.Id == "penumbra")
+            {
+                _config.HomeTileCol = app.Col;
+                _config.HomeTileRow = app.Row;
+            }
+            else if (app.Id == "settings")
+            {
+                _config.SettingsTileCol = app.Col;
+                _config.SettingsTileRow = app.Row;
+            }
+        }
+        _config.Save(Plugin.PluginInterface);
+    }
+
+    private void OpenApp(string id)
+    {
+        CloseDrawer();
+        if (id == "penumbra")
         {
             _screen = Screen.Folders;
             ResetColumns();
             _search = string.Empty;
             _folderFilter = string.Empty;
-            CloseDrawer();
         }
-
-        // Settings app tile: fixed cell (top-right), or the next free cell if the Penumbra tile is
-        // dragged there.
-        var settingsCol = cols - 1;
-        var settingsRow = 0;
-        if (settingsCol == cellCol && settingsRow == cellRow)
-            (settingsCol, settingsRow) = FindFreeCell(cols, rows, cellCol, cellRow);
-        var sp = new Vector2(gridX + settingsCol * (tileW + gap), gridY + settingsRow * (tileH + gap));
-        var settingsHovered = ImGui.InvisibleButton("##app-settings", new Vector2(tileW, tileH));
-        if (settingsHovered)
+        else if (id == "settings")
         {
             _screen = Screen.Settings;
-            CloseDrawer();
         }
-        if (settingsHovered || ImGui.IsItemActive())
-            dl.AddRectFilled(sp, sp + new Vector2(tileW, tileH), ImGui.ColorConvertFloat4ToU32(TabletChrome.RowHover), 16f);
-        var sIcon = sp + new Vector2((tileW - iconS) * 0.5f, 10f * scale);
-        dl.AddRectFilled(sIcon, sIcon + new Vector2(iconS, iconS), ImGui.ColorConvertFloat4ToU32(TabletChrome.Surface), 16f);
-        var sGlyph = "S";
-        var sgs = ImGui.CalcTextSize(sGlyph);
-        dl.AddText(sIcon + new Vector2((iconS - sgs.X) * 0.5f, (iconS - sgs.Y) * 0.5f), ImGui.ColorConvertFloat4ToU32(TabletChrome.Text), sGlyph);
-        var sLabel = "Settings";
-        var sls = ImGui.CalcTextSize(sLabel);
-        dl.AddText(new Vector2(sp.X + (tileW - sls.X) * 0.5f, sIcon.Y + iconS + 8f * scale), ImGui.ColorConvertFloat4ToU32(TabletChrome.Text), sLabel);
     }
 
     /// <summary>Finds the first grid cell not equal to `takenCol, takenRow`.</summary>
