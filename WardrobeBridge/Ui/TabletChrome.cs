@@ -133,8 +133,9 @@ internal static class TabletChrome
         var p = ImGui.GetCursorScreenPos();
         dl.AddRectFilled(p, p + size, ImGui.ColorConvertFloat4ToU32(BezelColor), Radius);
         var inner = new System.Numerics.Vector2(Bezel, Bezel);
-        // The bottom bezel is thinner than the other three so the tablet doesn't look clunky.
-        var bottomBezel = Bezel * 0.45f;
+        // The bottom bezel is a hairline compared to the other three so the tablet doesn't look
+        // clunky.
+        var bottomBezel = 2f;
         dl.AddRectFilled(p + inner, p + size - new System.Numerics.Vector2(Bezel, bottomBezel), ImGui.ColorConvertFloat4ToU32(Body), Radius - 6f);
 
         var screenMin = p + inner;
