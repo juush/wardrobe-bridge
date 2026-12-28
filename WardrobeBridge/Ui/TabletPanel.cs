@@ -24,7 +24,15 @@ public sealed class TabletPanel : IUiPanel
     private string _search = string.Empty;
     private string? _selectedDir;
 
+    private enum Screen { Mods, Detail, Folders }
+    private Screen _screen = Screen.Mods;
+    /// <summary>Folder the mod list is filtered to ("" = all folders).</summary>
+    private string _folderFilter = string.Empty;
+    private List<FolderRow>? _foldersCache;
+    private DateTime _foldersFetchedAt = DateTime.MinValue;
+
     private sealed record ModEntry(string Directory, string Name, bool Enabled, string? Author, string? Version, string? Folder);
+    private sealed record FolderRow(string Path, string Name, int Depth, int Count);
 
     public string Id => "wardrobe-tablet";
 
@@ -59,10 +67,12 @@ public sealed class TabletPanel : IUiPanel
 
             TabletChrome.PushStyle();
             TabletChrome.BeginScreen("tablet-screen", size, out _, out var contentSize);
-            if (_selectedDir is null)
-                DrawModList(contentSize, scale);
-            else
-                DrawModDetail(contentSize, scale);
+            switch (_screen)
+            {
+                case Screen.Detail: DrawModDetail(contentSize, scale); break;
+                case Screen.Folders: DrawFolders(contentSize, scale); break;
+                default: DrawModList(contentSize, scale); break;
+            }
             TabletChrome.EndScreen();
 
             TabletChrome.PopStyle();
@@ -86,7 +96,21 @@ public sealed class TabletPanel : IUiPanel
         if (back)
         {
             if (ImGui.InvisibleButton("##back", new Vector2(36f * scale, h)))
-                _selectedDir = null;
+            {
+                if (_screen == Screen.Detail)
+                {
+                    _selectedDir = null;
+                    _screen = Screen.Mods;
+                }
+                else if (_screen == Screen.Folders)
+                {
+                    _screen = Screen.Mods;
+                }
+                else if (_folderFilter.Length > 0)
+                {
+                    _folderFilter = string.Empty;
+                }
+            }
             if (ImGui.IsItemHovered())
                 dl.AddRectFilled(p, p + new Vector2(36f * scale, h), ImGui.ColorConvertFloat4ToU32(TabletChrome.RowHover), 10f);
             dl.AddText(new Vector2(p.X + 10f * scale, p.Y + h * 0.5f - ImGui.GetTextLineHeight() * 0.5f), ImGui.ColorConvertFloat4ToU32(TabletChrome.Text), "<");
@@ -139,18 +163,33 @@ public sealed class TabletPanel : IUiPanel
     private void DrawModList(Vector2 contentSize, float scale)
     {
         RefreshIfStale();
-        DrawHeader("Mods", back: false, scale);
+        DrawHeader(_folderFilter.Length > 0 ? _folderFilter : "Mods", back: _folderFilter.Length > 0, scale);
 
-        // Search box.
-        ImGui.SetNextItemWidth(contentSize.X);
+        // Folder picker button + search box on one row.
+        var foldersW = 104f * scale;
+        var goFolders = ImGui.InvisibleButton("##go-folders", new Vector2(foldersW, 0f));
+        var pBtn = ImGui.GetItemRectMin();
+        var sBtn = ImGui.GetItemRectSize();
+        ImGui.GetWindowDrawList().AddRectFilled(pBtn, pBtn + sBtn, ImGui.ColorConvertFloat4ToU32(TabletChrome.AccentDim), 10f);
+        ImGui.GetWindowDrawList().AddText(pBtn + new Vector2(10f * scale, (sBtn.Y - ImGui.GetTextLineHeight()) * 0.5f), ImGui.ColorConvertFloat4ToU32(TabletChrome.Text), _folderFilter.Length > 0 ? "All mods" : "Folders");
+        if (goFolders)
+        {
+            _folderFilter = string.Empty;
+            _search = string.Empty;
+            _screen = Screen.Folders;
+            return;
+        }
+        ImGui.SameLine(0f, 8f * scale);
+        ImGui.SetNextItemWidth(contentSize.X - foldersW - 8f * scale);
         ImGui.InputTextWithHint("##search", "Search mods...", ref _search, 128);
 
         var mods = _mods ?? Array.Empty<ModEntry>();
         var query = _search.Trim();
         var filtered = mods.Where(m =>
-            query.Length == 0 ||
-            m.Name.Contains(query, StringComparison.OrdinalIgnoreCase) ||
-            m.Directory.Contains(query, StringComparison.OrdinalIgnoreCase)).ToArray();
+            (query.Length == 0 ||
+             m.Name.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+             m.Directory.Contains(query, StringComparison.OrdinalIgnoreCase)) &&
+            (_folderFilter.Length == 0 || InFolder(m.Folder, _folderFilter))).ToArray();
 
         if (filtered.Length == 0)
         {
@@ -178,6 +217,84 @@ public sealed class TabletPanel : IUiPanel
         ImGui.EndChild();
     }
 
+    private static bool InFolder(string? folder, string filter)
+    {
+        if (string.IsNullOrEmpty(folder)) return false;
+        return folder.Equals(filter, StringComparison.OrdinalIgnoreCase) ||
+               folder.StartsWith(filter + "/", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private void RefreshFoldersIfStale()
+    {
+        if (_foldersCache is not null && (DateTime.UtcNow - _foldersFetchedAt) < TimeSpan.FromSeconds(30))
+            return;
+
+        var mods = _mods ?? Array.Empty<ModEntry>();
+        var counts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var m in mods)
+        {
+            var f = m.Folder ?? string.Empty;
+            while (f.Length > 0 && paths.Add(f))
+            {
+                counts[f] = counts.GetValueOrDefault(f) + 1;
+                var i = f.LastIndexOf('/');
+                f = i > 0 ? f[..i] : string.Empty;
+            }
+        }
+        _foldersCache = paths
+            .OrderBy(p => p, StringComparer.OrdinalIgnoreCase)
+            .Select(p => new FolderRow(p, p.Contains('/') ? p[(p.LastIndexOf('/') + 1)..] : p, p.Count(c => c == '/'), counts.GetValueOrDefault(p)))
+            .ToList();
+        _foldersFetchedAt = DateTime.UtcNow;
+    }
+
+    private void DrawFolders(Vector2 contentSize, float scale)
+    {
+        RefreshIfStale();
+        RefreshFoldersIfStale();
+        DrawHeader("Folders", back: true, scale);
+
+        var rows = _foldersCache ?? new List<FolderRow>();
+        if (rows.Count == 0)
+        {
+            ImGui.PushStyleColor(ImGuiCol.Text, ImGui.ColorConvertFloat4ToU32(TabletChrome.Muted));
+            ImGui.TextUnformatted("No folders.");
+            ImGui.PopStyleColor();
+            return;
+        }
+
+        var rowH = 40f * scale;
+        var scrollH = contentSize.Y - (ImGui.GetCursorScreenPos().Y - ImGui.GetWindowPos().Y) - 16f * scale;
+        if (scrollH < 40f) scrollH = 40f;
+        var dl = ImGui.GetWindowDrawList();
+        if (ImGui.BeginChild("##folders-scroll", new Vector2(0f, scrollH), false))
+        {
+            for (var i = 0; i < rows.Count; i++)
+            {
+                var f = rows[i];
+                var p = ImGui.GetCursorScreenPos();
+                var w = ImGui.GetContentRegionAvail().X;
+                if (ImGui.InvisibleButton($"##folder-{i}", new Vector2(w, rowH)))
+                {
+                    _folderFilter = f.Path;
+                    _search = string.Empty;
+                    _screen = Screen.Mods;
+                    return;
+                }
+                if (ImGui.IsItemHovered())
+                    dl.AddRectFilled(p, p + new Vector2(w, rowH), ImGui.ColorConvertFloat4ToU32(TabletChrome.RowHover), 10f);
+
+                var indent = 10f * scale + f.Depth * 18f * scale;
+                dl.AddText(new Vector2(p.X + indent, p.Y + (rowH - ImGui.GetTextLineHeight()) * 0.5f), ImGui.ColorConvertFloat4ToU32(TabletChrome.Text), f.Name);
+                var count = $"{f.Count} mod{(f.Count == 1 ? "" : "s")}";
+                var cs = ImGui.CalcTextSize(count);
+                dl.AddText(new Vector2(p.X + w - cs.X - 10f * scale, p.Y + (rowH - ImGui.GetTextLineHeight()) * 0.5f), ImGui.ColorConvertFloat4ToU32(TabletChrome.Muted), count);
+            }
+        }
+        ImGui.EndChild();
+    }
+
     private void DrawModRow(ModEntry mod, float rowH, float scale, int index)
     {
         var dl = ImGui.GetWindowDrawList();
@@ -193,6 +310,7 @@ public sealed class TabletPanel : IUiPanel
         if (clicked)
         {
             _selectedDir = mod.Directory;
+            _screen = Screen.Detail;
             return;
         }
 
