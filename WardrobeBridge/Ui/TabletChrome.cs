@@ -133,14 +133,16 @@ internal static class TabletChrome
         var p = ImGui.GetCursorScreenPos();
         dl.AddRectFilled(p, p + size, ImGui.ColorConvertFloat4ToU32(BezelColor), Radius);
         var inner = new System.Numerics.Vector2(Bezel, Bezel);
-        dl.AddRectFilled(p + inner, p + size - inner, ImGui.ColorConvertFloat4ToU32(Body), Radius - 6f);
+        // The bottom bezel is thinner than the other three so the tablet doesn't look clunky.
+        var bottomBezel = Bezel * 0.45f;
+        dl.AddRectFilled(p + inner, p + size - new System.Numerics.Vector2(Bezel, bottomBezel), ImGui.ColorConvertFloat4ToU32(Body), Radius - 6f);
 
         var screenMin = p + inner;
-        var screenMax = p + size - inner;
+        var screenMax = p + size - new System.Numerics.Vector2(Bezel, bottomBezel);
         var screenSize = screenMax - screenMin;
         var contentInset = new System.Numerics.Vector2(10f, 8f);
         contentPos = screenMin + contentInset;
-        contentSize = screenSize - contentInset * 2f - new System.Numerics.Vector2(0f, bottomInset);
+        contentSize = screenSize - contentInset - new System.Numerics.Vector2(contentInset.X, bottomInset);
 
         // Wallpaper: cover-fit the image into the screen area, clipped to the rounded screen.
         if (background is not null)
