@@ -325,10 +325,16 @@ public sealed class HttpBridge : IDisposable
 
         var message = json["message"]?.ToString();
         if (!string.IsNullOrWhiteSpace(message))
+        {
             Ui.MessagesProvider.Instance.Push(message);
-        var updates = json["mod_updates"]?.Value<int>() ?? 0;
-        if (updates > 0)
+            LogRing.Info($"Notify: message ({message})");
+        }
+        if (json["mod_updates"] is { Type: JTokenType.Integer } updatesToken)
+        {
+            var updates = updatesToken.Value<int>();
             Ui.ModUpdatesProvider.Instance.Count = updates;
+            LogRing.Info($"Notify: mod_updates={updates}");
+        }
         return new(200, new { ok = true });
     }
 
