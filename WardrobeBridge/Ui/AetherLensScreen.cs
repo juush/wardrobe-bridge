@@ -220,9 +220,7 @@ internal sealed class AetherLensScreen
 
         var dl = ImGui.GetWindowDrawList();
         var cardW = contentSize.X - 8f * scale;
-        var textH = 48f * scale;
-        var cardH = 150f * scale;
-        var imageH = cardH - textH;
+        var cardH = 96f * scale;
 
         foreach (var p in posts)
         {
@@ -230,23 +228,23 @@ internal sealed class AetherLensScreen
             var cardMax = cardMin + new Vector2(cardW, cardH);
             dl.AddRectFilled(cardMin, cardMax, TabletChrome.GuiColor(TabletChrome.Surface), 12f * scale);
 
-            // Image fills the top of the card (cover-fit, clipped, rounded to the card corners).
-            var imgMax = new Vector2(cardMax.X, cardMin.Y + imageH);
-            DrawImageCover(dl, ImageFor(p.ImageUrl), cardMin, imgMax, 12f * scale);
-
-            // Bottom strip: author + date + caption, drawn over the image so the image gets more space.
-            var strip = new Vector2(cardMax.X, cardMax.Y);
-            dl.AddRectFilled(new Vector2(cardMin.X, cardMax.Y - textH), strip, TabletChrome.GuiColor(TabletChrome.Surface), 12f * scale, ImDrawFlags.RoundCornersBottom);
-
+            // Avatar dot + author line.
+            var av = cardMin + new Vector2(20f * scale, 22f * scale);
+            dl.AddCircleFilled(av, 12f * scale, TabletChrome.GuiColor(TabletChrome.Accent));
             var author = AuthorOf(p);
-            dl.AddText(new Vector2(cardMin.X + 12f * scale, cardMax.Y - textH + 5f * scale), TabletChrome.GuiColor(TabletChrome.Text), author);
+            dl.AddText(new Vector2(av.X + 20f * scale, cardMin.Y + 12f * scale), TabletChrome.GuiColor(TabletChrome.Text), author);
             var date = p.CreatedAt.ToLocalTime().ToString("MMM d");
             var dw = ImGui.CalcTextSize(date).X;
-            dl.AddText(new Vector2(cardMax.X - 12f * scale - dw, cardMax.Y - textH + 5f * scale), TabletChrome.GuiColor(TabletChrome.Muted), date);
+            dl.AddText(new Vector2(cardMax.X - 14f * scale - dw, cardMin.Y + 12f * scale), TabletChrome.GuiColor(TabletChrome.Muted), date);
 
             var cap = p.Body;
             if (cap.Length > 46) cap = cap[..46] + "...";
-            dl.AddText(new Vector2(cardMin.X + 12f * scale, cardMax.Y - textH + 24f * scale), TabletChrome.GuiColor(TabletChrome.Muted), cap);
+            dl.AddText(new Vector2(cardMin.X + 14f * scale, cardMin.Y + 44f * scale), TabletChrome.GuiColor(TabletChrome.Muted), cap);
+
+            // Thumbnail square on the right.
+            var thumb = 60f * scale;
+            var tMin = new Vector2(cardMax.X - thumb - 12f * scale, cardMin.Y + (cardH - thumb) * 0.5f);
+            DrawImageCover(dl, ImageFor(p.ImageUrl), tMin, tMin + new Vector2(thumb, thumb), 8f * scale);
 
             ImGui.InvisibleButton($"##aetherlens-post-{p.Id}", new Vector2(cardW, cardH));
             if (ImGui.IsItemClicked())
