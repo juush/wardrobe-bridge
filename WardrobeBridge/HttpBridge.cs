@@ -305,6 +305,8 @@ public sealed class HttpBridge : IDisposable
             return HandleGlamourerState();
         if (req.Method == "GET" && req.Path == "/logs")
             return new(200, new { lines = LogRing.Snapshot() });
+        if (req.Method == "POST" && req.Path == "/notify")
+            return HandleNotify(req);
         if (req.Method == "POST" && req.Path == "/logs/clear")
         {
             LogRing.Clear();
@@ -313,6 +315,21 @@ public sealed class HttpBridge : IDisposable
         }
 
         return new(404, new { error = "Not found." });
+    }
+
+    private HttpResponse HandleNotify(HttpRequest req)
+    {
+        JObject json;
+        try { json = JObject.Parse(req.Body); }
+        catch { return new(400, new { error = "Invalid JSON body." }); }
+
+        var message = json["message"]?.ToString();
+        if (!string.IsNullOrWhiteSpace(message))
+            Ui.MessagesProvider.Instance.Push(message);
+        var updates = json["mod_updates"]?.Value<int>() ?? 0;
+        if (updates > 0)
+            Ui.ModUpdatesProvider.Instance.Count = updates;
+        return new(200, new { ok = true });
     }
 
     private HttpResponse HandleGlamourerState()

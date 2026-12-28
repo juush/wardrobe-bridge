@@ -41,6 +41,7 @@ public sealed class TabletPanel : IUiPanel
     private float _easedDrawer;
     private bool _dragging;
     private float _navHomeT = 1f;
+    private readonly StatusBar _statusBar = new();
     private List<HomeApp>? _apps;
     private bool _miniDragging;
     private Vector2 _miniDragOffset;
@@ -136,13 +137,14 @@ public sealed class TabletPanel : IUiPanel
                 ? AppTheme.Penumbra
                 : AppTheme.Wardrobe;
             var navH = 22f * scale;
+            var statusH = StatusBar.Height(scale);
             var wallpaperBg = _screen == Screen.Home ? _wallpaper : null;
             Vector2 contentPos, contentSize;
             TabletChrome.SetTheme(theme);
             TabletChrome.PushColors();
             try
             {
-                TabletChrome.BeginScreen("tablet-screen", baseSize, out contentPos, out contentSize, wallpaperBg, navH);
+                TabletChrome.BeginScreen("tablet-screen", baseSize, out contentPos, out contentSize, wallpaperBg, navH, statusH);
 
                 ImGui.PushClipRect(contentPos, contentPos + contentSize, true);
                 ImGui.SetCursorScreenPos(contentPos);
@@ -155,6 +157,9 @@ public sealed class TabletPanel : IUiPanel
                 }
                 ImGui.PopClipRect();
                 TabletChrome.EndScreen();
+
+                // Notification/status bar across the top of the screen (Pixel-style).
+                _statusBar.Draw(new Vector2(contentPos.X, contentPos.Y - statusH), contentSize.X, scale);
             }
             finally
             {

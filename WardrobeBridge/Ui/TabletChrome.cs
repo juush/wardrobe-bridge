@@ -127,7 +127,7 @@ internal static class TabletChrome
     /// Draws the tablet body (bezel + screen background + rounded clip) and starts a child for the
     /// screen content. Call inside an ImGui window whose client area is the tablet.
     /// </summary>
-    public static void BeginScreen(string id, System.Numerics.Vector2 size, out System.Numerics.Vector2 contentPos, out System.Numerics.Vector2 contentSize, Dalamud.Interface.Textures.ISharedImmediateTexture? background = null, float bottomInset = 0f)
+    public static void BeginScreen(string id, System.Numerics.Vector2 size, out System.Numerics.Vector2 contentPos, out System.Numerics.Vector2 contentSize, Dalamud.Interface.Textures.ISharedImmediateTexture? background = null, float bottomInset = 0f, float topInset = 0f)
     {
         var dl = ImGui.GetWindowDrawList();
         var p = ImGui.GetCursorScreenPos();
@@ -139,8 +139,8 @@ internal static class TabletChrome
         var screenMax = p + size - inner;
         var screenSize = screenMax - screenMin;
         var contentInset = new System.Numerics.Vector2(10f, 8f);
-        contentPos = screenMin + contentInset;
-        contentSize = screenSize - contentInset - new System.Numerics.Vector2(contentInset.X, bottomInset);
+        contentPos = screenMin + contentInset + new System.Numerics.Vector2(0f, topInset);
+        contentSize = screenSize - contentInset - new System.Numerics.Vector2(contentInset.X, bottomInset + topInset);
 
         // Wallpaper: cover-fit the image into the screen area, clipped to the rounded screen. It
         // spills a few pixels into the bezel so it looks like it runs under the frame edge.
