@@ -56,6 +56,7 @@ internal sealed class AetherLensScreen
     private readonly Dictionary<string, ISharedImmediateTexture?> _texturesByUrl = new(StringComparer.Ordinal);
     private readonly HashSet<string> _failed = new(StringComparer.Ordinal);
     private string? _openPostId;
+    private string? _modalPostId;
 
     public AetherLensScreen(ITextureProvider textures, IPluginLog log)
     {
@@ -63,9 +64,13 @@ internal sealed class AetherLensScreen
         _log = log;
     }
 
-    public bool IsOpenPost => _openPostId is not null;
+    public bool IsOpenPost => _openPostId is not null || _modalPostId is not null;
 
-    public void ClosePost() => _openPostId = null;
+    public void ClosePost()
+    {
+        if (_modalPostId is not null) { _modalPostId = null; return; }
+        _openPostId = null;
+    }
 
     /// <summary>Downloads (once) a local file for the remote image URL and returns it as a texture.</summary>
     private ISharedImmediateTexture? ImageFor(string url)
@@ -110,6 +115,17 @@ internal sealed class AetherLensScreen
     public void Draw(Vector2 contentPos, Vector2 contentSize, float scale)
     {
         var posts = AetherLensFeed.Posts;
+        if (_modalPostId is not null)
+        {
+            var modalPost = posts.FirstOrDefault(p => p.Id == _modalPostId);
+            if (modalPost is null) _modalPostId = null;
+            else
+            {
+                DrawFeed(posts, contentPos, contentSize, scale);
+                DrawModal(modalPost, contentPos, contentSize, scale);
+                return;
+            }
+        }
         if (_openPostId is not null)
         {
             var post = posts.FirstOrDefault(p => p.Id == _openPostId);
@@ -180,9 +196,32 @@ internal sealed class AetherLensScreen
             else
                 dl.AddRectFilled(tMin, tMin + new Vector2(thumb, thumb), TabletChrome.GuiColor(TabletChrome.Track), 8f * scale);
 
+            // Notch: small expand tab in the bottom-right corner of the card.
+            var notch = 26f * scale;
+            var nMin = new Vector2(cardMax.X - notch, cardMax.Y - notch);
+            var nMax = cardMax;
+            var nHover = ImGui.IsMouseHoveringRect(nMin, nMax);
+            dl.AddRectFilled(nMin, nMax, TabletChrome.GuiColor(nHover ? TabletChrome.Accent : TabletChrome.AccentDim), 10f * scale, ImDrawFlags.RoundCornersBottomRight);
+            // expand glyph: two diagonal arrows (⤢) drawn with lines
+            var gc = TabletChrome.GuiColor(nHover ? TabletChrome.Body : TabletChrome.Text);
+            var g0 = nMin + new Vector2(8f * scale, 18f * scale);
+            var g1 = nMin + new Vector2(18f * scale, 8f * scale);
+            dl.AddLine(g0, g1, gc, 1.5f * scale);
+            dl.AddLine(g1, g1 + new Vector2(-6f * scale, 0f), gc, 1.5f * scale);
+            dl.AddLine(g1, g1 + new Vector2(0f, 6f * scale), gc, 1.5f * scale);
+            dl.AddLine(g0, g0 + new Vector2(6f * scale, 0f), gc, 1.5f * scale);
+            dl.AddLine(g0, g0 + new Vector2(0f, -6f * scale), gc, 1.5f * scale);
+
             ImGui.InvisibleButton($"##aetherlens-post-{p.Id}", new Vector2(cardW, cardH));
             if (ImGui.IsItemClicked())
                 _openPostId = p.Id;
+
+            // Declared after the card so it wins the hover/click when the cursor is over the notch.
+            ImGui.SetCursorScreenPos(nMin);
+            if (ImGui.InvisibleButton($"##aetherlens-expand-{p.Id}", new Vector2(notch, notch)))
+            {
+                _modalPostId = p.Id;
+            }
 
             ImGui.Dummy(new Vector2(0f, 10f * scale));
         }
@@ -228,5 +267,73 @@ internal sealed class AetherLensScreen
         ImGui.TextDisabled(post.CreatedAt.ToLocalTime().ToString("MMM d, yyyy H:mm"));
 
         ImGui.EndChild();
+    }
+
+    /// <summary>A centered pop-up card over a dimmed feed showing the entire post (image, full text, date).</summary>
+    private void DrawModal(AetherLensPost post, Vector2 contentPos, Vector2 contentSize, float scale)
+    {
+        var dl = ImGui.GetWindowDrawList();
+        // Dim the whole content behind the modal.
+        dl.AddRectFilled(contentPos, contentPos + contentSize, 0x99000000u);
+
+        var pad = 18f * scale;
+        var modalW = MathF.Min(contentSize.X * 0.78f, 420f * scale);
+        var modalH = contentSize.Y * 0.82f;
+        var mMin = new Vector2(contentPos.X + (contentSize.X - modalW) * 0.5f, contentPos.Y + (contentSize.Y - modalH) * 0.5f);
+        var mMax = mMin + new Vector2(modalW, modalH);
+        dl.AddRectFilled(mMin, mMax, TabletChrome.GuiColor(TabletChrome.Surface), 14f * scale);
+        dl.AddRect(mMin, mMax, TabletChrome.GuiColor(TabletChrome.Track), 14f * scale, 0, 1f);
+
+        // Header: author + close x.
+        var headH = 30f * scale;
+        dl.AddText(new Vector2(mMin.X + pad, mMin.Y + 8f * scale), TabletChrome.GuiColor(TabletChrome.Text), AuthorOf(post));
+        var closeSize = 24f * scale;
+        var cMin = new Vector2(mMax.X - closeSize - 8f * scale, mMin.Y + 4f * scale);
+        ImGui.SetCursorScreenPos(cMin);
+        if (ImGui.InvisibleButton("##aetherlens-modal-close", new Vector2(closeSize, closeSize)))
+        {
+            _modalPostId = null;
+            return;
+        }
+        var cHover = ImGui.IsItemHovered();
+        var cc = TabletChrome.GuiColor(cHover ? TabletChrome.Text : TabletChrome.Muted);
+        dl.AddLine(cMin + new Vector2(6f * scale, 6f * scale), cMin + new Vector2(closeSize - 6f * scale, closeSize - 6f * scale), cc, 1.8f * scale);
+        dl.AddLine(cMin + new Vector2(closeSize - 6f * scale, 6f * scale), cMin + new Vector2(6f * scale, closeSize - 6f * scale), cc, 1.8f * scale);
+
+        // Inner content area.
+        var innerX = mMin.X + pad;
+        var innerY = mMin.Y + headH + 4f * scale;
+        var innerW = modalW - pad * 2f;
+        var innerH = modalH - headH - pad;
+        ImGui.SetCursorScreenPos(new Vector2(innerX, innerY));
+        ImGui.BeginChild("##aetherlens-modal-body", new Vector2(innerW, innerH), false, ImGuiWindowFlags.None);
+        var bodyDl = ImGui.GetWindowDrawList();
+
+        // Image: cover the top of the modal body.
+        var imgW = innerW;
+        var imgH = innerH * 0.55f;
+        var imgMin = ImGui.GetCursorScreenPos();
+        var imgMax = imgMin + new Vector2(imgW, imgH);
+        var tex = ImageFor(post.ImageUrl);
+        var wrap = tex?.GetWrapOrDefault();
+        if (wrap is not null)
+            bodyDl.AddImageRounded(wrap.Handle, imgMin, imgMax, Vector2.Zero, Vector2.One, 0xFFFFFFFFu, 10f * scale);
+        else
+            bodyDl.AddRectFilled(imgMin, imgMax, TabletChrome.GuiColor(TabletChrome.Track), 10f * scale);
+        ImGui.Dummy(new Vector2(imgW, imgH));
+
+        ImGui.Spacing();
+        ImGui.PushStyleColor(ImGuiCol.Text, TabletChrome.GuiColor(TabletChrome.Text));
+        ImGui.TextWrapped(post.Body);
+        ImGui.PopStyleColor();
+        ImGui.TextDisabled(post.CreatedAt.ToLocalTime().ToString("MMM d, yyyy H:mm"));
+
+        ImGui.EndChild();
+
+        // Clicking outside the modal closes it.
+        var mouse = ImGui.GetIO().MousePos;
+        ImGui.SetCursorScreenPos(contentPos);
+        if (ImGui.InvisibleButton("##aetherlens-modal-backdrop", contentSize) && !(mouse.X >= mMin.X && mouse.X <= mMax.X && mouse.Y >= mMin.Y && mouse.Y <= mMax.Y))
+            _modalPostId = null;
     }
 }
