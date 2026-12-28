@@ -194,40 +194,52 @@ public sealed class TabletPanel : IUiPanel
         ImGui.End();
     }
 
-    /// <summary>Android-style system navigation bar: triangle Back and circle Home (square is a no-op).</summary>
+    /// <summary>
+    /// Modern Android-style gesture bar: a centered pill at the bottom of the screen. Tapping its
+    /// left half is Back, its right half is Home; it widens slightly on hover to show the hints.
+    /// </summary>
     private void DrawNavBar(Vector2 pos, Vector2 size, float scale)
     {
         var dl = ImGui.GetWindowDrawList();
-        var h = size.Y;
-        // Bar background with a hairline top border.
-        dl.AddRectFilled(pos, pos + size, ImGui.ColorConvertFloat4ToU32(TabletChrome.Surface), 0f);
-        dl.AddLine(pos, pos + new Vector2(size.X, 0f), ImGui.ColorConvertFloat4ToU32(TabletChrome.Track), 1f);
+        var midX = pos.X + size.X * 0.5f;
+        var midY = pos.Y + size.Y * 0.5f;
 
-        var btnW = 56f * scale;
-        var midY = pos.Y + h * 0.5f;
-        var glyph = ImGui.ColorConvertFloat4ToU32(TabletChrome.Text);
+        var pillW = 132f * scale;
+        var pillH = 5f * scale;
+        var pMin = new Vector2(midX - pillW * 0.5f, midY - pillH * 0.5f);
+        var pMax = new Vector2(midX + pillW * 0.5f, midY + pillH * 0.5f);
 
-        // Back (triangle pointing left) at the right third, like Android's right-aligned trio.
-        var backPos = new Vector2(pos.X + size.X - btnW * 1.5f, pos.Y);
-        ImGui.SetCursorScreenPos(backPos);
-        var backHit = ImGui.InvisibleButton("##nav-back", new Vector2(btnW, h));
-        if (ImGui.IsItemHovered())
-            dl.AddRectFilled(backPos, backPos + new Vector2(btnW, h), ImGui.ColorConvertFloat4ToU32(TabletChrome.RowHover), 10f);
-        var bx = backPos.X + btnW * 0.5f;
-        dl.AddTriangleFilled(new Vector2(bx + 5f * scale, midY - 7f * scale), new Vector2(bx + 5f * scale, midY + 7f * scale), new Vector2(bx - 6f * scale, midY), glyph);
+        var hitMin = new Vector2(pMin.X - 14f * scale, pos.Y);
+        var hitMax = new Vector2(pMax.X + 14f * scale, pos.Y + size.Y);
+        ImGui.SetCursorScreenPos(hitMin);
+        ImGui.InvisibleButton("##nav-bar", hitMax - hitMin);
+        var hovered = ImGui.IsItemHovered();
+        var clicked = ImGui.IsItemClicked();
 
-        // Home (circle) on the far right.
-        var homePos = new Vector2(pos.X + size.X - btnW * 0.5f, pos.Y);
-        ImGui.SetCursorScreenPos(homePos);
-        var homeHit = ImGui.InvisibleButton("##nav-home", new Vector2(btnW, h));
-        if (ImGui.IsItemHovered())
-            dl.AddRectFilled(homePos, homePos + new Vector2(btnW, h), ImGui.ColorConvertFloat4ToU32(TabletChrome.RowHover), 10f);
-        dl.AddCircleFilled(new Vector2(homePos.X + btnW * 0.5f, midY), 7f * scale, glyph);
+        var pillColor = hovered
+            ? ImGui.ColorConvertFloat4ToU32(TabletChrome.Text)
+            : ImGui.ColorConvertFloat4ToU32(TabletChrome.Muted);
+        dl.AddRectFilled(pMin, pMax, pillColor, pillH * 0.5f);
 
-        if (backHit)
-            GoBack();
-        if (homeHit)
-            GoHome();
+        if (hovered)
+        {
+            // Hint glyphs appear inside the bar while hovering: back chevron on the left, home circle
+            // on the right.
+            var c = ImGui.ColorConvertFloat4ToU32(TabletChrome.Muted);
+            var lx = midX - 40f * scale;
+            dl.AddLine(new Vector2(lx + 4f * scale, midY - 5f * scale), new Vector2(lx - 3f * scale, midY), c, 1.5f * scale);
+            dl.AddLine(new Vector2(lx - 3f * scale, midY), new Vector2(lx + 4f * scale, midY + 5f * scale), c, 1.5f * scale);
+            dl.AddCircle(new Vector2(midX + 40f * scale, midY), 4.5f * scale, c, 0, 1.5f * scale);
+        }
+
+        if (clicked)
+        {
+            var mx = ImGui.GetIO().MousePos.X;
+            if (mx < midX)
+                GoBack();
+            else
+                GoHome();
+        }
     }
 
     /// <summary>Android Back: close the drawer, then step back toward the launcher.</summary>
