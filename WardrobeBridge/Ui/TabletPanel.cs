@@ -373,6 +373,7 @@ public sealed class TabletPanel : IUiPanel
                     if (ImGui.InvisibleButton($"##allmods-{childIndex}", new Vector2(w, rowH)))
                     {
                         _colRoots.RemoveRange(1, _colRoots.Count - 1);
+                        CloseDrawer();
                         return;
                     }
                     if (selected || ImGui.IsItemHovered())
@@ -396,6 +397,7 @@ public sealed class TabletPanel : IUiPanel
                         _colRoots.RemoveRange(ci + 1, _colRoots.Count - ci - 1);
                         if (!selected)
                             _colRoots.Add(f.Path);
+                        CloseDrawer();
                         return;
                     }
                     var hovered = ImGui.IsItemHovered();
@@ -429,8 +431,10 @@ public sealed class TabletPanel : IUiPanel
                         _drawerDir = m.Directory;
                         return;
                     }
-                    if (ImGui.IsItemHovered())
-                        dl.AddRectFilled(p, p + new Vector2(w, rowH), ImGui.ColorConvertFloat4ToU32(TabletChrome.RowHover), 10f);
+                    var selectedMod = _drawerDir == m.Directory;
+                    var modHovered = ImGui.IsItemHovered();
+                    if (selectedMod || modHovered)
+                        dl.AddRectFilled(p, p + new Vector2(w, rowH), ImGui.ColorConvertFloat4ToU32(selectedMod ? TabletChrome.AccentDim : TabletChrome.RowHover), 10f);
                     dl.AddText(new Vector2(p.X + 10f * scale, p.Y + (rowH - ImGui.GetTextLineHeight()) * 0.5f), ImGui.ColorConvertFloat4ToU32(m.Enabled ? TabletChrome.Text : TabletChrome.Muted), m.Name);
                     ImGui.SetCursorScreenPos(new Vector2(p.X + rowW2 + 4f * scale, p.Y + (rowH - 20f) * 0.5f));
                     if (TabletChrome.Toggle($"##fm-en-{childIndex}-{i}", m.Enabled, 20f))
@@ -476,11 +480,12 @@ public sealed class TabletPanel : IUiPanel
         var rowW = w - toggleW - 18f * scale;
         var clicked = ImGui.InvisibleButton($"##row-{index}", new Vector2(rowW, rowH));
         var hovered = ImGui.IsItemHovered();
-        if (hovered)
-            dl.AddRectFilled(p, p + new Vector2(w, rowH), ImGui.ColorConvertFloat4ToU32(TabletChrome.RowHover), 10f);
+        var selectedMod = _drawerDir == mod.Directory;
+        if (selectedMod || hovered)
+            dl.AddRectFilled(p, p + new Vector2(w, rowH), ImGui.ColorConvertFloat4ToU32(selectedMod ? TabletChrome.AccentDim : TabletChrome.RowHover), 10f);
         if (clicked)
         {
-            _drawerDir = mod.Directory;
+            if (selectedMod) CloseDrawer(); else _drawerDir = mod.Directory;
             return;
         }
 
