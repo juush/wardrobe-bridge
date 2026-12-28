@@ -33,5 +33,8 @@ public sealed class Configuration : IPluginConfiguration
     public float TabletPosX { get; set; } = -1f;
     public float TabletPosY { get; set; } = -1f;
 
+    /// <summary>Absolute path to a background image for the tablet; null/empty = none.</summary>
+    public string? TabletWallpaper { get; set; }
+
     public void Save(IDalamudPluginInterface pi) => pi.SavePluginConfig(this);
 }

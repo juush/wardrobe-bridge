@@ -22,6 +22,9 @@ public sealed class Plugin : IDalamudPlugin
     [PluginService]
     internal static ICommandManager Commands { get; private set; } = null!;
 
+    [PluginService]
+    internal static ITextureProvider Textures { get; private set; } = null!;
+
     public const string Name = "WardrobeBridge";
 
     private readonly Configuration _configuration;
@@ -51,7 +54,7 @@ public sealed class Plugin : IDalamudPlugin
 
         // Headless for now: no panels are registered. Future UI modules call _ui.Add(panel).
         _ui = new UiHost();
-        _tablet = new TabletPanel(_penumbra, _folders, _meta, _configuration, Log);
+        _tablet = new TabletPanel(_penumbra, _folders, _meta, _configuration, Log, Textures);
         _ui.Add(_tablet);
         PluginInterface.UiBuilder.Draw += _ui.Draw;
         PluginInterface.UiBuilder.OpenConfigUi += ToggleTablet;

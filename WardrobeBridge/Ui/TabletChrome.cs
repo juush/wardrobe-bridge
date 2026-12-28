@@ -112,7 +112,7 @@ internal static class TabletChrome
     /// Draws the tablet body (bezel + screen background + rounded clip) and starts a child for the
     /// screen content. Call inside an ImGui window whose client area is the tablet.
     /// </summary>
-    public static void BeginScreen(string id, System.Numerics.Vector2 size, out System.Numerics.Vector2 contentPos, out System.Numerics.Vector2 contentSize)
+    public static void BeginScreen(string id, System.Numerics.Vector2 size, out System.Numerics.Vector2 contentPos, out System.Numerics.Vector2 contentSize, Dalamud.Interface.Textures.ISharedImmediateTexture? background = null)
     {
         var dl = ImGui.GetWindowDrawList();
         var p = ImGui.GetCursorScreenPos();
@@ -120,11 +120,30 @@ internal static class TabletChrome
         var inner = new System.Numerics.Vector2(Bezel, Bezel);
         dl.AddRectFilled(p + inner, p + size - inner, ImGui.ColorConvertFloat4ToU32(Body), Radius - 6f);
 
+        var screenMin = p + inner;
+        var screenMax = p + size - inner;
+        var screenSize = screenMax - screenMin;
+        var contentInset = new System.Numerics.Vector2(10f, 8f);
+        contentPos = screenMin + contentInset;
+        contentSize = screenSize - contentInset * 2f;
+
+        // Wallpaper: cover-fit the image into the screen area, clipped to the rounded screen.
+        if (background is not null)
+        {
+            var wrap = background.GetWrapOrDefault();
+            if (wrap is not null && wrap.Width > 0 && wrap.Height > 0)
+            {
+                var scale = MathF.Max(contentSize.X / wrap.Width, contentSize.Y / wrap.Height);
+                var drawSize = new System.Numerics.Vector2(wrap.Width * scale, wrap.Height * scale);
+                var drawPos = contentPos + (contentSize - drawSize) * 0.5f;
+                dl.AddImage(wrap.Handle, drawPos, drawPos + drawSize);
+                // Subtle dark veil so text stays readable over bright photos.
+                dl.AddRectFilled(contentPos, contentPos + contentSize, ImGui.ColorConvertFloat4ToU32(new System.Numerics.Vector4(0.075f, 0.071f, 0.106f, 0.55f)), Radius - 6f);
+            }
+        }
+
         // Camera dot, like a tablet in portrait.
         dl.AddCircleFilled(new System.Numerics.Vector2(p.X + size.X * 0.5f, p.Y + Bezel * 0.5f), 2.2f, ImGui.ColorConvertFloat4ToU32(new System.Numerics.Vector4(0.157f, 0.196f, 0.224f, 1f)));
-
-        contentPos = p + inner + new System.Numerics.Vector2(10f, 8f);
-        contentSize = size - inner * 2f - new System.Numerics.Vector2(20f, 16f);
 
         ImGui.SetCursorScreenPos(contentPos);
         ImGui.BeginChild(id, contentSize, false, ImGuiWindowFlags.None);

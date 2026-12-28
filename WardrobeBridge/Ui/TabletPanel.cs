@@ -1,4 +1,6 @@
 using Dalamud.Bindings.ImGui;
+using Dalamud.Interface.ImGuiFileDialog;
+using Dalamud.Interface.Textures;
 using Dalamud.Plugin.Services;
 using System.Numerics;
 using PenumbraGroupType = Penumbra.Api.Enums.GroupType;
@@ -16,6 +18,10 @@ public sealed class TabletPanel : IUiPanel
     private readonly ModMeta _meta;
     private readonly Configuration _config;
     private readonly IPluginLog _log;
+    private readonly ITextureProvider _textures;
+    private readonly FileDialogManager _fileDialog = new();
+    private ISharedImmediateTexture? _wallpaper;
+    private string? _wallpaperPath;
 
     private static readonly string[] ImageExtensions = { ".png", ".jpg", ".jpeg", ".webp" };
 
@@ -45,13 +51,14 @@ public sealed class TabletPanel : IUiPanel
 
     public string Id => "wardrobe-tablet";
 
-    public TabletPanel(Penumbra penumbra, ModFolders folders, ModMeta meta, Configuration config, IPluginLog log)
+    public TabletPanel(Penumbra penumbra, ModFolders folders, ModMeta meta, Configuration config, IPluginLog log, ITextureProvider textures)
     {
         _penumbra = penumbra;
         _folders = folders;
         _meta = meta;
         _config = config;
         _log = log;
+        _textures = textures;
     }
 
     public void Toggle() => _config.TabletOpen = !_config.TabletOpen;
@@ -77,6 +84,8 @@ public sealed class TabletPanel : IUiPanel
         _easedDrawer = eased;
         var size = new Vector2(baseSize.X, baseSize.Y + drawerH * eased);
 
+        EnsureWallpaper();
+
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(0f, 0f));
         ImGui.PushStyleVar(ImGuiStyleVar.WindowRounding, TabletChrome.Radius * scale);
         ImGui.PushStyleColor(ImGuiCol.WindowBg, new Vector4(0f, 0f, 0f, 0f));
@@ -97,7 +106,7 @@ public sealed class TabletPanel : IUiPanel
             TabletChrome.PushStyle();
             _dragRects.Clear();
             var tabletTop = ImGui.GetCursorScreenPos();
-            TabletChrome.BeginScreen("tablet-screen", baseSize, out var contentPos, out var contentSize);
+            TabletChrome.BeginScreen("tablet-screen", baseSize, out var contentPos, out var contentSize, _wallpaper);
 
             ImGui.PushClipRect(contentPos, contentPos + contentSize, true);
             ImGui.SetCursorScreenPos(contentPos);
@@ -113,6 +122,7 @@ public sealed class TabletPanel : IUiPanel
             if (_drawerT > 0.001f)
                 DrawDrawer(tabletTop, baseSize, scale, drawerH, eased);
             HandleDrag();
+            _fileDialog.Draw();
 
             TabletChrome.PopStyle();
         }
@@ -252,6 +262,37 @@ public sealed class TabletPanel : IUiPanel
         ImGui.SetCursorScreenPos(new Vector2(p.X, p.Y + ImGui.GetFrameHeight() + 10f * scale));
     }
 
+    /// <summary>Loads/replaces the wallpaper texture when the configured path changes.</summary>
+    private void EnsureWallpaper()
+    {
+        var path = _config.TabletWallpaper;
+        if (string.Equals(path, _wallpaperPath, StringComparison.Ordinal) && (_wallpaper is not null || string.IsNullOrEmpty(path)))
+            return;
+        _wallpaperPath = path;
+        _wallpaper = null;
+        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+            return;
+        try
+        {
+            _wallpaper = _textures.GetFromFile(path);
+        }
+        catch (Exception e)
+        {
+            _log.Warning(e, "WardrobeBridge: could not load tablet wallpaper");
+        }
+    }
+
+    /// <summary>Lets the user pick a background image from the file system, or clear it.</summary>
+    private void PickWallpaper()
+    {
+        _fileDialog.OpenFileDialog("Pick a wallpaper", ".png,.jpg,.jpeg,.webp", (ok, path) =>
+        {
+            if (!ok || string.IsNullOrWhiteSpace(path)) return;
+            _config.TabletWallpaper = path;
+            _config.Save(Plugin.PluginInterface);
+        });
+    }
+
     /// <summary>
     /// The tablet's home screen: a launcher with the installed "apps". For now there is one,
     /// Penumbra, which opens the mod browser (the Miller-column folders view).
@@ -293,6 +334,29 @@ public sealed class TabletPanel : IUiPanel
             _folderFilter = string.Empty;
             CloseDrawer();
         }
+
+        // Wallpaper selector row at the bottom of the home screen.
+        var rowY = startY + tileH + 24f * scale;
+        ImGui.SetCursorScreenPos(new Vector2(p.X + (contentSize.X - tileW * 2f - gap) * 0.5f, rowY));
+        if (ImGui.InvisibleButton("##pick-wallpaper", new Vector2(tileW, 34f * scale)))
+            PickWallpaper();
+        var wpPos = ImGui.GetItemRectMin();
+        if (ImGui.IsItemHovered())
+            dl.AddRectFilled(wpPos, wpPos + new Vector2(tileW, 34f * scale), ImGui.ColorConvertFloat4ToU32(TabletChrome.RowHover), 10f);
+        var wpText = string.IsNullOrEmpty(_config.TabletWallpaper) ? "Pick wallpaper" : "Change wallpaper";
+        dl.AddText(wpPos + new Vector2(10f * scale, (34f * scale - ImGui.GetTextLineHeight()) * 0.5f), ImGui.ColorConvertFloat4ToU32(TabletChrome.Text), wpText);
+
+        ImGui.SameLine(0f, gap);
+        if (ImGui.InvisibleButton("##clear-wallpaper", new Vector2(tileW, 34f * scale)))
+        {
+            _config.TabletWallpaper = null;
+            _config.Save(Plugin.PluginInterface);
+        }
+        var clPos = ImGui.GetItemRectMin();
+        if (ImGui.IsItemHovered())
+            dl.AddRectFilled(clPos, clPos + new Vector2(tileW, 34f * scale), ImGui.ColorConvertFloat4ToU32(TabletChrome.RowHover), 10f);
+        var clText = "Clear wallpaper";
+        dl.AddText(clPos + new Vector2(10f * scale, (34f * scale - ImGui.GetTextLineHeight()) * 0.5f), ImGui.ColorConvertFloat4ToU32(string.IsNullOrEmpty(_config.TabletWallpaper) ? TabletChrome.Muted : TabletChrome.Text), clText);
     }
 
     private void DrawModList(Vector2 contentSize, float scale)
