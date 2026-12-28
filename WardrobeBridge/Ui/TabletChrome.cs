@@ -16,14 +16,17 @@ internal static class TabletChrome
     public const float Radius = 18f;
     public const float HeaderHeight = 46f;
 
-    public static readonly System.Numerics.Vector4 Body = new(0.075f, 0.071f, 0.106f, 0.97f);   // #13121b-ish
-    public static readonly System.Numerics.Vector4 BezelColor = new(0.02f, 0.02f, 0.03f, 1f);
-    public static readonly System.Numerics.Vector4 Text = new(0.94f, 0.93f, 0.97f, 1f);
-    public static readonly System.Numerics.Vector4 Muted = new(0.62f, 0.60f, 0.70f, 1f);
-    public static readonly System.Numerics.Vector4 Accent = new(0.427f, 0.290f, 1.0f, 1f);      // #6d4aff
-    public static readonly System.Numerics.Vector4 AccentDim = new(0.427f, 0.290f, 1.0f, 0.22f);
-    public static readonly System.Numerics.Vector4 RowHover = new(0.16f, 0.15f, 0.22f, 1f);
-    public static readonly System.Numerics.Vector4 Track = new(0.22f, 0.21f, 0.30f, 1f);
+    // App theme palette (app/globals.css): background #1c2326, primary #283239,
+    // secondary #3e4d56, accent #3a7982, text #6ea2aa.
+    public static readonly System.Numerics.Vector4 Body = new(0.110f, 0.137f, 0.149f, 0.98f);
+    public static readonly System.Numerics.Vector4 BezelColor = new(0.086f, 0.110f, 0.122f, 1f);
+    public static readonly System.Numerics.Vector4 Text = new(0.431f, 0.635f, 0.667f, 1f);
+    public static readonly System.Numerics.Vector4 Muted = new(0.431f, 0.635f, 0.667f, 0.60f);
+    public static readonly System.Numerics.Vector4 Accent = new(0.227f, 0.475f, 0.510f, 1f);
+    public static readonly System.Numerics.Vector4 AccentDim = new(0.227f, 0.475f, 0.510f, 0.28f);
+    public static readonly System.Numerics.Vector4 RowHover = new(0.157f, 0.196f, 0.224f, 1f);
+    public static readonly System.Numerics.Vector4 Track = new(0.243f, 0.302f, 0.337f, 1f);
+    public static readonly System.Numerics.Vector4 Surface = new(0.157f, 0.196f, 0.224f, 1f);
     public static readonly System.Numerics.Vector4 Green = new(0.30f, 0.76f, 0.50f, 1f);
 
     /// <summary>Push the tablet's ImGui style (rounding, colors, spacing). Pair with PopStyle().</summary>
@@ -37,12 +40,24 @@ internal static class TabletChrome
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new System.Numerics.Vector2(Bezel + 6f, Bezel + 6f));
         ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new System.Numerics.Vector2(8f, 8f));
         ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new System.Numerics.Vector2(10f, 6f));
+
+        ImGui.PushStyleColor(ImGuiCol.FrameBg, GuiColor(Track));
+        ImGui.PushStyleColor(ImGuiCol.FrameBgHovered, GuiColor(Surface));
+        ImGui.PushStyleColor(ImGuiCol.FrameBgActive, GuiColor(AccentDim));
+        ImGui.PushStyleColor(ImGuiCol.CheckMark, GuiColor(Accent));
+        ImGui.PushStyleColor(ImGuiCol.Text, GuiColor(Text));
+        ImGui.PushStyleColor(ImGuiCol.TextDisabled, GuiColor(Muted));
+        ImGui.PushStyleColor(ImGuiCol.Border, GuiColor(Track));
+        ImGui.PushStyleColor(ImGuiCol.Separator, GuiColor(Track));
     }
 
     public static void PopStyle()
     {
+        ImGui.PopStyleColor(8);
         ImGui.PopStyleVar(8);
     }
+
+    public static uint GuiColor(System.Numerics.Vector4 c) => ImGui.ColorConvertFloat4ToU32(c);
 
     /// <summary>
     /// Draws the tablet body (bezel + screen background + rounded clip) and starts a child for the
@@ -57,7 +72,7 @@ internal static class TabletChrome
         dl.AddRectFilled(p + inner, p + size - inner, ImGui.ColorConvertFloat4ToU32(Body), Radius - 6f);
 
         // Camera dot, like a tablet in portrait.
-        dl.AddCircleFilled(new System.Numerics.Vector2(p.X + size.X * 0.5f, p.Y + Bezel * 0.5f), 2.2f, ImGui.ColorConvertFloat4ToU32(new System.Numerics.Vector4(0.25f, 0.25f, 0.32f, 1f)));
+        dl.AddCircleFilled(new System.Numerics.Vector2(p.X + size.X * 0.5f, p.Y + Bezel * 0.5f), 2.2f, ImGui.ColorConvertFloat4ToU32(new System.Numerics.Vector4(0.157f, 0.196f, 0.224f, 1f)));
 
         contentPos = p + inner + new System.Numerics.Vector2(10f, 8f);
         contentSize = size - inner * 2f - new System.Numerics.Vector2(20f, 16f);
@@ -89,7 +104,7 @@ internal static class TabletChrome
 
         var track = value ? Accent : Track;
         if (hovered)
-            track = value ? new System.Numerics.Vector4(0.50f, 0.37f, 1f, 1f) : new System.Numerics.Vector4(0.28f, 0.27f, 0.38f, 1f);
+            track = value ? new System.Numerics.Vector4(0.30f, 0.56f, 0.60f, 1f) : new System.Numerics.Vector4(0.31f, 0.38f, 0.42f, 1f);
         dl.AddRectFilled(pos, pos + size, ImGui.ColorConvertFloat4ToU32(track), height * 0.5f);
 
         var knobR = height * 0.5f - 3f;

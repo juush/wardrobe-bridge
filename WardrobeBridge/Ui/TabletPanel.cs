@@ -62,18 +62,18 @@ public sealed class TabletPanel : IUiPanel
 
         var scale = MathF.Max(0.75f, ImGui.GetFontSize() / 18f);
         var baseSize = new Vector2(TabletChrome.BaseWidth * scale, TabletChrome.BaseHeight * scale);
-        var drawerW = 400f * scale;
+        var drawerH = 300f * scale;
 
         // Slide the drawer: open when a mod is selected, close when none is. The window itself grows
-        // to the right by the drawer width, so the settings panel slides out beside the current view
-        // instead of covering it.
+        // downward by the drawer height, so the settings panel slides out of the bottom beside the
+        // current view instead of covering it.
         var target = _drawerDir is null ? 0f : 1f;
         var dt = ImGui.GetIO().DeltaTime;
         _drawerT = Math.Clamp(_drawerT + Math.Sign(target - _drawerT) * Math.Min(dt * 8f, Math.Abs(target - _drawerT)), 0f, 1f);
         if (_drawerT <= 0.001f && _drawerDir is null)
             _drawerClosingDir = null;
         var eased = 1f - (1f - _drawerT) * (1f - _drawerT); // ease-out
-        var size = new Vector2(baseSize.X + drawerW * eased, baseSize.Y);
+        var size = new Vector2(baseSize.X, baseSize.Y + drawerH * eased);
 
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(0f, 0f));
         ImGui.PushStyleVar(ImGuiStyleVar.WindowRounding, TabletChrome.Radius * scale);
@@ -96,9 +96,9 @@ public sealed class TabletPanel : IUiPanel
             _dragRects.Clear();
             TabletChrome.BeginScreen("tablet-screen", size, out var contentPos, out var contentSize);
 
-            // The main view always gets the base width so its layout does not reflow while the
+            // The main view always gets the base size so its layout does not reflow while the
             // drawer slides in; it is clipped to that area.
-            var mainSize = new Vector2(contentSize.X - drawerW, contentSize.Y);
+            var mainSize = new Vector2(contentSize.X, contentSize.Y - drawerH);
             ImGui.PushClipRect(contentPos, contentPos + mainSize, true);
             ImGui.SetCursorScreenPos(contentPos);
             if (_screen == Screen.Folders)
@@ -108,7 +108,7 @@ public sealed class TabletPanel : IUiPanel
             ImGui.PopClipRect();
 
             if (_drawerT > 0.001f)
-                DrawDrawer(contentPos, mainSize, contentSize, scale, drawerW);
+                DrawDrawer(contentPos, mainSize, scale, drawerH);
             TabletChrome.EndScreen();
             HandleDrag();
 
@@ -519,34 +519,33 @@ public sealed class TabletPanel : IUiPanel
     }
 
     /// <summary>
-    /// The mod settings drawer: a panel that slides out to the right of the main view. The window
-    /// grows by (width * eased), and the drawer occupies the newly revealed strip; the main view
-    /// keeps its size and is clipped, so nothing reflows or gets covered.
+    /// The mod settings drawer: a panel that slides down out of the bottom of the tablet. The window
+    /// grows downward by (height * eased), and the drawer occupies the newly revealed strip; the main
+    /// view keeps its size and is clipped, so nothing reflows or gets covered.
     /// </summary>
-    private void DrawDrawer(Vector2 mainPos, Vector2 mainSize, Vector2 fullSize, float scale, float drawerW)
+    private void DrawDrawer(Vector2 mainPos, Vector2 mainSize, float scale, float drawerH)
     {
         var dir = _drawerDir ?? _drawerClosingDir;
         if (dir is null)
             return;
 
         var eased = 1f - (1f - _drawerT) * (1f - _drawerT); // ease-out
-        var width = drawerW * eased;
-        var x = mainPos.X + mainSize.X;
+        var height = drawerH * eased;
+        var y = mainPos.Y + mainSize.Y;
         var active = _drawerDir is not null;
+        var fullW = mainSize.X;
 
         // Behind the drawer strip: opaque, blending into the tablet body; a soft divider against the view.
         var dl = ImGui.GetWindowDrawList();
-        var drawerBg = new Vector4(0.060f, 0.057f, 0.088f, 1f);
-        dl.AddRectFilled(new Vector2(x, mainPos.Y - 2f), new Vector2(x + drawerW, mainPos.Y + mainSize.Y + 2f), ImGui.ColorConvertFloat4ToU32(drawerBg), 10f);
-        dl.AddLine(new Vector2(x, mainPos.Y), new Vector2(x, mainPos.Y + mainSize.Y), ImGui.ColorConvertFloat4ToU32(TabletChrome.RowHover), 1f);
+        dl.AddRectFilled(new Vector2(mainPos.X - 2f, y), new Vector2(mainPos.X + fullW + 2f, y + drawerH), ImGui.ColorConvertFloat4ToU32(TabletChrome.Surface), 10f);
+        dl.AddLine(new Vector2(mainPos.X, y), new Vector2(mainPos.X + fullW, y), ImGui.ColorConvertFloat4ToU32(TabletChrome.Track), 1f);
 
-        // The drawer's content is drawn at its full width but clipped to the revealed strip while it
+        // The drawer's content is drawn at its full height but clipped to the revealed strip while it
         // slides in, so text never wraps differently mid-animation.
-        var drawerFullW = MathF.Max(width, drawerW);
-        var clipTopLeft = new Vector2(x, mainPos.Y);
-        ImGui.PushClipRect(clipTopLeft, new Vector2(mainPos.X + mainSize.X + width, mainPos.Y + mainSize.Y), true);
+        var clipTopLeft = new Vector2(mainPos.X, y);
+        ImGui.PushClipRect(clipTopLeft, new Vector2(mainPos.X + fullW, y + height), true);
         ImGui.SetCursorScreenPos(clipTopLeft);
-        if (ImGui.BeginChild("##drawer", new Vector2(drawerFullW, mainSize.Y), false))
+        if (ImGui.BeginChild("##drawer", new Vector2(fullW, drawerH), false))
         {
             var childDl = ImGui.GetWindowDrawList();
             var p = ImGui.GetCursorScreenPos();
@@ -648,7 +647,7 @@ public sealed class TabletPanel : IUiPanel
         // Accent edge line where the drawer starts.
         if (active)
         {
-            dl.AddLine(new Vector2(x, mainPos.Y), new Vector2(x, mainPos.Y + mainSize.Y), ImGui.ColorConvertFloat4ToU32(TabletChrome.Accent), 2f);
+            dl.AddLine(new Vector2(mainPos.X, y), new Vector2(mainPos.X + fullW, y), ImGui.ColorConvertFloat4ToU32(TabletChrome.Accent), 2f);
         }
     }
 }
