@@ -152,8 +152,8 @@ internal sealed class ModUpdatesProvider : IStatusProvider
 
     public IEnumerable<StatusItem> GetItems()
     {
-        // Always present, even with nothing to show: the chip reads 0 instead of disappearing.
-        yield return new StatusItem { Id = "mod-updates", Glyph = "!", Label = Count.ToString(), Color = TabletChrome.Accent, Badge = Count, Tooltip = "Mod updates available" };
+        // The count is already in the label, so no separate badge bubble.
+        yield return new StatusItem { Id = "mod-updates", Glyph = "!", Label = Count.ToString(), Color = TabletChrome.Accent, Tooltip = "Mod updates available" };
     }
 }
 
@@ -176,7 +176,6 @@ internal sealed class MessagesProvider : IStatusProvider
             Id = "messages",
             Glyph = "!",
             Label = _messages.Count.ToString(),
-            Badge = _messages.Count,
             Tooltip = "Messages",
             OnClick = () => _messages.Clear(),
         };
