@@ -126,8 +126,7 @@ internal sealed class ModUpdatesProvider : IStatusProvider
 
     public IEnumerable<StatusItem> GetItems()
     {
-        if (Count <= 0)
-            yield break;
+        // Always present, even with nothing to show: the chip reads 0 instead of disappearing.
         yield return new StatusItem { Id = "mod-updates", Glyph = "!", Label = Count.ToString(), Color = TabletChrome.Accent, Badge = Count };
     }
 }
@@ -145,8 +144,7 @@ internal sealed class MessagesProvider : IStatusProvider
 
     public IEnumerable<StatusItem> GetItems()
     {
-        if (_messages.Count == 0)
-            yield break;
+        // Always present: read 0 when there are no messages.
         yield return new StatusItem
         {
             Id = "messages",
