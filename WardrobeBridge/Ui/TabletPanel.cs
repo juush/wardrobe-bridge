@@ -40,6 +40,8 @@ public sealed class TabletPanel : IUiPanel
     private readonly List<string> _colRoots = new() { string.Empty };
     private float _easedDrawer;
     private bool _dragging;
+    private bool _draggingHomeTile;
+    private bool _homeDragMoved;
     private Vector2 _dragOffset;
 
     // Side drawer: slides out over the right edge when a mod is clicked. 0 = closed, 1 = open.
@@ -306,12 +308,45 @@ public sealed class TabletPanel : IUiPanel
         var tileH = 132f * scale;
         var gap = 18f * scale;
         var cols = Math.Max(1, (int)((contentSize.X + gap) / (tileW + gap)));
-        var startX = ImGui.GetCursorScreenPos().X + (contentSize.X - (cols * tileW + (cols - 1) * gap)) * 0.5f;
-        var startY = ImGui.GetCursorScreenPos().Y + 14f * scale;
+        var rows = Math.Max(1, (int)((contentSize.Y + gap) / (tileH + gap)));
+        var gridX = ImGui.GetCursorScreenPos().X + (contentSize.X - (cols * tileW + (cols - 1) * gap)) * 0.5f;
+        var gridY = ImGui.GetCursorScreenPos().Y + 14f * scale;
 
-        var p = new Vector2(startX, startY);
+        // Default slot: first cell, centred-ish (middle column when there is one).
+        var defaultCol = cols / 2;
+        var cellCol = _config.HomeTileCol < 0 || _config.HomeTileCol >= cols ? defaultCol : _config.HomeTileCol;
+        var cellRow = _config.HomeTileRow < 0 || _config.HomeTileRow >= rows ? 0 : _config.HomeTileRow;
+
         var hovered = ImGui.InvisibleButton("##app-penumbra", new Vector2(tileW, tileH));
-        if (ImGui.IsItemHovered())
+        var active = ImGui.IsItemActive();
+        var clicked = ImGui.IsItemClicked();
+
+        // Drag handling: while the tile is held, move it with the cursor; on release snap to the
+        // nearest grid cell and save. A press that never leaves the tile is a click (opens the app).
+        if (active)
+        {
+            var mouse = ImGui.GetIO().MousePos;
+            var targetCol = (int)MathF.Round((mouse.X - tileW * 0.5f - gridX) / (tileW + gap));
+            var targetRow = (int)MathF.Round((mouse.Y - tileH * 0.5f - gridY) / (tileH + gap));
+            var nextCol = Math.Clamp(targetCol, 0, cols - 1);
+            var nextRow = Math.Clamp(targetRow, 0, rows - 1);
+            if (nextCol != cellCol || nextRow != cellRow)
+                _homeDragMoved = true;
+            cellCol = nextCol;
+            cellRow = nextRow;
+            _draggingHomeTile = true;
+        }
+        else if (_draggingHomeTile)
+        {
+            _draggingHomeTile = false;
+            _homeDragMoved = false;
+            _config.HomeTileCol = cellCol;
+            _config.HomeTileRow = cellRow;
+            _config.Save(Plugin.PluginInterface);
+        }
+
+        var p = new Vector2(gridX + cellCol * (tileW + gap), gridY + cellRow * (tileH + gap));
+        if (hovered || active)
             dl.AddRectFilled(p, p + new Vector2(tileW, tileH), ImGui.ColorConvertFloat4ToU32(TabletChrome.RowHover), 16f);
 
         // App icon: rounded accent tile with a glyph.
@@ -326,7 +361,8 @@ public sealed class TabletPanel : IUiPanel
         var ls = ImGui.CalcTextSize(label);
         dl.AddText(new Vector2(p.X + (tileW - ls.X) * 0.5f, ip.Y + iconS + 8f * scale), ImGui.ColorConvertFloat4ToU32(TabletChrome.Text), label);
 
-        if (hovered)
+        // A click only opens the app if the tile was not dragged to another cell.
+        if (clicked && !_homeDragMoved)
         {
             _screen = Screen.Folders;
             ResetColumns();
@@ -336,7 +372,7 @@ public sealed class TabletPanel : IUiPanel
         }
 
         // Wallpaper selector row at the bottom of the home screen.
-        var rowY = startY + tileH + 24f * scale;
+        var rowY = gridY + tileH + 24f * scale;
         ImGui.SetCursorScreenPos(new Vector2(p.X + (contentSize.X - tileW * 2f - gap) * 0.5f, rowY));
         if (ImGui.InvisibleButton("##pick-wallpaper", new Vector2(tileW, 34f * scale)))
             PickWallpaper();

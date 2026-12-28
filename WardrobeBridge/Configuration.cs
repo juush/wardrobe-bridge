@@ -29,6 +29,13 @@ public sealed class Configuration : IPluginConfiguration
     /// <summary></summary>
     public bool TabletOpen { get; set; }
 
+    /// <summary>
+    /// Home-screen app tile position in grid cells (column, row). -1 = not placed yet (use the
+    /// centred default slot).
+    /// </summary>
+    public int HomeTileCol { get; set; } = -1;
+    public int HomeTileRow { get; set; } = -1;
+
     /// <summary>Saved tablet window position; X &lt; 0 means "not set yet" (centered on first open).</summary>
     public float TabletPosX { get; set; } = -1f;
     public float TabletPosY { get; set; } = -1f;
