@@ -58,5 +58,11 @@ public sealed class Configuration : IPluginConfiguration
     /// <summary>Absolute path to a background image for the tablet; null/empty = none.</summary>
     public string? TabletWallpaper { get; set; }
 
+    /// <summary>
+    /// The bundled Tokyo_Pink wallpaper has been written to the plugin config folder (or the user
+    /// has already chosen/cleared a wallpaper) so we only do it once.
+    /// </summary>
+    public bool TabletWallpaperInitialised { get; set; }
+
     public void Save(IDalamudPluginInterface pi) => pi.SavePluginConfig(this);
 }

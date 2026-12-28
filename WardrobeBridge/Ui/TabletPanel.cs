@@ -560,6 +560,7 @@ public sealed class TabletPanel : IUiPanel
         {
             if (!ok || string.IsNullOrWhiteSpace(path)) return;
             _config.TabletWallpaper = path;
+            _config.TabletWallpaperInitialised = true;
             _config.Save(Plugin.PluginInterface);
         });
     }
@@ -776,6 +777,7 @@ public sealed class TabletPanel : IUiPanel
                 else
                 {
                     _config.TabletWallpaper = null;
+                    _config.TabletWallpaperInitialised = true;
                     _config.Save(Plugin.PluginInterface);
                 }
             }

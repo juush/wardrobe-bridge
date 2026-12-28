@@ -39,6 +39,7 @@ public sealed class Plugin : IDalamudPlugin
     public Plugin()
     {
         _configuration = PluginInterface.GetPluginConfig() as Configuration ?? new Configuration();
+        ApplyDefaultWallpaper();
         _configuration.Save(PluginInterface);
 
         _penumbra = new Penumbra(PluginInterface, Objects, Framework, Log);
@@ -61,6 +62,49 @@ public sealed class Plugin : IDalamudPlugin
         PluginInterface.UiBuilder.OpenMainUi += ToggleTablet;
         Commands.AddHandler("/wr", new Dalamud.Game.Command.CommandInfo((_, _) => ToggleTablet()) { HelpMessage = "Toggle the Wardrobe tablet" });
         Commands.AddHandler("/wardrobe", new Dalamud.Game.Command.CommandInfo((_, _) => ToggleTablet()) { HelpMessage = "Toggle the Wardrobe tablet" });
+    }
+
+    /// <summary>
+    /// The tablet ships with Tokyo_Pink as its default wallpaper. On first run (or if the configured
+    /// file has gone missing) extract the embedded image into the plugin config folder and point
+    /// the config at it. A wallpaper the user explicitly cleared (null, initialised) is left alone.
+    /// </summary>
+    private void ApplyDefaultWallpaper()
+    {
+        if (_configuration.TabletWallpaperInitialised)
+            return;
+        var configured = _configuration.TabletWallpaper;
+        if (!string.IsNullOrWhiteSpace(configured) && File.Exists(configured))
+        {
+            // The user already picked a wallpaper that exists: keep it.
+            _configuration.TabletWallpaperInitialised = true;
+            return;
+        }
+
+        try
+        {
+            var dir = Path.Combine(PluginInterface.ConfigDirectory.FullName, "wallpapers");
+            var target = Path.Combine(dir, "Tokyo_Pink.png");
+            if (!File.Exists(target))
+            {
+                Directory.CreateDirectory(dir);
+                using var stream = typeof(Plugin).Assembly.GetManifestResourceStream("WardrobeBridge.Tokyo_Pink.png");
+                if (stream is null)
+                {
+                    Log.Warning("WardrobeBridge: bundled Tokyo_Pink wallpaper is missing from the assembly");
+                    _configuration.TabletWallpaperInitialised = true;
+                    return;
+                }
+                using var file = File.Create(target);
+                stream.CopyTo(file);
+            }
+            _configuration.TabletWallpaper = target;
+            _configuration.TabletWallpaperInitialised = true;
+        }
+        catch (Exception e)
+        {
+            Log.Warning(e, "WardrobeBridge: could not install the default wallpaper");
+        }
     }
 
     private void ToggleTablet()

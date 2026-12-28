@@ -1,7 +1,7 @@
 <Project Sdk="Dalamud.NET.Sdk/15.0.0">
 
   <PropertyGroup>
-    <Version>0.1.39</Version>
+    <Version>0.1.40</Version>
     <AssemblyName>WardrobeBridge</AssemblyName>
     <RootNamespace>WardrobeBridge</RootNamespace>
     <Authors>Wardrobe</Authors>
@@ -10,6 +10,11 @@
 
   <ItemGroup>
     <PackageReference Include="Penumbra.Api" Version="5.19.2" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Default tablet wallpaper, shipped inside the plugin assembly. -->
+    <EmbeddedResource Include="Assets/Tokyo_Pink.png" LogicalName="WardrobeBridge.Tokyo_Pink.png" />
   </ItemGroup>
 
 </Project>
