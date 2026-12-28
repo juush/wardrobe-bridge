@@ -70,7 +70,7 @@ public sealed class TabletPanel : IUiPanel
         _config = config;
         _log = log;
         _textures = textures;
-        _aetherLens = new AetherLensScreen(textures, log);
+        _aetherLens = new AetherLensScreen(textures, log, config);
     }
 
     public void Toggle()

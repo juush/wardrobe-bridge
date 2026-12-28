@@ -53,15 +53,21 @@ internal sealed class AetherLensScreen
     private readonly IPluginLog _log;
     private readonly System.Net.Http.HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(15) };
 
+    // The feed is pushed by the desktop app via /notify; if the app isn't running (or hadn't had
+    // the feed yet when it last ran), pull it once directly from the bridge on first open.
+    private DateTime _lastPull = DateTime.MinValue;
+    private readonly Configuration _config;
+
     private readonly Dictionary<string, ISharedImmediateTexture?> _texturesByUrl = new(StringComparer.Ordinal);
     private readonly HashSet<string> _failed = new(StringComparer.Ordinal);
     private string? _openPostId;
     private string _commentDraft = string.Empty;
 
-    public AetherLensScreen(ITextureProvider textures, IPluginLog log)
+    public AetherLensScreen(ITextureProvider textures, IPluginLog log, Configuration config)
     {
         _textures = textures;
         _log = log;
+        _config = config;
     }
 
     public bool IsOpenPost => _openPostId is not null;
@@ -105,6 +111,38 @@ internal sealed class AetherLensScreen
         }
     }
 
+    /// <summary>Fallback: GET /aetherlens/feed from the bridge (the app also pushes the same data).</summary>
+    private void PullFeedFromBridge()
+    {
+        try
+        {
+            var port = _config.Port;
+            var resp = _http.GetStringAsync($"http://127.0.0.1:{port}/aetherlens/feed").GetAwaiter().GetResult();
+            var json = System.Text.Json.JsonDocument.Parse(resp);
+            if (!json.RootElement.TryGetProperty("posts", out var arr) || arr.ValueKind != System.Text.Json.JsonValueKind.Array) return;
+            var posts = new List<AetherLensPost>();
+            foreach (var item in arr.EnumerateArray())
+            {
+                DateTime.TryParse(item.TryGetProperty("created_at", out var c) ? c.GetString() : null, out var created);
+                posts.Add(new AetherLensPost
+                {
+                    Id = item.TryGetProperty("id", out var id) ? id.GetString() ?? "" : "",
+                    Body = item.TryGetProperty("body", out var b) ? b.GetString() ?? "" : "",
+                    StoreName = item.TryGetProperty("store_name", out var sn) ? sn.GetString() ?? "" : "",
+                    Username = item.TryGetProperty("username", out var un) ? un.GetString() ?? "" : "",
+                    DisplayName = item.TryGetProperty("display_name", out var dn) ? dn.GetString() ?? "" : "",
+                    ImageUrl = item.TryGetProperty("image_url", out var iu) ? iu.GetString() ?? "" : "",
+                    CreatedAt = created == default ? DateTime.UtcNow : created.ToUniversalTime(),
+                });
+            }
+            if (posts.Count > 0) AetherLensFeed.Set(posts);
+        }
+        catch
+        {
+            // bridge not reachable; the pushed feed will show up when the app sends it
+        }
+    }
+
     private static string AuthorOf(AetherLensPost p)
     {
         if (!string.IsNullOrWhiteSpace(p.StoreName)) return p.StoreName;
@@ -136,6 +174,12 @@ internal sealed class AetherLensScreen
 
     public void Draw(Vector2 contentPos, Vector2 contentSize, float scale)
     {
+        if (AetherLensFeed.Posts.Length == 0 && (DateTime.UtcNow - _lastPull).TotalSeconds > 10)
+        {
+            _lastPull = DateTime.UtcNow;
+            PullFeedFromBridge();
+        }
+
         var posts = AetherLensFeed.Posts;
         if (_openPostId is not null)
         {

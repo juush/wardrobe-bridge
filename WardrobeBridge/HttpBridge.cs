@@ -307,6 +307,8 @@ public sealed class HttpBridge : IDisposable
             return new(200, new { lines = LogRing.Snapshot() });
         if (req.Method == "POST" && req.Path == "/notify")
             return HandleNotify(req);
+        if (req.Method == "GET" && req.Path == "/aetherlens/feed")
+            return new(200, new { posts = Ui.AetherLensFeed.Posts });
         if (req.Method == "GET" && req.Path == "/aetherlens/comments")
             return new(200, new { post_id = QueryParam(req, "post_id"), comments = Ui.AetherLensComments.For(QueryParam(req, "post_id") ?? "") });
         if (req.Method == "GET" && req.Path == "/aetherlens/requests")
