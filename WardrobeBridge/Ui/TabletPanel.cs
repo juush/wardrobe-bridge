@@ -558,50 +558,94 @@ public sealed class TabletPanel : IUiPanel
         return (takenCol, takenRow);
     }
 
-    /// <summary>The Settings app: wallpaper selection and other tablet options.</summary>
+    /// <summary>
+    /// The Settings app, laid out like Android's settings: section headers and rounded cards of
+    /// rows, each with a title, optional subtitle, and trailing chevron.
+    /// </summary>
     private void DrawSettings(Vector2 contentSize, float scale)
     {
         var dl = ImGui.GetWindowDrawList();
-        var w = contentSize.X;
-        var rowH = 38f * scale;
         var x = ImGui.GetCursorScreenPos().X;
         var y = ImGui.GetCursorScreenPos().Y;
-
-        dl.AddText(new Vector2(x + 4f * scale, y + 2f * scale), ImGui.ColorConvertFloat4ToU32(TabletChrome.Muted), "Wallpaper");
-        y += 24f * scale;
-
-        // Pick / change wallpaper.
-        ImGui.SetCursorScreenPos(new Vector2(x, y));
-        if (ImGui.InvisibleButton("##pick-wallpaper", new Vector2(w, rowH)))
-            PickWallpaper();
-        var wpPos = ImGui.GetItemRectMin();
-        if (ImGui.IsItemHovered())
-            dl.AddRectFilled(wpPos, wpPos + new Vector2(w, rowH), ImGui.ColorConvertFloat4ToU32(TabletChrome.RowHover), 10f);
-        var wpText = string.IsNullOrEmpty(_config.TabletWallpaper) ? "Pick wallpaper..." : "Change wallpaper...";
-        dl.AddText(wpPos + new Vector2(10f * scale, (rowH - ImGui.GetTextLineHeight()) * 0.5f), ImGui.ColorConvertFloat4ToU32(TabletChrome.Text), wpText);
-        y += rowH + 8f * scale;
-
-        // Clear wallpaper.
-        ImGui.SetCursorScreenPos(new Vector2(x, y));
-        if (ImGui.InvisibleButton("##clear-wallpaper", new Vector2(w, rowH)))
-        {
-            _config.TabletWallpaper = null;
-            _config.Save(Plugin.PluginInterface);
-        }
-        var clPos = ImGui.GetItemRectMin();
-        if (ImGui.IsItemHovered())
-            dl.AddRectFilled(clPos, clPos + new Vector2(w, rowH), ImGui.ColorConvertFloat4ToU32(TabletChrome.RowHover), 10f);
+        var w = contentSize.X;
+        var rowH = 56f * scale;
         var hasWallpaper = !string.IsNullOrEmpty(_config.TabletWallpaper);
-        dl.AddText(clPos + new Vector2(10f * scale, (rowH - ImGui.GetTextLineHeight()) * 0.5f), ImGui.ColorConvertFloat4ToU32(hasWallpaper ? TabletChrome.Text : TabletChrome.Muted), "Clear wallpaper");
-        y += rowH + 16f * scale;
 
-        if (hasWallpaper)
+        var rows = new List<(string Title, string? Subtitle)>
         {
-            ImGui.SetCursorScreenPos(new Vector2(x + 4f * scale, y));
-            ImGui.PushStyleColor(ImGuiCol.Text, ImGui.ColorConvertFloat4ToU32(TabletChrome.Muted));
-            ImGui.TextWrapped(_config.TabletWallpaper);
-            ImGui.PopStyleColor();
+            (hasWallpaper ? "Change wallpaper" : "Set wallpaper", hasWallpaper ? _config.TabletWallpaper : "Pick an image from your computer"),
+        };
+        if (hasWallpaper)
+            rows.Add(("Clear wallpaper", null));
+
+        y = DrawSettingsSection(dl, "Appearance", x, y, w, scale);
+        var cardTop = y;
+        var cardH = rows.Count * rowH + 8f * scale;
+        dl.AddRectFilled(new Vector2(x, cardTop), new Vector2(x + w, cardTop + cardH), TabletChrome.GuiColor(TabletChrome.Surface), 16f * scale);
+        y += 4f * scale;
+
+        for (var i = 0; i < rows.Count; i++)
+        {
+            ImGui.SetCursorScreenPos(new Vector2(x + 8f * scale, y));
+            var hit = ImGui.InvisibleButton($"##settings-row-{i}", new Vector2(w - 16f * scale, rowH));
+            if (ImGui.IsItemHovered())
+                dl.AddRectFilled(new Vector2(x + 8f * scale, y), new Vector2(x + w - 8f * scale, y + rowH), TabletChrome.GuiColor(TabletChrome.RowHover), 12f * scale);
+
+            var titleColor = TabletChrome.GuiColor(TabletChrome.Text);
+            var lineH = ImGui.GetTextLineHeight();
+            if (rows[i].Subtitle is null)
+            {
+                dl.AddText(new Vector2(x + 24f * scale, y + (rowH - lineH) * 0.5f), titleColor, rows[i].Title);
+            }
+            else
+            {
+                dl.AddText(new Vector2(x + 24f * scale, y + 10f * scale), titleColor, rows[i].Title);
+                var sub = rows[i].Subtitle!;
+                var maxW = w - 24f * scale - 44f * scale;
+                while (sub.Length > 4 && ImGui.CalcTextSize(sub).X > maxW)
+                    sub = sub[..^4] + "...";
+                dl.AddText(new Vector2(x + 24f * scale, y + 32f * scale), TabletChrome.GuiColor(TabletChrome.Muted), sub);
+            }
+            DrawChevron(dl, x + w - 26f * scale, y + rowH * 0.5f, scale);
+            if (i < rows.Count - 1)
+                dl.AddLine(new Vector2(x + 24f * scale, y + rowH), new Vector2(x + w - 24f * scale, y + rowH), TabletChrome.GuiColor(TabletChrome.Track), 1f);
+
+            if (hit)
+            {
+                if (i == 0)
+                    PickWallpaper();
+                else
+                {
+                    _config.TabletWallpaper = null;
+                    _config.Save(Plugin.PluginInterface);
+                }
+            }
+            y += rowH;
         }
+        y = cardTop + cardH + 26f * scale;
+
+        // --- Section: About ---
+        y = DrawSettingsSection(dl, "About", x, y, w, scale);
+        var aboutH = rowH + 8f * scale;
+        dl.AddRectFilled(new Vector2(x, y), new Vector2(x + w, y + aboutH), TabletChrome.GuiColor(TabletChrome.Surface), 16f * scale);
+        var lh = ImGui.GetTextLineHeight();
+        dl.AddText(new Vector2(x + 24f * scale, y + 4f * scale + (rowH - lh) * 0.5f), TabletChrome.GuiColor(TabletChrome.Text), "Wardrobe Bridge");
+        var ver = typeof(Plugin).Assembly.GetName().Version?.ToString(3) ?? "?";
+        var vs = ImGui.CalcTextSize(ver);
+        dl.AddText(new Vector2(x + w - 24f * scale - vs.X, y + 4f * scale + (rowH - lh) * 0.5f), TabletChrome.GuiColor(TabletChrome.Muted), ver);
+    }
+
+    private static float DrawSettingsSection(ImDrawListPtr dl, string text, float x, float y, float w, float scale)
+    {
+        dl.AddText(new Vector2(x + 20f * scale, y + 2f * scale), TabletChrome.GuiColor(TabletChrome.Accent), text);
+        return y + 26f * scale;
+    }
+
+    private static void DrawChevron(ImDrawListPtr dl, float x, float y, float scale)
+    {
+        var c = TabletChrome.GuiColor(TabletChrome.Muted);
+        dl.AddLine(new Vector2(x - 3f * scale, y - 4f * scale), new Vector2(x + 1f * scale, y), c, 1.5f * scale);
+        dl.AddLine(new Vector2(x + 1f * scale, y), new Vector2(x - 3f * scale, y + 4f * scale), c, 1.5f * scale);
     }
 
     private void DrawModList(Vector2 contentSize, float scale)
