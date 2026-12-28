@@ -28,6 +28,8 @@ public sealed class TabletPanel : IUiPanel
     private ModEntry[]? _mods;
     private DateTime _fetchedAt = DateTime.MinValue;
     private string _search = string.Empty;
+    /// <summary>When on, the mod list only shows mods that have an update.</summary>
+    private bool _onlyUpdates;
     private string? _selectedDir;
 
     private enum Screen { Home, Mods, Detail, Folders, Settings }
@@ -790,7 +792,7 @@ public sealed class TabletPanel : IUiPanel
         var mods = _mods ?? Array.Empty<ModEntry>();
         var query = _search.Trim();
 
-        // Folder picker button on its own row.
+        // Folder picker button + filter toggles (Update) on their own row.
         var foldersW = 104f * scale;
         var goFolders = ImGui.InvisibleButton("##go-folders", new Vector2(foldersW, ImGui.GetFrameHeight()));
         var pBtn = ImGui.GetItemRectMin();
@@ -806,11 +808,23 @@ public sealed class TabletPanel : IUiPanel
             return;
         }
 
+        // "Update" filter: only mods with an available update (list pushed from the app).
+        ImGui.SameLine(0f, 8f * scale);
+        var updatesW = 78f * scale;
+        var updateHit = ImGui.InvisibleButton("##filter-update", new Vector2(updatesW, ImGui.GetFrameHeight()));
+        var uPos = ImGui.GetItemRectMin();
+        var uSize = ImGui.GetItemRectSize();
+        ImGui.GetWindowDrawList().AddRectFilled(uPos, uPos + uSize, ImGui.ColorConvertFloat4ToU32(_onlyUpdates ? TabletChrome.Accent : TabletChrome.Surface), 10f);
+        ImGui.GetWindowDrawList().AddText(uPos + new Vector2(10f * scale, (uSize.Y - ImGui.GetTextLineHeight()) * 0.5f), ImGui.ColorConvertFloat4ToU32(_onlyUpdates ? TabletChrome.Body : TabletChrome.Text), "Update");
+        if (updateHit)
+            _onlyUpdates = !_onlyUpdates;
+
         var filtered = mods.Where(m =>
             (query.Length == 0 ||
              m.Name.Contains(query, StringComparison.OrdinalIgnoreCase) ||
              m.Directory.Contains(query, StringComparison.OrdinalIgnoreCase)) &&
-            (_folderFilter.Length == 0 || InFolder(m.Folder, _folderFilter))).ToArray();
+            (_folderFilter.Length == 0 || InFolder(m.Folder, _folderFilter)) &&
+            (!_onlyUpdates || HasUpdate(m))).ToArray();
 
         if (filtered.Length == 0)
         {
