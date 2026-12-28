@@ -15,6 +15,8 @@ internal sealed class StatusItem
     public Vector4? Color { get; init; }
     /// <summary>Small count badge drawn on the chip when &gt; 0.</summary>
     public int Badge { get; init; }
+    /// <summary>Tooltip shown when the chip is hovered.</summary>
+    public string? Tooltip { get; init; }
     /// <summary>Invoked when the chip is clicked.</summary>
     public Action? OnClick { get; init; }
 }
@@ -112,6 +114,8 @@ internal sealed class StatusBar
 
                 if (hit)
                     item.OnClick?.Invoke();
+                if (hovered && !string.IsNullOrEmpty(item.Tooltip))
+                    ImGui.SetTooltip(item.Tooltip);
                 x -= cw + 6f * scale;
             }
         }
@@ -127,7 +131,7 @@ internal sealed class ModUpdatesProvider : IStatusProvider
     public IEnumerable<StatusItem> GetItems()
     {
         // Always present, even with nothing to show: the chip reads 0 instead of disappearing.
-        yield return new StatusItem { Id = "mod-updates", Glyph = "!", Label = Count.ToString(), Color = TabletChrome.Accent, Badge = Count };
+        yield return new StatusItem { Id = "mod-updates", Glyph = "!", Label = Count.ToString(), Color = TabletChrome.Accent, Badge = Count, Tooltip = "Mod updates available" };
     }
 }
 
@@ -151,6 +155,7 @@ internal sealed class MessagesProvider : IStatusProvider
             Glyph = "!",
             Label = _messages.Count.ToString(),
             Badge = _messages.Count,
+            Tooltip = "Messages",
             OnClick = () => _messages.Clear(),
         };
     }
