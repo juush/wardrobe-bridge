@@ -18,16 +18,22 @@ internal static class TabletChrome
 
     // App theme palette (app/globals.css): background #1c2326, primary #283239,
     // secondary #3e4d56, accent #3a7982, text #6ea2aa.
-    public static readonly System.Numerics.Vector4 Body = new(0.110f, 0.137f, 0.149f, 0.98f);
-    public static readonly System.Numerics.Vector4 BezelColor = new(0.086f, 0.110f, 0.122f, 1f);
-    public static readonly System.Numerics.Vector4 Text = new(0.431f, 0.635f, 0.667f, 1f);
-    public static readonly System.Numerics.Vector4 Muted = new(0.431f, 0.635f, 0.667f, 0.60f);
-    public static readonly System.Numerics.Vector4 Accent = new(0.227f, 0.475f, 0.510f, 1f);
-    public static readonly System.Numerics.Vector4 AccentDim = new(0.227f, 0.475f, 0.510f, 0.28f);
-    public static readonly System.Numerics.Vector4 RowHover = new(0.157f, 0.196f, 0.224f, 1f);
-    public static readonly System.Numerics.Vector4 Track = new(0.243f, 0.302f, 0.337f, 1f);
-    public static readonly System.Numerics.Vector4 Surface = new(0.157f, 0.196f, 0.224f, 1f);
-    public static readonly System.Numerics.Vector4 Green = new(0.30f, 0.76f, 0.50f, 1f);
+    // These mirror the active AppTheme; SetTheme swaps them when switching apps. The tablet's own
+    // field initializers below keep the Wardrobe defaults so callers before any switch see them.
+    public static AppTheme Theme { get; private set; } = AppTheme.Wardrobe;
+    public static System.Numerics.Vector4 Body => Theme.Body;
+    public static System.Numerics.Vector4 BezelColor => Theme.Bezel;
+    public static System.Numerics.Vector4 Text => Theme.Text;
+    public static System.Numerics.Vector4 Muted => Theme.Muted;
+    public static System.Numerics.Vector4 Accent => Theme.Accent;
+    public static System.Numerics.Vector4 AccentDim => Theme.AccentDim;
+    public static System.Numerics.Vector4 RowHover => Theme.RowHover;
+    public static System.Numerics.Vector4 Track => Theme.Track;
+    public static System.Numerics.Vector4 Surface => Theme.Surface;
+    public static System.Numerics.Vector4 Green { get; } = new(0.30f, 0.76f, 0.50f, 1f);
+
+    /// <summary>Switches the palette used by everything drawn under the tablet (widgets, toggles, rows).</summary>
+    public static void SetTheme(AppTheme theme) => Theme = theme;
 
     /// <summary>Push the tablet's ImGui style (rounding, colors, spacing). Pair with PopStyle().</summary>
     public static void PushStyle()
@@ -36,6 +42,15 @@ internal static class TabletChrome
         foreach (var c in StyleColors)
             ImGui.PushStyleColor(c.Item1, GuiColor(c.Item2));
     }
+
+    /// <summary>Re-pushes the style colors for the current theme (call after SetTheme mid-frame).</summary>
+    public static void PushColors()
+    {
+        foreach (var c in StyleColors)
+            ImGui.PushStyleColor(c.Item1, GuiColor(c.Item2));
+    }
+
+    public static void PopColors() => ImGui.PopStyleColor(StyleColors.Length);
 
     private static void PushVars()
     {

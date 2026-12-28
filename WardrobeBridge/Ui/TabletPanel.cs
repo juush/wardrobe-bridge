@@ -129,19 +129,34 @@ public sealed class TabletPanel : IUiPanel
             TabletChrome.PushStyle();
             _dragRects.Clear();
             var tabletTop = ImGui.GetCursorScreenPos();
-            TabletChrome.BeginScreen("tablet-screen", baseSize, out var contentPos, out var contentSize, _wallpaper);
-
-            ImGui.PushClipRect(contentPos, contentPos + contentSize, true);
-            ImGui.SetCursorScreenPos(contentPos);
-            switch (_screen)
+            // Per-app theme: system apps (Home, Settings) use the Wardrobe palette; the Penumbra app
+            // uses its own. Push the colors after the app's frame is drawn so the body/bezel follow.
+            var theme = _screen == Screen.Folders || _screen == Screen.Mods || _screen == Screen.Detail
+                ? AppTheme.Penumbra
+                : AppTheme.Wardrobe;
+            TabletChrome.SetTheme(theme);
+            TabletChrome.PushColors();
+            try
             {
-                case Screen.Home: DrawHome(contentSize, scale); break;
-                case Screen.Settings: DrawSettings(contentSize, scale); break;
-                case Screen.Folders: DrawFolders(contentSize, scale); break;
-                default: DrawModList(contentSize, scale); break;
+                TabletChrome.BeginScreen("tablet-screen", baseSize, out var contentPos, out var contentSize, _wallpaper);
+
+                ImGui.PushClipRect(contentPos, contentPos + contentSize, true);
+                ImGui.SetCursorScreenPos(contentPos);
+                switch (_screen)
+                {
+                    case Screen.Home: DrawHome(contentSize, scale); break;
+                    case Screen.Settings: DrawSettings(contentSize, scale); break;
+                    case Screen.Folders: DrawFolders(contentSize, scale); break;
+                    default: DrawModList(contentSize, scale); break;
+                }
+                ImGui.PopClipRect();
+                TabletChrome.EndScreen();
             }
-            ImGui.PopClipRect();
-            TabletChrome.EndScreen();
+            finally
+            {
+                TabletChrome.PopColors();
+                TabletChrome.SetTheme(AppTheme.Wardrobe);
+            }
 
             // Minimize (-") button in the top-right corner of the tablet frame.
             var minW = 30f * scale;
@@ -509,7 +524,7 @@ public sealed class TabletPanel : IUiPanel
     {
         _apps = new List<HomeApp>
         {
-            new() { Id = "penumbra", Label = "Penumbra", Glyph = "P", IconColor = TabletChrome.Accent, DefaultCol = -1, DefaultRow = 0, Col = _config.HomeTileCol, Row = _config.HomeTileRow },
+            new() { Id = "penumbra", Label = "Penumbra", Glyph = "P", IconColor = AppTheme.Penumbra.Accent, DefaultCol = -1, DefaultRow = 0, Col = _config.HomeTileCol, Row = _config.HomeTileRow },
             new() { Id = "settings", Label = "Settings", Glyph = "S", IconColor = TabletChrome.Surface, DefaultCol = 0, DefaultRow = 0, Col = _config.SettingsTileCol, Row = _config.SettingsTileRow },
         };
     }
