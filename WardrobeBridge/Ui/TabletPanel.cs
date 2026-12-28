@@ -235,12 +235,26 @@ public sealed class TabletPanel : IUiPanel
         }
     }
 
+    /// <summary>Centered search bar at the top of the tablet, used by both the folder view and the mod list.</summary>
+    private void DrawSearchBar(Vector2 contentSize, float scale)
+    {
+        var w = MathF.Min(contentSize.X * 0.55f, 340f * scale);
+        var p = ImGui.GetCursorScreenPos();
+        ImGui.SetCursorScreenPos(new Vector2(p.X + (contentSize.X - w) * 0.5f, p.Y + 2f * scale));
+        ImGui.SetNextItemWidth(w);
+        ImGui.InputTextWithHint("##search", "Search mods...", ref _search, 128);
+        ImGui.SetCursorScreenPos(new Vector2(p.X, p.Y + ImGui.GetFrameHeight() + 10f * scale));
+    }
+
     private void DrawModList(Vector2 contentSize, float scale)
     {
         RefreshIfStale();
         DrawHeader(_folderFilter.Length > 0 ? _folderFilter : "Mods", back: _folderFilter.Length > 0, scale);
 
-        // Folder picker button + search box on one row.
+        var mods = _mods ?? Array.Empty<ModEntry>();
+        var query = _search.Trim();
+
+        // Folder picker button on its own row.
         var foldersW = 104f * scale;
         var goFolders = ImGui.InvisibleButton("##go-folders", new Vector2(foldersW, ImGui.GetFrameHeight()));
         var pBtn = ImGui.GetItemRectMin();
@@ -255,12 +269,7 @@ public sealed class TabletPanel : IUiPanel
             ResetColumns();
             return;
         }
-        ImGui.SameLine(0f, 8f * scale);
-        ImGui.SetNextItemWidth(contentSize.X - foldersW - 8f * scale);
-        ImGui.InputTextWithHint("##search", "Search mods...", ref _search, 128);
 
-        var mods = _mods ?? Array.Empty<ModEntry>();
-        var query = _search.Trim();
         var filtered = mods.Where(m =>
             (query.Length == 0 ||
              m.Name.Contains(query, StringComparison.OrdinalIgnoreCase) ||
@@ -330,8 +339,15 @@ public sealed class TabletPanel : IUiPanel
         RefreshIfStale();
         RefreshFoldersIfStale();
         DrawHeader("Folders", back: true, scale);
+        DrawSearchBar(contentSize, scale);
 
-        var allMods = _mods ?? Array.Empty<ModEntry>();
+        var query = _search.Trim();
+        var baseMods = _mods ?? Array.Empty<ModEntry>();
+        var allMods = query.Length > 0
+            ? baseMods.Where(m =>
+                m.Name.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+                m.Directory.Contains(query, StringComparison.OrdinalIgnoreCase)).ToArray()
+            : baseMods;
         var rows = _foldersCache ?? new List<FolderRow>();
         if (rows.Count == 0 && allMods.Length == 0)
         {
