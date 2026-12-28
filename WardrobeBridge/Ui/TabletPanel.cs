@@ -347,10 +347,10 @@ public sealed class TabletPanel : IUiPanel
         var gap = 8f * scale;
         var leftX = ImGui.GetCursorScreenPos().X;
 
-        // Show at most the last three columns of the navigation chain.
+        // Always reserve three equal columns; deeper chains drop the leftmost column and shift the
+        // rest left so columns never shrink.
         var start = Math.Max(0, _colRoots.Count - 3);
-        var shown = _colRoots.Count - start;
-        var colW = (contentSize.X - gap * (shown - 1)) / Math.Max(1, shown);
+        var colW = (contentSize.X - gap * 2f) / 3f;
         for (var ci = start; ci < _colRoots.Count; ci++)
         {
             var root = _colRoots[ci];
