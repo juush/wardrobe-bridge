@@ -297,7 +297,6 @@ internal sealed class AetherLensScreen
         ImGui.PushStyleColor(ImGuiCol.Text, TabletChrome.GuiColor(TabletChrome.Text));
         ImGui.TextWrapped(post.Body);
         ImGui.PopStyleColor();
-        ImGui.TextDisabled(post.CreatedAt.ToLocalTime().ToString("MMM d, yyyy H:mm"));
         ImGui.EndChild();
 
         // Right: comments list (scrolling) + comment box at the bottom.
@@ -312,7 +311,7 @@ internal sealed class AetherLensScreen
 
         var boxH = ImGui.GetFrameHeight() + 6f * scale;
         var listH = MathF.Max(20f, bodyH - headerH - boxH);
-        ImGui.BeginChild("##aetherlens-comment-list", new Vector2(rightW, listH), false, ImGuiWindowFlags.None);
+        ImGui.BeginChild("##aetherlens-comment-list", new Vector2(rightW, listH), false, ImGuiWindowFlags.NoScrollbar);
         var cdl = ImGui.GetWindowDrawList();
         if (comments.Length == 0)
         {
