@@ -32,9 +32,13 @@ public sealed class TabletPanel : IUiPanel
     private DateTime _foldersFetchedAt = DateTime.MinValue;
     private readonly List<(Vector2 Min, Vector2 Max)> _dragRects = new();
     private readonly List<string> _colRoots = new() { string.Empty };
-    private bool _detailFromFolders;
     private bool _dragging;
     private Vector2 _dragOffset;
+
+    // Side drawer: slides out over the right edge when a mod is clicked. 0 = closed, 1 = open.
+    private float _drawerT;
+    private string? _drawerDir;
+    private string? _drawerClosingDir;
     private sealed record ModEntry(string Directory, string Name, bool Enabled, string? Author, string? Version, string? Folder);
     private sealed record FolderRow(string Path, string Name, int Depth, int Count);
 
@@ -78,13 +82,20 @@ public sealed class TabletPanel : IUiPanel
 
             TabletChrome.PushStyle();
             _dragRects.Clear();
-            TabletChrome.BeginScreen("tablet-screen", size, out _, out var contentSize);
-            switch (_screen)
-            {
-                case Screen.Detail: DrawModDetail(contentSize, scale); break;
-                case Screen.Folders: DrawFolders(contentSize, scale); break;
-                default: DrawModList(contentSize, scale); break;
-            }
+            TabletChrome.BeginScreen("tablet-screen", size, out var contentPos, out var contentSize);
+            if (_screen == Screen.Folders)
+                DrawFolders(contentSize, scale);
+            else
+                DrawModList(contentSize, scale);
+
+            // Slide the drawer: open when a mod is selected, close when none is.
+            var target = _drawerDir is null ? 0f : 1f;
+            var dt = ImGui.GetIO().DeltaTime;
+            _drawerT = Math.Clamp(_drawerT + Math.Sign(target - _drawerT) * Math.Min(dt * 8f, Math.Abs(target - _drawerT)), 0f, 1f);
+            if (_drawerT <= 0.001f && _drawerDir is null)
+                _drawerClosingDir = null;
+            if (_drawerT > 0.001f)
+                DrawDrawer(contentPos, contentSize, scale);
             TabletChrome.EndScreen();
             HandleDrag();
 
@@ -111,11 +122,9 @@ public sealed class TabletPanel : IUiPanel
             var backHit = ImGui.InvisibleButton("##back", new Vector2(36f * scale, h));
             if (backHit)
             {
-                if (_screen == Screen.Detail)
+                if (_drawerDir is not null)
                 {
-                    _selectedDir = null;
-                    _screen = _detailFromFolders ? Screen.Folders : Screen.Mods;
-                    _detailFromFolders = false;
+                    CloseDrawer();
                 }
                 else if (_screen == Screen.Folders)
                 {
@@ -402,9 +411,7 @@ public sealed class TabletPanel : IUiPanel
                     var rowW2 = w - toggleW - 8f * scale;
                     if (ImGui.InvisibleButton($"##fm-{childIndex}-{i}", new Vector2(rowW2, rowH)))
                     {
-                        _selectedDir = m.Directory;
-                        _detailFromFolders = true;
-                        _screen = Screen.Detail;
+                        _drawerDir = m.Directory;
                         return;
                     }
                     if (ImGui.IsItemHovered())
@@ -458,8 +465,7 @@ public sealed class TabletPanel : IUiPanel
             dl.AddRectFilled(p, p + new Vector2(w, rowH), ImGui.ColorConvertFloat4ToU32(TabletChrome.RowHover), 10f);
         if (clicked)
         {
-            _selectedDir = mod.Directory;
-            _screen = Screen.Detail;
+            _drawerDir = mod.Directory;
             return;
         }
 
@@ -493,75 +499,137 @@ public sealed class TabletPanel : IUiPanel
         ImGui.SetCursorScreenPos(new Vector2(p.X, p.Y + rowH));
     }
 
-    private void DrawModDetail(Vector2 contentSize, float scale)
+    private void CloseDrawer()
     {
-        var dir = _selectedDir!;
-        var mod = _mods?.FirstOrDefault(m => m.Directory == dir)
-                  ?? new ModEntry(dir, dir, false, null, null, _folders.FolderOf(dir));
+        _drawerClosingDir = _drawerDir;
+        _drawerDir = null;
+    }
 
-        DrawHeader(mod.Name, back: true, scale);
+    /// <summary>
+    /// The mod settings drawer: a panel sliding in from the right edge of the screen over the
+    /// current view. Its width and x position are animated by _drawerT (0..1).
+    /// </summary>
+    private void DrawDrawer(Vector2 contentPos, Vector2 contentSize, float scale)
+    {
+        var dir = _drawerDir ?? _drawerClosingDir;
+        if (dir is null)
+            return;
 
-        ImGui.PushStyleColor(ImGuiCol.Text, ImGui.ColorConvertFloat4ToU32(TabletChrome.Muted));
-        var sub = string.Join("  ·  ", new[] { mod.Author, mod.Version, mod.Folder }.Where(s => !string.IsNullOrWhiteSpace(s)));
-        if (sub.Length > 0)
-            ImGui.TextWrapped(sub);
-        ImGui.PopStyleColor();
+        var eased = 1f - (1f - _drawerT) * (1f - _drawerT); // ease-out
+        var width = MathF.Min(contentSize.X * 0.62f, 470f * scale);
+        var x = contentPos.X + contentSize.X - width * eased;
+        var active = _drawerDir is not null;
 
-        var collection = _penumbra.ActiveCollection(_config.Collection);
-        if (collection is { } c)
+        // Scrim over the view behind the drawer while it is open (not over the drawer itself).
+        var dl = ImGui.GetWindowDrawList();
+        dl.AddRectFilled(contentPos, new Vector2(x, contentPos.Y + contentSize.Y), ImGui.ColorConvertFloat4ToU32(new Vector4(0f, 0f, 0f, 0.45f * eased)));
+
+        var drawerBg = new Vector4(0.075f, 0.071f, 0.106f, 1f);
+        dl.AddRectFilled(new Vector2(x, contentPos.Y), contentPos + contentSize, ImGui.ColorConvertFloat4ToU32(drawerBg), 8f);
+
+        ImGui.SetCursorScreenPos(new Vector2(x, contentPos.Y));
+        if (ImGui.BeginChild("##drawer", new Vector2(width, contentSize.Y), false))
         {
-            if (TabletChrome.Toggle("##detail-enabled", mod.Enabled))
+            var childDl = ImGui.GetWindowDrawList();
+            var p = ImGui.GetCursorScreenPos();
+            var w = ImGui.GetContentRegionAvail().X;
+            var h = TabletChrome.HeaderHeight * scale;
+
+            childDl.AddRectFilled(p, p + new Vector2(w, h), ImGui.ColorConvertFloat4ToU32(TabletChrome.AccentDim), 10f);
+
+            var mod = _mods?.FirstOrDefault(m => m.Directory == dir)
+                      ?? new ModEntry(dir, dir, false, null, null, _folders.FolderOf(dir));
+
+            if (active)
             {
-                _penumbra.SetEnabled(c.Id, mod.Directory, !mod.Enabled);
-                _mods = _mods?.Select(m => m.Directory == mod.Directory ? m with { Enabled = !m.Enabled } : m).ToArray();
+                // Close button in the drawer's header.
+                var closeW = 32f * scale;
+                ImGui.SetCursorScreenPos(new Vector2(p.X + w - closeW - 6f * scale, p.Y + (h - 28f * scale) * 0.5f));
+                if (ImGui.InvisibleButton("##drawer-close", new Vector2(closeW, 28f * scale)))
+                    CloseDrawer();
+                if (ImGui.IsItemHovered())
+                    childDl.AddRectFilled(ImGui.GetItemRectMin(), ImGui.GetItemRectMax(), ImGui.ColorConvertFloat4ToU32(TabletChrome.RowHover), 10f);
+                childDl.AddText(new Vector2(p.X + w - closeW, p.Y + (h - ImGui.GetTextLineHeight()) * 0.5f), ImGui.ColorConvertFloat4ToU32(TabletChrome.Muted), "x");
             }
-            ImGui.SameLine();
-            ImGui.TextUnformatted(mod.Enabled ? "Enabled" : "Disabled");
 
-            ImGui.Separator();
+            childDl.AddText(new Vector2(p.X + 10f * scale, p.Y + (h - ImGui.GetTextLineHeight()) * 0.5f), ImGui.ColorConvertFloat4ToU32(TabletChrome.Text), mod.Name);
+            ImGui.SetCursorScreenPos(new Vector2(p.X, p.Y + h + 8f * scale));
 
-            var available = _penumbra.AvailableSettings(mod.Directory);
-            var current = _penumbra.CurrentSettings(c.Id, mod.Directory);
-            foreach (var (group, value) in available)
+            if (!active)
             {
-                ImGui.TextUnformatted(group);
-                var options = value.Options;
-                var selected = current.TryGetValue(group, out var sel) ? sel : new List<string>();
-                if (value.Type == PenumbraGroupType.Single)
+                ImGui.EndChild();
+                return;
+            }
+
+            ImGui.PushStyleColor(ImGuiCol.Text, ImGui.ColorConvertFloat4ToU32(TabletChrome.Muted));
+            var sub = string.Join("  ·  ", new[] { mod.Author, mod.Version, mod.Folder }.Where(s => !string.IsNullOrWhiteSpace(s)));
+            if (sub.Length > 0)
+                ImGui.TextWrapped(sub);
+            ImGui.PopStyleColor();
+
+            var collection = _penumbra.ActiveCollection(_config.Collection);
+            if (collection is { } c)
+            {
+                if (TabletChrome.Toggle("##detail-enabled", mod.Enabled))
                 {
-                    for (var i = 0; i < options.Length; i++)
+                    _penumbra.SetEnabled(c.Id, mod.Directory, !mod.Enabled);
+                    _mods = _mods?.Select(m => m.Directory == mod.Directory ? m with { Enabled = !m.Enabled } : m).ToArray();
+                }
+                ImGui.SameLine();
+                ImGui.TextUnformatted(mod.Enabled ? "Enabled" : "Disabled");
+
+                ImGui.Separator();
+
+                var available = _penumbra.AvailableSettings(mod.Directory);
+                var current = _penumbra.CurrentSettings(c.Id, mod.Directory);
+                foreach (var (group, value) in available)
+                {
+                    ImGui.TextUnformatted(group);
+                    var options = value.Options;
+                    var selected = current.TryGetValue(group, out var sel) ? sel : new List<string>();
+                    if (value.Type == PenumbraGroupType.Single)
                     {
-                        var chosen = selected.Contains(options[i]);
-                        if (ImGui.RadioButton($"{options[i]}##{group}-{i}", chosen) && !chosen)
+                        for (var i = 0; i < options.Length; i++)
                         {
-                            _penumbra.SetModSetting(c.Id, mod.Directory, group, options[i]);
-                            current[group] = new List<string> { options[i] };
+                            var chosen = selected.Contains(options[i]);
+                            if (ImGui.RadioButton($"{options[i]}##{group}-{i}", chosen) && !chosen)
+                            {
+                                _penumbra.SetModSetting(c.Id, mod.Directory, group, options[i]);
+                                current[group] = new List<string> { options[i] };
+                            }
                         }
                     }
-                }
-                else
-                {
-                    for (var i = 0; i < options.Length; i++)
+                    else
                     {
-                        var chosen = selected.Contains(options[i]);
-                        if (ImGui.Checkbox($"{options[i]}##{group}-{i}", ref chosen))
+                        for (var i = 0; i < options.Length; i++)
                         {
-                            var next = selected.ToList();
-                            if (chosen) next.Add(options[i]); else next.Remove(options[i]);
-                            _penumbra.SetModSettings(c.Id, mod.Directory, group, next);
-                            current[group] = next;
-                            selected = next;
+                            var chosen = selected.Contains(options[i]);
+                            if (ImGui.Checkbox($"{options[i]}##{group}-{i}", ref chosen))
+                            {
+                                var next = selected.ToList();
+                                if (chosen) next.Add(options[i]); else next.Remove(options[i]);
+                                _penumbra.SetModSettings(c.Id, mod.Directory, group, next);
+                                current[group] = next;
+                                selected = next;
+                            }
                         }
                     }
+                    ImGui.Spacing();
                 }
-                ImGui.Spacing();
+                if (available.Count == 0)
+                {
+                    ImGui.PushStyleColor(ImGuiCol.Text, ImGui.ColorConvertFloat4ToU32(TabletChrome.Muted));
+                    ImGui.TextUnformatted("No options for this mod.");
+                    ImGui.PopStyleColor();
+                }
             }
-            if (available.Count == 0)
-            {
-                ImGui.PushStyleColor(ImGuiCol.Text, ImGui.ColorConvertFloat4ToU32(TabletChrome.Muted));
-                ImGui.TextUnformatted("No options for this mod.");
-                ImGui.PopStyleColor();
-            }
+        }
+        ImGui.EndChild();
+
+        // Accent edge line where the drawer starts.
+        if (active)
+        {
+            dl.AddLine(new Vector2(x, contentPos.Y), new Vector2(x, contentPos.Y + contentSize.Y), ImGui.ColorConvertFloat4ToU32(TabletChrome.Accent), 2f);
         }
     }
 }
