@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.42 — 2026-12-29
+
+- Profile card: tags now come from the database (`profiles.tags`) — creator / tester / founder — with the founder tag in pastel pink with a glow.
+
 ## 0.1.41 — 2026-12-29
 
 ### Kupo! app

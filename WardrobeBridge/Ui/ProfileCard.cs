@@ -217,11 +217,17 @@ internal sealed class ProfileCard
                 y += lineH + 6f * scale;
             }
 
-            // Lower-case tags: founder / creator / tester (tester gets the emerald glow, like the app).
-            var tags = new List<string>();
-            if (profile.IsCreator) tags.Add("creator");
-            if (profile.Tester) tags.Add("tester");
-            if (string.Equals(profile.Username, "juuce", StringComparison.OrdinalIgnoreCase)) tags.Add("founder");
+            // Lower-case tags come from the database (profiles.tags); founder is pastel pink with a
+            // glow, tester gets the emerald glow, like the app.
+            var tags = profile.Tags is { Length: > 0 }
+                ? profile.Tags.Select(t => t.ToLowerInvariant()).Where(t => t.Length > 0).ToList()
+                : new List<string>();
+            if (tags.Count == 0)
+            {
+                if (profile.IsCreator) tags.Add("creator");
+                if (profile.Tester) tags.Add("tester");
+                if (profile.IsFounder) tags.Add("founder");
+            }
             if (tags.Count > 0)
             {
                 var gap = 6f * scale;
@@ -238,9 +244,16 @@ internal sealed class ProfileCard
                     Vector4 border, fill, text;
                     if (t == "founder")
                     {
-                        border = TabletChrome.Accent;
-                        fill = new Vector4(TabletChrome.Accent.X, TabletChrome.Accent.Y, TabletChrome.Accent.Z, 0.25f);
-                        text = TabletChrome.Text;
+                        // Pastel pink with a soft glow (like the tester tag's emerald glow).
+                        border = new Vector4(0.98f, 0.73f, 0.85f, 0.7f);
+                        fill = new Vector4(0.96f, 0.51f, 0.72f, 0.18f);
+                        text = new Vector4(1f, 0.94f, 0.97f, 1f);
+                        for (var g = 4; g >= 1; g--)
+                        {
+                            var sp = g * 1.5f * scale;
+                            wdl.AddRect(tMin - new Vector2(sp), tMax + new Vector2(sp), ImGui.ColorConvertFloat4ToU32(new Vector4(0.96f, 0.45f, 0.71f, 0.09f * (5 - g))),
+                                11f * scale + sp, ImDrawFlags.RoundCornersAll, 1.5f * scale);
+                        }
                     }
                     else if (t == "creator")
                     {

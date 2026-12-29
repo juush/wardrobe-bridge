@@ -437,6 +437,10 @@ public sealed class HttpBridge : IDisposable
                     AvatarUrl = item["avatar_url"]?.ToString() ?? "",
                     IsCreator = item["is_creator"]?.Value<bool>() ?? false,
                     Tester = item["tester"]?.Value<bool>() ?? false,
+                    IsFounder = item["is_founder"]?.Value<bool>() ?? false,
+                    Tags = item["tags"] is Newtonsoft.Json.Linq.JArray tagArr
+                        ? tagArr.Select(t => t?.ToString() ?? "").Where(t => t.Length > 0).ToArray()
+                        : Array.Empty<string>(),
                     StoreName = item["store_name"]?.ToString() ?? "",
                     StoreDescription = item["store_description"]?.ToString() ?? "",
                     Following = item["following"]?.Value<bool>() ?? false,

@@ -10,6 +10,9 @@ internal sealed class TabletProfile
     public string AvatarUrl { get; init; } = "";
     public bool IsCreator { get; init; }
     public bool Tester { get; init; }
+    public bool IsFounder { get; init; }
+    /// <summary>Profile tags as stored in the database (creator / tester / founder).</summary>
+    public string[] Tags { get; init; } = Array.Empty<string>();
     public string StoreName { get; init; } = "";
     public string StoreDescription { get; init; } = "";
     /// <summary>True when the signed-in app user follows this account.</summary>
@@ -108,6 +111,8 @@ internal static class ProfileStore
             AvatarUrl = p.AvatarUrl,
             IsCreator = p.IsCreator,
             Tester = p.Tester,
+            IsFounder = p.IsFounder,
+            Tags = p.Tags,
             StoreName = p.StoreName,
             StoreDescription = p.StoreDescription,
             Following = following,
