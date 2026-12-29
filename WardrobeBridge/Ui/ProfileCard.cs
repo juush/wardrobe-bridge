@@ -206,11 +206,14 @@ internal sealed class ProfileCard
             var nameLineH = ImGui.GetTextLineHeight();
             var displayName = string.IsNullOrWhiteSpace(profile.DisplayName) ? profile.Username : profile.DisplayName;
             var nameSize = ImGui.CalcTextSize(displayName);
+            // Small, pill-like Follow button tucked beside the name (was bulky).
+            ImGui.SetWindowFontScale(baseFs * 0.85f);
             var followLabelText = profile.Following ? "Following" : "Follow";
-            var followBtnW = profile.CanFollow ? ImGui.CalcTextSize(followLabelText).X + 28f * scale : 0f;
-            var followBtnH = 24f * scale;
+            var followLabelSize = ImGui.CalcTextSize(followLabelText);
+            var followBtnW = profile.CanFollow ? followLabelSize.X + 16f * scale : 0f;
+            var followBtnH = 18f * scale;
             var nameX = cardMin.X + (cardW - nameSize.X) * 0.5f;
-            var followX = nameX + nameSize.X + 10f * scale;
+            var followX = nameX + nameSize.X + 8f * scale;
             var followY = y + (nameLineH - followBtnH) * 0.5f;
             wdl.AddText(new Vector2(nameX, y), TabletChrome.GuiColor(TabletChrome.Text), displayName);
             if (profile.CanFollow)
@@ -220,7 +223,7 @@ internal sealed class ProfileCard
                 if (fHover && ImGui.IsMouseClicked(ImGuiMouseButton.Left))
                     ProfileStore.ToggleFollow(profile.Id);
                 if (fHover) ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
-                var fRadius = 8f * scale;
+                var fRadius = 6f * scale;
                 var accent = TabletChrome.Accent;
                 if (profile.Following)
                 {
@@ -230,15 +233,15 @@ internal sealed class ProfileCard
                 else
                 {
                     // Follow: accent fill with a soft glow (app: bg-accent/40 + shadow glow).
-                    for (var g = 4; g >= 1; g--)
+                    for (var g = 2; g >= 1; g--)
                     {
-                        var sp = g * 2f * scale;
-                        wdl.AddRect(fp - new Vector2(sp), fp + new Vector2(followBtnW + sp, followBtnH + sp), ImGui.ColorConvertFloat4ToU32(new Vector4(accent.X, accent.Y, accent.Z, 0.07f * (5 - g))), fRadius + sp, ImDrawFlags.RoundCornersAll, 1f);
+                        var sp = g * 1.5f * scale;
+                        wdl.AddRect(fp - new Vector2(sp), fp + new Vector2(followBtnW + sp, followBtnH + sp), ImGui.ColorConvertFloat4ToU32(new Vector4(accent.X, accent.Y, accent.Z, 0.08f * (3 - g))), fRadius + sp, ImDrawFlags.RoundCornersAll, 1f);
                     }
                     wdl.AddRectFilled(fp, fp + new Vector2(followBtnW, followBtnH), ImGui.ColorConvertFloat4ToU32(new Vector4(accent.X, accent.Y, accent.Z, fHover ? 0.60f : 0.40f)), fRadius);
                     wdl.AddRect(fp, fp + new Vector2(followBtnW, followBtnH), ImGui.ColorConvertFloat4ToU32(accent), fRadius, ImDrawFlags.RoundCornersAll, 1f);
                 }
-                wdl.AddText(new Vector2(fp.X + (followBtnW - ImGui.CalcTextSize(followLabelText).X) * 0.5f, fp.Y + (followBtnH - lineH) * 0.5f), TabletChrome.GuiColor(TabletChrome.Text), followLabelText);
+                wdl.AddText(new Vector2(fp.X + (followBtnW - followLabelSize.X) * 0.5f, fp.Y + (followBtnH - lineH * 0.85f) * 0.5f), TabletChrome.GuiColor(TabletChrome.Text), followLabelText);
             }
             ImGui.SetWindowFontScale(baseFs);
             y += nameLineH + 2f * scale;

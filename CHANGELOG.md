@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.45 — 2026-12-30
+
+- Profile card: the Follow button is smaller and slimmer (smaller text, less padding, softer glow), tucked neatly beside the display name.
+
 ## 0.1.44 — 2026-12-30
 
 - Profile card now mirrors the Wardrobe app's profile card: follower / following counts under the handle, "Joined Mon yyyy" line, the Follow button is a small button beside the display name, and the tag row has more breathing room above and below. (Posts are intentionally not shown on the tablet.)
