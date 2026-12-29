@@ -30,7 +30,6 @@ public sealed class TabletPanel : IUiPanel
     private string _search = string.Empty;
     /// <summary>When on, the mod list only shows mods that have an update.</summary>
     private bool _onlyUpdates;
-    private string? _selectedDir;
 
     private enum Screen { Home, Mods, Detail, Folders, Settings, AetherLens, Kupo }
     private Screen _screen = Screen.Home;

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.44 — 2026-12-30
+
+- Profile card now mirrors the Wardrobe app's profile card: follower / following counts under the handle, "Joined Mon yyyy" line, the Follow button is a small button beside the display name, and the tag row has more breathing room above and below. (Posts are intentionally not shown on the tablet.)
+- Build: cleared the two compiler warnings (Glamourer tuple nullability, unused field).
+
 ## 0.1.43 — 2026-12-30
 
 - Maintenance update: Kupo! now only receives text posts — image (AetherLens) posts are filtered out in the Wardrobe app before the feed is pushed, so the tablet needs no code change; this release keeps Dalamud users in step with the 0.2.11 app update.

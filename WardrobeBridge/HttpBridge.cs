@@ -445,6 +445,11 @@ public sealed class HttpBridge : IDisposable
                     StoreDescription = item["store_description"]?.ToString() ?? "",
                     Following = item["following"]?.Value<bool>() ?? false,
                     CanFollow = item["can_follow"]?.Value<bool>() ?? false,
+                    Followers = item["followers"]?.Value<int>() ?? 0,
+                    FollowingCount = item["following_count"]?.Value<int>() ?? 0,
+                    JoinedAt = DateTime.TryParse(item["joined_at"]?.ToString(), out var joined)
+                        ? joined.ToUniversalTime()
+                        : null,
                 });
             }
             Ui.ProfileStore.Set(profiles);

@@ -94,7 +94,7 @@ public sealed class Glamourer
                 // GlamourerApiEc: 0 = Success, 2 = ActorNotFound, 6 = InvalidKey
                 if (ec != 0 || state is null)
                     return ($"Glamourer returned {(ec == 2 ? "ActorNotFound" : ec == 6 ? "InvalidKey" : $"error {ec}")}.", null);
-                return (null, state);
+                return ((string?)null, state);
             });
         }
         catch (Exception e)

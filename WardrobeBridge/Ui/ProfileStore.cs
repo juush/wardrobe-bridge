@@ -15,10 +15,15 @@ internal sealed class TabletProfile
     public string[] Tags { get; init; } = Array.Empty<string>();
     public string StoreName { get; init; } = "";
     public string StoreDescription { get; init; } = "";
+    /// <summary>When the account joined (shown as "Joined ..." in the app profile card).</summary>
+    public DateTime? JoinedAt { get; init; }
     /// <summary>True when the signed-in app user follows this account.</summary>
     public bool Following { get; init; }
     /// <summary>True when this isn't the signed-in user's own profile (a Follow button can show).</summary>
     public bool CanFollow { get; init; }
+    /// <summary>Follower / following counts shown in the profile card header.</summary>
+    public int Followers { get; init; }
+    public int FollowingCount { get; init; }
 }
 
 /// <summary>A follow / unfollow tapped on the tablet's profile card, waiting for the app.</summary>
@@ -117,6 +122,8 @@ internal static class ProfileStore
             StoreDescription = p.StoreDescription,
             Following = following,
             CanFollow = p.CanFollow,
+            Followers = p.Followers + (following == p.Following ? 0 : (following ? 1 : -1)),
+            FollowingCount = p.FollowingCount,
         };
     }
 }
