@@ -454,6 +454,19 @@ public sealed class HttpBridge : IDisposable
                     JoinedAt = DateTime.TryParse(item["joined_at"]?.ToString(), out var joined)
                         ? joined.ToUniversalTime()
                         : null,
+                    CardLayout = item["card_layout"] is JArray layoutArr
+                        ? layoutArr.OfType<JObject>().Select(b => new Ui.ProfileCardBlock
+                        {
+                            Kind = b["kind"]?.ToString() ?? "",
+                            Heading = b["heading"]?.ToString() ?? "",
+                            Field = b["field"]?.ToString() ?? "",
+                            DetailField = b["detailField"]?.ToString() ?? "",
+                            Empty = b["empty"]?.ToString() ?? "",
+                            EmptyDetail = b["emptyDetail"]?.ToString() ?? "",
+                            Emphasise = b["emphasise"]?.Value<bool>() ?? false,
+                            Follow = b["follow"]?.Value<bool>() ?? true,
+                        }).ToArray()
+                        : Array.Empty<Ui.ProfileCardBlock>(),
                 });
             }
             Ui.ProfileStore.Set(profiles);

@@ -173,125 +173,140 @@ internal sealed class ProfileCard
                 return;
             }
 
-            // ---------------- Header (centred, like the app's profile header) ----------------
+            // ---------------- Layout blocks (from the app, or the built-in default) ----------------
+            // The app sends the card's ordered block list (lib/tablet-profile-card.ts) so layout
+            // changes there reach the tablet without a plugin update. Blocks before the first
+            // divider form the fixed header; the rest scroll in the body.
             var contentX = cardMin.X + pad;
             var contentW = cardW - pad * 2f;
+            var blocks = profile.CardLayout.Length > 0 ? profile.CardLayout : DefaultLayout(profile);
+            var firstDiv = Array.FindIndex(blocks, b => b.Kind == "divider");
+            var headerCount = firstDiv < 0 ? blocks.Length : firstDiv;
             var y = cardMin.Y + pad;
-
-            // Avatar: 80px circle with accent border (or initial fallback).
             var avatarS = 80f * scale;
-            var avatarX = cardMin.X + (cardW - avatarS) * 0.5f;
-            var avTex = AvatarFor(profile.AvatarUrl)?.GetWrapOrDefault();
-            var avatarCentre = new Vector2(avatarX + avatarS * 0.5f, y + avatarS * 0.5f);
-            if (avTex is not null && avTex.Width > 0 && avTex.Height > 0)
-            {
-                var aspect = (float)avTex.Width / avTex.Height;
-                var u0 = 0f;
-                var u1 = 1f;
-                var v0 = 0f;
-                var v1 = 1f;
-                if (aspect > 1f) { u0 = (1f - 1f / aspect) * 0.5f; u1 = 1f - u0; }
-                else if (aspect < 1f) { v0 = (1f - aspect) * 0.5f; v1 = 1f - v0; }
-                wdl.AddImageRounded(avTex.Handle, new Vector2(avatarX, y), new Vector2(avatarX + avatarS, y + avatarS),
-                    new Vector2(u0, v0), new Vector2(u1, v1), 0xFFFFFFFFu, avatarS * 0.5f);
-                wdl.AddCircle(avatarCentre, avatarS * 0.5f, ImGui.ColorConvertFloat4ToU32(new Vector4(TabletChrome.Accent.X, TabletChrome.Accent.Y, TabletChrome.Accent.Z, 0.40f)), 0, 1f);
-            }
-            else
-            {
-                wdl.AddCircleFilled(avatarCentre, avatarS * 0.5f, ImGui.ColorConvertFloat4ToU32(new Vector4(TabletChrome.Accent.X, TabletChrome.Accent.Y, TabletChrome.Accent.Z, 0.15f)));
-                wdl.AddCircle(avatarCentre, avatarS * 0.5f, ImGui.ColorConvertFloat4ToU32(new Vector4(TabletChrome.Accent.X, TabletChrome.Accent.Y, TabletChrome.Accent.Z, 0.40f)), 0, 1f);
-                ImGui.SetWindowFontScale(baseFs * 1.5f);
-                var letter = string.IsNullOrEmpty(profile.DisplayName) ? "?" : profile.DisplayName[..1].ToUpperInvariant();
-                var lw = ImGui.CalcTextSize(letter).X;
-                var lh = ImGui.GetTextLineHeight();
-                wdl.AddText(new Vector2(avatarCentre.X - lw * 0.5f, avatarCentre.Y - lh * 0.5f), TabletChrome.GuiColor(TabletChrome.Text), letter);
-                ImGui.SetWindowFontScale(baseFs);
-                lineH = ImGui.GetTextLineHeight();
-            }
-            y += avatarS + 10f * scale;
 
-            // Display name: big and bold-ish (larger font scale), centred together with a small
-            // Follow button right beside it (like the app's profile card).
-            ImGui.SetWindowFontScale(baseFs * 1.35f);
-            var nameLineH = ImGui.GetTextLineHeight();
-            var displayName = string.IsNullOrWhiteSpace(profile.DisplayName) ? profile.Username : profile.DisplayName;
-            var nameSize = ImGui.CalcTextSize(displayName);
-            // Measure the Follow button at its own (smaller) font scale.
-            ImGui.SetWindowFontScale(baseFs * 0.85f);
-            var followLabelText = profile.Following ? "Following" : "Follow";
-            var followLabelSize = ImGui.CalcTextSize(followLabelText);
-            var followBtnW = profile.CanFollow ? followLabelSize.X + 16f * scale : 0f;
-            var followBtnH = 18f * scale;
-            var followGap = profile.CanFollow ? 8f * scale : 0f;
-            // Centre the name + button pair as one group.
-            var groupW = nameSize.X + followGap + followBtnW;
-            var nameX = cardMin.X + (cardW - groupW) * 0.5f;
-            var followX = nameX + nameSize.X + followGap;
-            var followY = y + (nameLineH - followBtnH) * 0.5f;
-            // Draw the name at its big scale first.
-            ImGui.SetWindowFontScale(baseFs * 1.35f);
-            wdl.AddText(new Vector2(nameX, y), TabletChrome.GuiColor(TabletChrome.Text), displayName);
-            if (profile.CanFollow)
+            void BlockAvatar()
             {
-                ImGui.SetWindowFontScale(baseFs * 0.85f);
-                var fp = new Vector2(followX, followY);
-                var fHover = ImGui.IsMouseHoveringRect(fp, fp + new Vector2(followBtnW, followBtnH));
-                if (fHover && ImGui.IsMouseClicked(ImGuiMouseButton.Left))
-                    ProfileStore.ToggleFollow(profile.Id);
-                if (fHover) ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
-                var fRadius = 6f * scale;
-                var accent = TabletChrome.Accent;
-                if (profile.Following)
+                var avatarX = cardMin.X + (cardW - avatarS) * 0.5f;
+                var avTex = AvatarFor(profile.AvatarUrl)?.GetWrapOrDefault();
+                var avatarCentre = new Vector2(avatarX + avatarS * 0.5f, y + avatarS * 0.5f);
+                if (avTex is not null && avTex.Width > 0 && avTex.Height > 0)
                 {
-                    wdl.AddRectFilled(fp, fp + new Vector2(followBtnW, followBtnH), ImGui.ColorConvertFloat4ToU32(fHover ? TabletChrome.RowHover : new Vector4(TabletChrome.Body.X, TabletChrome.Body.Y, TabletChrome.Body.Z, 0.5f)), fRadius);
-                    wdl.AddRect(fp, fp + new Vector2(followBtnW, followBtnH), ImGui.ColorConvertFloat4ToU32(new Vector4(TabletChrome.Track.X, TabletChrome.Track.Y, TabletChrome.Track.Z, 0.8f)), fRadius, ImDrawFlags.RoundCornersAll, 1f);
+                    var aspect = (float)avTex.Width / avTex.Height;
+                    var u0 = 0f;
+                    var u1 = 1f;
+                    var v0 = 0f;
+                    var v1 = 1f;
+                    if (aspect > 1f) { u0 = (1f - 1f / aspect) * 0.5f; u1 = 1f - u0; }
+                    else if (aspect < 1f) { v0 = (1f - aspect) * 0.5f; v1 = 1f - v0; }
+                    wdl.AddImageRounded(avTex.Handle, new Vector2(avatarX, y), new Vector2(avatarX + avatarS, y + avatarS),
+                        new Vector2(u0, v0), new Vector2(u1, v1), 0xFFFFFFFFu, avatarS * 0.5f);
+                    wdl.AddCircle(avatarCentre, avatarS * 0.5f, ImGui.ColorConvertFloat4ToU32(new Vector4(TabletChrome.Accent.X, TabletChrome.Accent.Y, TabletChrome.Accent.Z, 0.40f)), 0, 1f);
                 }
                 else
                 {
-                    // Follow: accent fill with a soft glow (app: bg-accent/40 + shadow glow).
-                    for (var g = 2; g >= 1; g--)
-                    {
-                        var sp = g * 1.5f * scale;
-                        wdl.AddRect(fp - new Vector2(sp), fp + new Vector2(followBtnW + sp, followBtnH + sp), ImGui.ColorConvertFloat4ToU32(new Vector4(accent.X, accent.Y, accent.Z, 0.08f * (3 - g))), fRadius + sp, ImDrawFlags.RoundCornersAll, 1f);
-                    }
-                    wdl.AddRectFilled(fp, fp + new Vector2(followBtnW, followBtnH), ImGui.ColorConvertFloat4ToU32(new Vector4(accent.X, accent.Y, accent.Z, fHover ? 0.60f : 0.40f)), fRadius);
-                    wdl.AddRect(fp, fp + new Vector2(followBtnW, followBtnH), ImGui.ColorConvertFloat4ToU32(accent), fRadius, ImDrawFlags.RoundCornersAll, 1f);
+                    wdl.AddCircleFilled(avatarCentre, avatarS * 0.5f, ImGui.ColorConvertFloat4ToU32(new Vector4(TabletChrome.Accent.X, TabletChrome.Accent.Y, TabletChrome.Accent.Z, 0.15f)));
+                    wdl.AddCircle(avatarCentre, avatarS * 0.5f, ImGui.ColorConvertFloat4ToU32(new Vector4(TabletChrome.Accent.X, TabletChrome.Accent.Y, TabletChrome.Accent.Z, 0.40f)), 0, 1f);
+                    ImGui.SetWindowFontScale(baseFs * 1.5f);
+                    var letter = string.IsNullOrEmpty(profile.DisplayName) ? "?" : profile.DisplayName[..1].ToUpperInvariant();
+                    var lw = ImGui.CalcTextSize(letter).X;
+                    var lh = ImGui.GetTextLineHeight();
+                    wdl.AddText(new Vector2(avatarCentre.X - lw * 0.5f, avatarCentre.Y - lh * 0.5f), TabletChrome.GuiColor(TabletChrome.Text), letter);
+                    ImGui.SetWindowFontScale(baseFs);
+                    lineH = ImGui.GetTextLineHeight();
                 }
-                wdl.AddText(new Vector2(fp.X + (followBtnW - followLabelSize.X) * 0.5f, fp.Y + (followBtnH - lineH * 0.85f) * 0.5f), TabletChrome.GuiColor(TabletChrome.Text), followLabelText);
+                y += avatarS + 10f * scale;
             }
-            ImGui.SetWindowFontScale(baseFs);
-            y += nameLineH + 2f * scale;
 
-            if (!string.IsNullOrWhiteSpace(profile.Username))
+            void BlockName(bool showFollow)
             {
+                ImGui.SetWindowFontScale(baseFs * 1.35f);
+                var nameLineH = ImGui.GetTextLineHeight();
+                var displayName = string.IsNullOrWhiteSpace(profile.DisplayName) ? profile.Username : profile.DisplayName;
+                var nameSize = ImGui.CalcTextSize(displayName);
+                // Measure the Follow button at its own (smaller) font scale.
+                ImGui.SetWindowFontScale(baseFs * 0.85f);
+                var followLabelText = profile.Following ? "Following" : "Follow";
+                var followLabelSize = ImGui.CalcTextSize(followLabelText);
+                var canFollow = showFollow && profile.CanFollow;
+                var followBtnW = canFollow ? followLabelSize.X + 16f * scale : 0f;
+                var followBtnH = 18f * scale;
+                var followGap = canFollow ? 8f * scale : 0f;
+                // Centre the name + button pair as one group.
+                var groupW = nameSize.X + followGap + followBtnW;
+                var nameX = cardMin.X + (cardW - groupW) * 0.5f;
+                var followX = nameX + nameSize.X + followGap;
+                var followY = y + (nameLineH - followBtnH) * 0.5f;
+                // Draw the name at its big scale first.
+                ImGui.SetWindowFontScale(baseFs * 1.35f);
+                wdl.AddText(new Vector2(nameX, y), TabletChrome.GuiColor(TabletChrome.Text), displayName);
+                if (canFollow)
+                {
+                    ImGui.SetWindowFontScale(baseFs * 0.85f);
+                    var fp = new Vector2(followX, followY);
+                    var fHover = ImGui.IsMouseHoveringRect(fp, fp + new Vector2(followBtnW, followBtnH));
+                    if (fHover && ImGui.IsMouseClicked(ImGuiMouseButton.Left))
+                        ProfileStore.ToggleFollow(profile.Id);
+                    if (fHover) ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
+                    var fRadius = 6f * scale;
+                    var accent = TabletChrome.Accent;
+                    if (profile.Following)
+                    {
+                        wdl.AddRectFilled(fp, fp + new Vector2(followBtnW, followBtnH), ImGui.ColorConvertFloat4ToU32(fHover ? TabletChrome.RowHover : new Vector4(TabletChrome.Body.X, TabletChrome.Body.Y, TabletChrome.Body.Z, 0.5f)), fRadius);
+                        wdl.AddRect(fp, fp + new Vector2(followBtnW, followBtnH), ImGui.ColorConvertFloat4ToU32(new Vector4(TabletChrome.Track.X, TabletChrome.Track.Y, TabletChrome.Track.Z, 0.8f)), fRadius, ImDrawFlags.RoundCornersAll, 1f);
+                    }
+                    else
+                    {
+                        // Follow: accent fill with a soft glow (app: bg-accent/40 + shadow glow).
+                        for (var g = 2; g >= 1; g--)
+                        {
+                            var sp = g * 1.5f * scale;
+                            wdl.AddRect(fp - new Vector2(sp), fp + new Vector2(followBtnW + sp, followBtnH + sp), ImGui.ColorConvertFloat4ToU32(new Vector4(accent.X, accent.Y, accent.Z, 0.08f * (3 - g))), fRadius + sp, ImDrawFlags.RoundCornersAll, 1f);
+                        }
+                        wdl.AddRectFilled(fp, fp + new Vector2(followBtnW, followBtnH), ImGui.ColorConvertFloat4ToU32(new Vector4(accent.X, accent.Y, accent.Z, fHover ? 0.60f : 0.40f)), fRadius);
+                        wdl.AddRect(fp, fp + new Vector2(followBtnW, followBtnH), ImGui.ColorConvertFloat4ToU32(accent), fRadius, ImDrawFlags.RoundCornersAll, 1f);
+                    }
+                    wdl.AddText(new Vector2(fp.X + (followBtnW - followLabelSize.X) * 0.5f, fp.Y + (followBtnH - lineH * 0.85f) * 0.5f), TabletChrome.GuiColor(TabletChrome.Text), followLabelText);
+                }
+                ImGui.SetWindowFontScale(baseFs);
+                y += nameLineH + 2f * scale;
+            }
+
+            void BlockUsername()
+            {
+                if (string.IsNullOrWhiteSpace(profile.Username)) return;
                 var handle = "@" + profile.Username;
                 var hw = ImGui.CalcTextSize(handle).X;
                 wdl.AddText(new Vector2(cardMin.X + (cardW - hw) * 0.5f, y), TabletChrome.GuiColor(TabletChrome.Muted), handle);
                 y += lineH + 6f * scale;
             }
 
-            // Follower / following counts (app: "N followers · N following" under the tags).
-            if (profile.Followers > 0 || profile.FollowingCount > 0)
+            void BlockCounts()
             {
-                var countLine = $"{profile.Followers} followers  \u00b7  {profile.FollowingCount} following";
-                var cw = ImGui.CalcTextSize(countLine).X;
-                wdl.AddText(new Vector2(cardMin.X + (cardW - cw) * 0.5f, y), TabletChrome.GuiColor(TabletChrome.Muted), countLine);
-                y += lineH + 4f * scale;
+                // Follower / following counts (app: "N followers · N following").
+                if (profile.Followers > 0 || profile.FollowingCount > 0)
+                {
+                    var countLine = $"{profile.Followers} followers  \u00b7  {profile.FollowingCount} following";
+                    var cw = ImGui.CalcTextSize(countLine).X;
+                    wdl.AddText(new Vector2(cardMin.X + (cardW - cw) * 0.5f, y), TabletChrome.GuiColor(TabletChrome.Muted), countLine);
+                    y += lineH + 4f * scale;
+                }
             }
 
-            // Lower-case tags come from the database (profiles.tags); founder is pastel pink with a
-            // glow, tester gets the emerald glow, like the app.
-            var tags = profile.Tags is { Length: > 0 }
-                ? profile.Tags.Select(t => t.ToLowerInvariant()).Where(t => t.Length > 0).ToList()
-                : new List<string>();
-            if (tags.Count == 0)
+            void BlockTags()
             {
-                if (profile.IsCreator) tags.Add("creator");
-                if (profile.Tester) tags.Add("tester");
-                if (profile.IsFounder) tags.Add("founder");
-            }
-            if (tags.Count > 0)
-            {
+                // Lower-case tags come from the database (profiles.tags); founder is pastel pink with a
+                // glow, tester gets the emerald glow, like the app.
+                var tags = profile.Tags is { Length: > 0 }
+                    ? profile.Tags.Select(t => t.ToLowerInvariant()).Where(t => t.Length > 0).ToList()
+                    : new List<string>();
+                if (tags.Count == 0)
+                {
+                    if (profile.IsCreator) tags.Add("creator");
+                    if (profile.Tester) tags.Add("tester");
+                    if (profile.IsFounder) tags.Add("founder");
+                }
+                if (tags.Count == 0) return;
                 // A little breathing room above and below the tag row (it looked cramped under the counts).
                 y += 5f * scale;
                 var gap = 6f * scale;
@@ -345,14 +360,26 @@ internal sealed class ProfileCard
                 y += tagH + 13f * scale;
             }
 
-            // (Follow button now lives beside the display name above.)
+            for (var bi = 0; bi < headerCount; bi++)
+            {
+                var b = blocks[bi];
+                switch (b.Kind)
+                {
+                    case "avatar": BlockAvatar(); break;
+                    case "name": BlockName(b.Follow); break;
+                    case "username": BlockUsername(); break;
+                    case "tags": BlockTags(); break;
+                    case "counts": BlockCounts(); break;
+                }
+            }
 
-            // Header border-b (app: border-secondary/50).
+            // Header border-b (app: border-secondary/50) — drawn at the first divider, if the
+            // layout has one (it always ends the header when present).
             y = MathF.Min(y, cardMax.Y - 54f * scale);
             wdl.AddLine(new Vector2(cardMin.X, y), new Vector2(cardMax.X, y), ImGui.ColorConvertFloat4ToU32(new Vector4(TabletChrome.Track.X, TabletChrome.Track.Y, TabletChrome.Track.Z, 0.5f)), 1f);
             var bodyTop = y + 1f;
 
-            // ---------------- Body (scrollable): About + Store ----------------
+            // ---------------- Body (scrollable): the remaining blocks ----------------
             var footerH = 46f * scale;
             var bodyH = MathF.Max(20f, cardMax.Y - footerH - bodyTop);
             ImGui.SetCursorScreenPos(new Vector2(contentX, bodyTop));
@@ -376,39 +403,49 @@ internal sealed class ProfileCard
                     CentredWrapped(ImGui.GetWindowDrawList(), text, contentX, contentW, col);
                 }
 
-                Heading("ABOUT");
-                if (!string.IsNullOrWhiteSpace(profile.Bio))
+                var bodyStart = firstDiv < 0 ? headerCount : firstDiv + 1;
+                for (var bi = bodyStart; bi < blocks.Length; bi++)
                 {
-                    Centred(profile.Bio, TabletChrome.Text);
-                }
-                else
-                {
-                    Centred("No bio yet.", TabletChrome.Muted);
-                }
-                if (profile.JoinedAt is { } joined)
-                {
-                    ImGui.Dummy(new Vector2(0f, 4f * scale));
-                    Centred($"Joined {joined.ToLocalTime():MMM yyyy}", TabletChrome.Muted);
-                }
-
-                if (profile.IsCreator || !string.IsNullOrWhiteSpace(profile.StoreName))
-                {
-                    ImGui.Dummy(new Vector2(0f, 10f * scale));
-                    ImGui.GetWindowDrawList().AddLine(new Vector2(ImGui.GetCursorScreenPos().X, ImGui.GetCursorScreenPos().Y),
-                        new Vector2(ImGui.GetCursorScreenPos().X + contentW, ImGui.GetCursorScreenPos().Y),
-                        ImGui.ColorConvertFloat4ToU32(new Vector4(TabletChrome.Track.X, TabletChrome.Track.Y, TabletChrome.Track.Z, 0.4f)), 1f);
-                    ImGui.Dummy(new Vector2(0f, 10f * scale));
-                    Heading("STORE");
-                    if (!string.IsNullOrWhiteSpace(profile.StoreName))
+                    var b = blocks[bi];
+                    switch (b.Kind)
                     {
-                        ImGui.SetWindowFontScale(baseFs * 1.1f);
-                        Centred(profile.StoreName, TabletChrome.Text);
-                        ImGui.SetWindowFontScale(baseFs);
+                        case "divider":
+                            ImGui.Dummy(new Vector2(0f, 10f * scale));
+                            ImGui.GetWindowDrawList().AddLine(new Vector2(ImGui.GetCursorScreenPos().X, ImGui.GetCursorScreenPos().Y),
+                                new Vector2(ImGui.GetCursorScreenPos().X + contentW, ImGui.GetCursorScreenPos().Y),
+                                ImGui.ColorConvertFloat4ToU32(new Vector4(TabletChrome.Track.X, TabletChrome.Track.Y, TabletChrome.Track.Z, 0.4f)), 1f);
+                            ImGui.Dummy(new Vector2(0f, 10f * scale));
+                            break;
+                        case "joined":
+                            if (profile.JoinedAt is { } joined)
+                            {
+                                ImGui.Dummy(new Vector2(0f, 4f * scale));
+                                Centred($"Joined {joined.ToLocalTime():MMM yyyy}", TabletChrome.Muted);
+                            }
+                            break;
+                        case "section":
+                            Heading(b.Heading.ToUpperInvariant());
+                            var main = profile.FieldValue(b.Field);
+                            if (!string.IsNullOrWhiteSpace(main))
+                            {
+                                if (b.Emphasise) ImGui.SetWindowFontScale(baseFs * 1.1f);
+                                Centred(main, TabletChrome.Text);
+                                if (b.Emphasise) ImGui.SetWindowFontScale(baseFs);
+                            }
+                            else if (!string.IsNullOrEmpty(b.Empty))
+                            {
+                                Centred(b.Empty, TabletChrome.Muted);
+                            }
+                            if (!string.IsNullOrEmpty(b.DetailField))
+                            {
+                                var detail = profile.FieldValue(b.DetailField);
+                                if (!string.IsNullOrWhiteSpace(detail))
+                                    Centred(detail, new Vector4(TabletChrome.Text.X, TabletChrome.Text.Y, TabletChrome.Text.Z, 0.85f));
+                                else if (!string.IsNullOrEmpty(b.EmptyDetail))
+                                    Centred(b.EmptyDetail, TabletChrome.Muted);
+                            }
+                            break;
                     }
-                    if (!string.IsNullOrWhiteSpace(profile.StoreDescription))
-                        Centred(profile.StoreDescription, new Vector4(TabletChrome.Text.X, TabletChrome.Text.Y, TabletChrome.Text.Z, 0.85f));
-                    else if (profile.IsCreator)
-                        Centred("No store description yet.", TabletChrome.Muted);
                 }
                 ImGui.Dummy(new Vector2(0f, 8f * scale));
             }
@@ -441,6 +478,37 @@ internal sealed class ProfileCard
             ImGui.PopStyleColor(5);
             ImGui.PopStyleVar();
         }
+    }
+
+    /// <summary>The card's built-in layout, used as a fallback when an older app doesn't send
+    /// `card_layout` blocks (mirrors lib/tablet-profile-card.ts).</summary>
+    private static ProfileCardBlock[] DefaultLayout(TabletProfile profile)
+    {
+        var blocks = new List<ProfileCardBlock>
+        {
+            new() { Kind = "avatar" },
+            new() { Kind = "name", Follow = true },
+        };
+        if (!string.IsNullOrWhiteSpace(profile.Username)) blocks.Add(new ProfileCardBlock { Kind = "username" });
+        blocks.Add(new ProfileCardBlock { Kind = "tags" });
+        blocks.Add(new ProfileCardBlock { Kind = "counts" });
+        blocks.Add(new ProfileCardBlock { Kind = "divider" });
+        blocks.Add(new ProfileCardBlock { Kind = "section", Heading = "About", Field = "bio", Empty = "No bio yet." });
+        if (profile.JoinedAt is not null) blocks.Add(new ProfileCardBlock { Kind = "joined" });
+        if (profile.IsCreator || !string.IsNullOrWhiteSpace(profile.StoreName))
+        {
+            blocks.Add(new ProfileCardBlock { Kind = "divider" });
+            blocks.Add(new ProfileCardBlock
+            {
+                Kind = "section",
+                Heading = "Store",
+                Field = "store_name",
+                DetailField = "store_description",
+                EmptyDetail = profile.IsCreator ? "No creator description yet." : "",
+                Emphasise = true,
+            });
+        }
+        return blocks.ToArray();
     }
 
     /// <summary>Draws wrapped text centred horizontally inside the body child at the current cursor Y.</summary>

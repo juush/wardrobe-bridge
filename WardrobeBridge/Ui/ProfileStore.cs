@@ -1,5 +1,19 @@
 namespace WardrobeBridge.Ui;
 
+/// <summary>One layout block of the profile card, sent by the app (see
+/// the-wardrobe/lib/tablet-profile-card.ts). The card renders whatever blocks it receives, in order.</summary>
+internal sealed class ProfileCardBlock
+{
+    public string Kind { get; init; } = "";
+    public string Heading { get; init; } = "";
+    public string Field { get; init; } = "";
+    public string DetailField { get; init; } = "";
+    public string Empty { get; init; } = "";
+    public string EmptyDetail { get; init; } = "";
+    public bool Emphasise { get; init; }
+    public bool Follow { get; init; } = true;
+}
+
 /// <summary>Public profile data sent by the app for the in-tablet profile card.</summary>
 internal sealed class TabletProfile
 {
@@ -24,6 +38,20 @@ internal sealed class TabletProfile
     /// <summary>Follower / following counts shown in the profile card header.</summary>
     public int Followers { get; init; }
     public int FollowingCount { get; init; }
+    /// <summary>Ordered layout blocks built by the app's profile card. Empty = older app: the
+    /// card falls back to its built-in layout.</summary>
+    public ProfileCardBlock[] CardLayout { get; init; } = Array.Empty<ProfileCardBlock>();
+    /// <summary>The string value of a profile field by its snake_case name (section blocks read
+    /// their text through this, so new fields in the app need no plugin change).</summary>
+    public string FieldValue(string field) => field switch
+    {
+        "bio" => Bio,
+        "store_name" => StoreName,
+        "store_description" => StoreDescription,
+        "username" => Username,
+        "display_name" => DisplayName,
+        _ => "",
+    };
 }
 
 /// <summary>A follow / unfollow tapped on the tablet's profile card, waiting for the app.</summary>
@@ -124,6 +152,7 @@ internal static class ProfileStore
             CanFollow = p.CanFollow,
             Followers = p.Followers + (following == p.Following ? 0 : (following ? 1 : -1)),
             FollowingCount = p.FollowingCount,
+            CardLayout = p.CardLayout,
         };
     }
 }

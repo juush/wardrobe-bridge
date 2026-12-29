@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.47 — 2026-12-30
+
+### New
+- **Profile cards follow the app** — the tablet profile card is now drawn from a layout the Wardrobe app sends with each profile (`card_layout`), so layout changes made in the app appear on the tablet without a plugin update. Older app versions fall back to the built-in layout (unchanged).
+
 ## 0.1.46 — 2026-12-30
 
 ### New
