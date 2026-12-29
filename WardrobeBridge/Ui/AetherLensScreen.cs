@@ -9,11 +9,13 @@ namespace WardrobeBridge.Ui;
 internal sealed class AetherLensPost
 {
     public string Id { get; init; } = "";
+    public string AuthorId { get; init; } = "";
     public string Body { get; init; } = "";
     public string StoreName { get; init; } = "";
     public string Username { get; init; } = "";
     public string DisplayName { get; init; } = "";
     public string ImageUrl { get; init; } = "";
+    public string AvatarUrl { get; init; } = "";
     public DateTime CreatedAt { get; init; } = DateTime.UtcNow;
 }
 
@@ -228,9 +230,17 @@ internal sealed class AetherLensScreen
             var cardMax = cardMin + new Vector2(cardW, cardH);
             dl.AddRectFilled(cardMin, cardMax, TabletChrome.GuiColor(TabletChrome.Surface), 12f * scale);
 
-            // Avatar dot + author line.
+            // Avatar + author line (real profile picture when the app sent one).
             var av = cardMin + new Vector2(20f * scale, 22f * scale);
-            dl.AddCircleFilled(av, 12f * scale, TabletChrome.GuiColor(TabletChrome.Accent));
+            var avTex = ImageFor(p.AvatarUrl)?.GetWrapOrDefault();
+            if (avTex is not null && avTex.Width > 0 && avTex.Height > 0)
+            {
+                DrawImageCover(dl, ImageFor(p.AvatarUrl), av - new Vector2(12f * scale, 12f * scale), av + new Vector2(12f * scale, 12f * scale), 12f * scale);
+            }
+            else
+            {
+                dl.AddCircleFilled(av, 12f * scale, TabletChrome.GuiColor(TabletChrome.Accent));
+            }
             var author = AuthorOf(p);
             dl.AddText(new Vector2(av.X + 20f * scale, cardMin.Y + 12f * scale), TabletChrome.GuiColor(TabletChrome.Text), author);
             var date = p.CreatedAt.ToLocalTime().ToString("MMM d");
@@ -245,6 +255,16 @@ internal sealed class AetherLensScreen
             var thumb = 60f * scale;
             var tMin = new Vector2(cardMax.X - thumb - 12f * scale, cardMin.Y + (cardH - thumb) * 0.5f);
             DrawImageCover(dl, ImageFor(p.ImageUrl), tMin, tMin + new Vector2(thumb, thumb), 8f * scale);
+
+            // Profile picture / author tap: ask the desktop app to open its always-on-top profile
+            // popup. Registered BEFORE the open-card button below — ImGui gives the click to the
+            // first overlapping item, so the open button would otherwise swallow it.
+            var authorNameW = ImGui.CalcTextSize(AuthorOf(p)).X;
+            ImGui.SetCursorScreenPos(cardMin + new Vector2(8f * scale, 10f * scale));
+            if (ImGui.InvisibleButton($"##aetherlens-pfp-{p.Id}", new Vector2(24f * scale + 20f * scale + authorNameW, 24f * scale)))
+                ProfileStore.Open(p.AuthorId);
+            if (ImGui.IsItemHovered())
+                ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
 
             ImGui.InvisibleButton($"##aetherlens-post-{p.Id}", new Vector2(cardW, cardH));
             if (ImGui.IsItemClicked())

@@ -60,4 +60,58 @@ internal sealed class AppTheme
         Track = new Vector4(0.243f, 0.188f, 0.298f, 1f),
         Surface = new Vector4(0.165f, 0.129f, 0.212f, 1f),
     };
+
+    /// <summary>
+    /// The custom theme pushed from the Wardrobe desktop app's Settings picker (null = use the
+    /// built-in palettes above). When set it replaces every tablet screen's palette.
+    /// </summary>
+    public static AppTheme? Custom { get; set; }
+
+    /// <summary>
+    /// Builds a tablet palette from the desktop app's derived theme colours (hex "#rrggbb"): the
+    /// same role mapping the app uses — background = page base, primary = cards, secondary =
+    /// borders/tracks, accent, text.
+    /// </summary>
+    public static AppTheme? FromHex(string? background, string? primary, string? secondary, string? accent, string? text)
+    {
+        if (!TryHex(background, out var bg) || !TryHex(primary, out var card) ||
+            !TryHex(secondary, out var border) || !TryHex(accent, out var acc) || !TryHex(text, out var ink))
+            return null;
+
+        var bezel = new Vector4(bg.X * 0.78f, bg.Y * 0.78f, bg.Z * 0.78f, 1f);
+        var hover = new Vector4(
+            card.X * 0.5f + border.X * 0.5f,
+            card.Y * 0.5f + border.Y * 0.5f,
+            card.Z * 0.5f + border.Z * 0.5f,
+            1f);
+
+        return new AppTheme
+        {
+            Body = new Vector4(bg.X, bg.Y, bg.Z, 0.98f),
+            Bezel = bezel,
+            Text = new Vector4(ink.X, ink.Y, ink.Z, 1f),
+            Muted = new Vector4(ink.X, ink.Y, ink.Z, 0.60f),
+            Accent = new Vector4(acc.X, acc.Y, acc.Z, 1f),
+            AccentDim = new Vector4(acc.X, acc.Y, acc.Z, 0.28f),
+            RowHover = hover,
+            Track = new Vector4(border.X, border.Y, border.Z, 1f),
+            Surface = new Vector4(card.X, card.Y, card.Z, 1f),
+        };
+    }
+
+    public static bool TryHex(string? value, out Vector4 color)
+    {
+        color = default;
+        if (string.IsNullOrWhiteSpace(value)) return false;
+        var hex = value.Trim().TrimStart('#');
+        if (hex.Length == 3)
+            hex = $"{hex[0]}{hex[0]}{hex[1]}{hex[1]}{hex[2]}{hex[2]}";
+        if (hex.Length != 6) return false;
+        if (!byte.TryParse(hex.AsSpan(0, 2), System.Globalization.NumberStyles.HexNumber, null, out var r) ||
+            !byte.TryParse(hex.AsSpan(2, 2), System.Globalization.NumberStyles.HexNumber, null, out var g) ||
+            !byte.TryParse(hex.AsSpan(4, 2), System.Globalization.NumberStyles.HexNumber, null, out var b))
+            return false;
+        color = new Vector4(r / 255f, g / 255f, b / 255f, 1f);
+        return true;
+    }
 }

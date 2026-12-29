@@ -313,6 +313,27 @@ public sealed class HttpBridge : IDisposable
             return new(200, new { post_id = QueryParam(req, "post_id"), comments = Ui.AetherLensComments.For(QueryParam(req, "post_id") ?? "") });
         if (req.Method == "GET" && req.Path == "/aetherlens/requests")
             return new(200, new { post_ids = Ui.AetherLensComments.TakeRequests() });
+        if (req.Method == "GET" && req.Path == "/profile/requests")
+            return new(200, new { user_id = Ui.ProfileStore.OpenId });
+        if (req.Method == "GET" && req.Path == "/profile/follows")
+            return new(200, new { follows = Ui.ProfileStore.TakeFollows() });
+        if (req.Method == "GET" && req.Path == "/kupo/feed")
+            return new(200, new { following = Ui.KupoFeed.Get(0), community = Ui.KupoFeed.Get(1), trending = Ui.KupoFeed.Get(2) });
+        if (req.Method == "GET" && req.Path == "/kupo/likes")
+            return new(200, new { likes = Ui.KupoActions.TakeLikes() });
+        if (req.Method == "GET" && req.Path == "/kupo/pending")
+            return new(200, new { posts = Ui.KupoActions.PendingPosts });
+        if (req.Method == "POST" && req.Path == "/kupo/pending/ack")
+        {
+            try
+            {
+                var doc = JObject.Parse(req.Body ?? "{}");
+                var ids = (doc["ids"] as JArray)?.Select(t => t.ToString()).Where(s => s.Length > 0) ?? Enumerable.Empty<string>();
+                Ui.KupoActions.AckPosts(ids);
+            }
+            catch { /* ignore malformed body */ }
+            return new(200, new { ok = true });
+        }
         if (req.Method == "GET" && req.Path == "/aetherlens/pending")
             return new(200, new { comments = Ui.AetherLensComments.Pending });
         if (req.Method == "POST" && req.Path == "/aetherlens/pending/ack")
@@ -344,8 +365,27 @@ public sealed class HttpBridge : IDisposable
         var message = json["message"]?.ToString();
         if (!string.IsNullOrWhiteSpace(message))
         {
-            Ui.MessagesProvider.Instance.Push(message);
+            Ui.NotificationsProvider.Instance.Set(new[] { new Ui.NotificationItem("Wardrobe", message) });
             LogRing.Info($"Notify: message ({message})");
+        }
+        if (json["notifications"] is JArray notifArray)
+        {
+            var list = new List<Ui.NotificationItem>();
+            foreach (var item in notifArray.OfType<JObject>())
+            {
+                list.Add(new Ui.NotificationItem(
+                    item["actor"]?.ToString() ?? "Wardrobe",
+                    item["text"]?.ToString() ?? ""));
+            }
+            Ui.NotificationsProvider.Instance.Set(list);
+            LogRing.Info($"Notify: notifications={list.Count}");
+        }
+        if (json["tablet_font"] is JObject fontObj)
+        {
+            var family = fontObj["family"]?.ToString();
+            var weight = fontObj["weight"]?.Value<int>() ?? 500;
+            Ui.TabletFont.Request(family, weight);
+            LogRing.Info($"Notify: tablet_font={family} {weight}");
         }
         if (json["mod_updates"] is { Type: JTokenType.Integer } updatesToken)
         {
@@ -370,16 +410,49 @@ public sealed class HttpBridge : IDisposable
                 posts.Add(new Ui.AetherLensPost
                 {
                     Id = item["id"]?.ToString() ?? "",
+                    AuthorId = item["author_id"]?.ToString() ?? "",
                     Body = item["body"]?.ToString() ?? "",
                     StoreName = item["store_name"]?.ToString() ?? "",
                     Username = item["username"]?.ToString() ?? "",
                     DisplayName = item["display_name"]?.ToString() ?? "",
                     ImageUrl = item["image_url"]?.ToString() ?? "",
+                    AvatarUrl = item["avatar_url"]?.ToString() ?? "",
                     CreatedAt = created == default ? DateTime.UtcNow : created.ToUniversalTime(),
                 });
             }
             Ui.AetherLensFeed.Set(posts);
             LogRing.Info($"Notify: aetherlens_feed={posts.Count}");
+        }
+        if (json["tablet_profiles"] is JArray profilesArray)
+        {
+            var profiles = new List<Ui.TabletProfile>();
+            foreach (var item in profilesArray.OfType<JObject>())
+            {
+                profiles.Add(new Ui.TabletProfile
+                {
+                    Id = item["id"]?.ToString() ?? "",
+                    Username = item["username"]?.ToString() ?? "",
+                    DisplayName = item["display_name"]?.ToString() ?? "",
+                    Bio = item["bio"]?.ToString() ?? "",
+                    AvatarUrl = item["avatar_url"]?.ToString() ?? "",
+                    IsCreator = item["is_creator"]?.Value<bool>() ?? false,
+                    Tester = item["tester"]?.Value<bool>() ?? false,
+                    StoreName = item["store_name"]?.ToString() ?? "",
+                    StoreDescription = item["store_description"]?.ToString() ?? "",
+                    Following = item["following"]?.Value<bool>() ?? false,
+                    CanFollow = item["can_follow"]?.Value<bool>() ?? false,
+                });
+            }
+            Ui.ProfileStore.Set(profiles);
+            LogRing.Info($"Notify: tablet_profiles={profiles.Count}");
+        }
+        if (json["kupo_feed"] is JObject kupoFeedObj)
+        {
+            var following = ParseKupoPosts(kupoFeedObj["following"] as JArray);
+            var community = ParseKupoPosts(kupoFeedObj["community"] as JArray);
+            var trending = ParseKupoPosts(kupoFeedObj["trending"] as JArray);
+            Ui.KupoFeed.Set(following, community, trending);
+            LogRing.Info($"Notify: kupo_feed={following.Length}/{community.Length}/{trending.Length}");
         }
         if (json["aetherlens_comments"] is JObject commentsObj)
         {
@@ -402,7 +475,107 @@ public sealed class HttpBridge : IDisposable
             if (postId.Length > 0) Ui.AetherLensComments.Set(postId, list);
             LogRing.Info($"Notify: aetherlens_comments={list.Count} for {postId}");
         }
+        if (json.TryGetValue("tablet_theme", out var themeToken))
+        {
+            if (themeToken.Type == JTokenType.Null)
+            {
+                Ui.AppTheme.Custom = null;
+                _config.TabletThemeBackground = null;
+                _config.TabletThemePrimary = null;
+                _config.TabletThemeSecondary = null;
+                _config.TabletThemeAccent = null;
+                _config.TabletThemeText = null;
+                _config.Save(_pluginInterface);
+                LogRing.Info("Notify: tablet_theme=default");
+            }
+            else if (themeToken is JObject themeObj)
+            {
+                var bg = themeObj["background"]?.ToString();
+                var primary = themeObj["primary"]?.ToString();
+                var secondary = themeObj["secondary"]?.ToString();
+                var accent = themeObj["accent"]?.ToString();
+                var text = themeObj["text"]?.ToString();
+                var custom = Ui.AppTheme.FromHex(bg, primary, secondary, accent, text);
+                Ui.AppTheme.Custom = custom;
+                if (custom is not null)
+                {
+                    _config.TabletThemeBackground = bg;
+                    _config.TabletThemePrimary = primary;
+                    _config.TabletThemeSecondary = secondary;
+                    _config.TabletThemeAccent = accent;
+                    _config.TabletThemeText = text;
+                    _config.Save(_pluginInterface);
+                }
+                LogRing.Info($"Notify: tablet_theme={(custom is null ? "invalid" : "custom")}");
+            }
+        }
         return new(200, new { ok = true });
+    }
+
+    private static Ui.KupoPost[] ParseKupoPosts(JArray? array)
+    {
+        if (array is null) return Array.Empty<Ui.KupoPost>();
+        var posts = new List<Ui.KupoPost>();
+        foreach (var item in array.OfType<JObject>())
+        {
+            DateTime.TryParse(item["created_at"]?.ToString(), out var created);
+            posts.Add(new Ui.KupoPost
+            {
+                Id = item["id"]?.ToString() ?? "",
+                AuthorId = item["author_id"]?.ToString() ?? "",
+                Body = item["body"]?.ToString() ?? "",
+                StoreName = item["store_name"]?.ToString() ?? "",
+                Username = item["username"]?.ToString() ?? "",
+                DisplayName = item["display_name"]?.ToString() ?? "",
+                AvatarUrl = item["avatar_url"]?.ToString() ?? "",
+                CreatedAt = created == default ? DateTime.UtcNow : created.ToUniversalTime(),
+                LikeCount = item["like_count"]?.Value<int>() ?? 0,
+                CommentCount = item["comment_count"]?.Value<int>() ?? 0,
+                LikedByMe = item["liked_by_me"]?.Value<bool>() ?? false,
+            });
+        }
+        return posts.ToArray();
+    }
+
+    /// <summary>Parses the body of GET /kupo/feed ({ following, community, trending }) and fills the tablet feed.</summary>
+    internal static void ParseKupoFeed(string json)
+    {
+        try
+        {
+            using var doc = System.Text.Json.JsonDocument.Parse(json);
+            var root = doc.RootElement;
+            static System.Text.Json.JsonElement? Prop(System.Text.Json.JsonElement el, string name) => el.TryGetProperty(name, out var v) ? v : null;
+            Ui.KupoPost[] Parse(System.Text.Json.JsonElement? el)
+            {
+                if (el is not { ValueKind: System.Text.Json.JsonValueKind.Array } arr) return Array.Empty<Ui.KupoPost>();
+                var list = new List<Ui.KupoPost>();
+                foreach (var item in arr.EnumerateArray())
+                {
+                    var createdStr = Prop(item, "created_at")?.GetString();
+                    DateTime.TryParse(createdStr, out var created);
+                    list.Add(new Ui.KupoPost
+                    {
+                        Id = Prop(item, "id")?.GetString() ?? "",
+                        AuthorId = Prop(item, "author_id")?.GetString() ?? "",
+                        Body = Prop(item, "body")?.GetString() ?? "",
+                        StoreName = Prop(item, "store_name")?.GetString() ?? "",
+                        Username = Prop(item, "username")?.GetString() ?? "",
+                        DisplayName = Prop(item, "display_name")?.GetString() ?? "",
+                        AvatarUrl = Prop(item, "avatar_url")?.GetString() ?? "",
+                        CreatedAt = created == default ? DateTime.UtcNow : created.ToUniversalTime(),
+                        LikeCount = Prop(item, "like_count")?.GetInt32() ?? 0,
+                        CommentCount = Prop(item, "comment_count")?.GetInt32() ?? 0,
+                        LikedByMe = Prop(item, "liked_by_me")?.GetBoolean() ?? false,
+                    });
+                }
+                return list.ToArray();
+            }
+            Ui.KupoFeed.Set(Parse(Prop(root, "following")), Parse(Prop(root, "community")), Parse(Prop(root, "trending")));
+        }
+        catch
+        {
+            // malformed payload; ignore
+        }
     }
 
     private HttpResponse HandleGlamourerState()

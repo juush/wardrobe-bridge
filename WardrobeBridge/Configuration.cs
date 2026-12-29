@@ -51,6 +51,10 @@ public sealed class Configuration : IPluginConfiguration
     public int AetherLensTileCol { get; set; } = -1;
     public int AetherLensTileRow { get; set; } = -1;
 
+    /// <summary>Grid cell of the Kupo! app tile; -1 = not placed yet.</summary>
+    public int KupoTileCol { get; set; } = -1;
+    public int KupoTileRow { get; set; } = -1;
+
     /// <summary>Saved tablet window position; X &lt; 0 means "not set yet" (centered on first open).</summary>
     public float TabletPosX { get; set; } = -1f;
     public float TabletPosY { get; set; } = -1f;
@@ -63,6 +67,27 @@ public sealed class Configuration : IPluginConfiguration
     /// has already chosen/cleared a wallpaper) so we only do it once.
     /// </summary>
     public bool TabletWallpaperInitialised { get; set; }
+
+    /// <summary>
+    /// The tablet's custom palette pushed from the Wardrobe app's theme picker (hex colours); null =
+    /// use the built-in per-app palettes.
+    /// </summary>
+    public string? TabletThemeBackground { get; set; }
+    public string? TabletThemePrimary { get; set; }
+    public string? TabletThemeSecondary { get; set; }
+    public string? TabletThemeAccent { get; set; }
+    public string? TabletThemeText { get; set; }
+
+    /// <summary>Show the mod settings sheet as tabs (one tab per settings group) instead of a list.</summary>
+    public bool TabletModSettingsTabs { get; set; } = true;
+
+    /// <summary>Show the tablet clock in 24-hour format (off = 12-hour with AM/PM).</summary>
+    public bool TabletClock24Hour { get; set; } = true;
+
+    /// <summary>Tablet size (0.78–1.625, default 1.3 = 100%). Drives the whole tablet: window
+    /// size, text, padding and icons all scale with it — independent of the game's UI scale.
+    /// 1.3 is the tablet's design size and is displayed as 100% in the settings slider.</summary>
+    public float TabletSize { get; set; } = 1.3f;
 
     public void Save(IDalamudPluginInterface pi) => pi.SavePluginConfig(this);
 }

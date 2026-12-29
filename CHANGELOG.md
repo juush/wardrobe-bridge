@@ -1,0 +1,34 @@
+# Changelog
+
+## 0.1.41 — 2026-12-29
+
+### Kupo! app
+- New **Kupo!** app on the tablet: three tabs (Following / Community / Trending), long post cards with the author's profile picture, age (`5m` / `3h` / `2d`), the cat like button and comment count.
+- Post modal with the latest 3 comments, a **Write a comment...** box (Enter posts), and **Expand** to shift the modal into the right half with the full scrollable comment list.
+- **Kupo!** speech-bubble composer next to the Kupo! button, fades in/out like the notification bubble; posts are limited to 300 characters.
+- Feed data comes from the Wardrobe app over the bridge (`/notify` `kupo_feed`); likes and posts go back to the app for Supabase.
+
+### Profile cards
+- Tap a profile picture or author name in Kupo! or AetherLens to open an in-tablet profile card (avatar, display name, @username, tags, bio, store, **Follow/Following**, Close).
+
+### Tablet
+- Resizable in **Settings → Size** (60–125%, anchored so the tablet's top-left stays put); base 100% is the old 130%.
+- 12h/24h clock in **Settings → Clock**.
+- App windows scroll; the home screen doesn't. Apps open with an iOS-style zoom and a soft themed outline; a sliver of wallpaper shows below every app window.
+- Mod settings sheet: two columns, optional section tabs, follows the main tablet theme.
+- Notification bubble: fades in over the icons, clipped to the tablet, fixed size, no outline.
+- Font now syncs from the Wardrobe app (downloaded TTF, fixed 20 px base scaled with tablet size).
+- Theme sync from the app (`tablet_theme`): shell, app windows, mod settings sheet and dropdowns follow the app's theme picker.
+- Home gesture bar is a single **Home** button with a soft glow; **Minimize** moved to a home-screen tile.
+
+### Earlier in this series
+- 0.1.40: Tokyo_Pink as the default tablet wallpaper.
+
+## 0.1.40 — 2026-12-28
+
+- Tokyo_Pink ships as the default tablet wallpaper (extracted from the assembly on first run).
+
+## 0.1.39 — 2026-12-28
+
+- New **AetherLens** app with an image feed and post detail (image left, comments right).
+- Comments posted on the tablet go to Wardrobe through the desktop app.

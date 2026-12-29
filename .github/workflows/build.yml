@@ -41,9 +41,17 @@ jobs:
         run: |
           TAG="${GITHUB_REF_NAME}"
           VERSION="${TAG#v}"
-          NOTES="WardrobeBridge ${VERSION} — Dalamud plugin for the Wardrobe desktop app."
+          # Release notes: the matching section of CHANGELOG.md (falls back to a one-liner).
+          NOTES="$(awk -v v="$VERSION" '
+            /^## / { if (found) exit; if (index($0, "## " v)) found = 1 }
+            found { print }
+          ' CHANGELOG.md)"
+          if [ -z "$NOTES" ]; then
+            NOTES="WardrobeBridge ${VERSION} — Dalamud plugin for the Wardrobe desktop app."
+          fi
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/latest.zip --clobber
+            gh release edit "$TAG" --notes "$NOTES"
           else
             gh release create "$TAG" dist/latest.zip --title "WardrobeBridge ${TAG}" --notes "$NOTES"
           fi

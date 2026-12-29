@@ -1,4 +1,5 @@
 using System.Numerics;
+using Newtonsoft.Json;
 
 namespace WardrobeBridge.Ui;
 
@@ -14,9 +15,9 @@ internal sealed class AetherLensComment
 /// <summary>A comment typed on the tablet, waiting for the desktop app to post it to Supabase.</summary>
 internal sealed class PendingAetherLensComment
 {
-    public string Id { get; init; } = "";
-    public string PostId { get; init; } = "";
-    public string Body { get; init; } = "";
+    [JsonProperty("id")] public string Id { get; init; } = "";
+    [JsonProperty("post_id")] public string PostId { get; init; } = "";
+    [JsonProperty("body")] public string Body { get; init; } = "";
 }
 
 /// <summary>

@@ -39,7 +39,14 @@ public sealed class Plugin : IDalamudPlugin
     public Plugin()
     {
         _configuration = PluginInterface.GetPluginConfig() as Configuration ?? new Configuration();
+        Ui.TabletFont.Directory = PluginInterface.ConfigDirectory.FullName;
         ApplyDefaultWallpaper();
+        Ui.AppTheme.Custom = Ui.AppTheme.FromHex(
+            _configuration.TabletThemeBackground,
+            _configuration.TabletThemePrimary,
+            _configuration.TabletThemeSecondary,
+            _configuration.TabletThemeAccent,
+            _configuration.TabletThemeText);
         _configuration.Save(PluginInterface);
 
         _penumbra = new Penumbra(PluginInterface, Objects, Framework, Log);

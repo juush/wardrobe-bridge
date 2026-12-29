@@ -32,7 +32,7 @@ public sealed class TabletPanel : IUiPanel
     private bool _onlyUpdates;
     private string? _selectedDir;
 
-    private enum Screen { Home, Mods, Detail, Folders, Settings, AetherLens }
+    private enum Screen { Home, Mods, Detail, Folders, Settings, AetherLens, Kupo }
     private Screen _screen = Screen.Home;
     /// <summary>Folder the mod list is filtered to ("" = all folders).</summary>
     private string _folderFilter = string.Empty;
@@ -43,8 +43,19 @@ public sealed class TabletPanel : IUiPanel
     private float _easedDrawer;
     private bool _dragging;
     private float _navHomeT = 1f;
+    private float _navHover; // 0..1 hover fade for the whole gesture bar
+    /// <summary>The tablet scale that is shown as 100% (the tablet's design size).</summary>
+    private const float TabletBaseSize = 1.3f;
+    private bool _resizeDragging;
+    private Vector2 _resizeAnchor;
+    private Vector2 _lastTabletTop;
+    /// <summary>Open-animation progress for an app window: 0 = at the home tile, 1 = fully open.</summary>
+    private float _appOpenT = 1f;
+    private Vector2 _appOpenFrom;
     private readonly StatusBar _statusBar = new();
     private readonly AetherLensScreen _aetherLens;
+    private readonly KupoScreen _kupo;
+    private readonly ProfileCard _profileCard;
     private List<HomeApp>? _apps;
     private bool _miniDragging;
     private Vector2 _miniDragOffset;
@@ -54,6 +65,9 @@ public sealed class TabletPanel : IUiPanel
     private float _drawerT;
     private string? _drawerDir;
     private string? _drawerClosingDir;
+    /// <summary>Active settings-section tab in the mod settings sheet (null = first section).</summary>
+    private string? _drawerTab;
+    private string? _drawerTabMod;
     private sealed record ModEntry(string Directory, string Name, bool Enabled, string? Author, string? Version, string? Folder);
     private sealed record FolderRow(string Path, string Name, int Depth, int Count);
 
@@ -71,6 +85,8 @@ public sealed class TabletPanel : IUiPanel
         _log = log;
         _textures = textures;
         _aetherLens = new AetherLensScreen(textures, log, config);
+        _kupo = new KupoScreen(textures, log, config);
+        _profileCard = new ProfileCard(textures, log);
     }
 
     public void Toggle()
@@ -95,7 +111,11 @@ public sealed class TabletPanel : IUiPanel
         if (!_config.TabletOpen)
             return;
 
-        var scale = MathF.Max(0.75f, ImGui.GetFontSize() / 18f);
+        // The tablet's own size drives everything on it (text, padding, icons) — never the
+        // user's game UI scale, which would make the tablet text oversized. `TabletSize`
+        // (0.75–1.5, default 1). The window is anchored by its top-left corner, so resizing
+        // grows/shrinks downward and the top edge stays stationary.
+        var scale = Math.Clamp(_config.TabletSize, TabletBaseSize * 0.6f, TabletBaseSize * 1.25f);
         if (_config.TabletMinimized)
         {
             DrawMinimizedBar(scale);
@@ -114,14 +134,17 @@ public sealed class TabletPanel : IUiPanel
             _drawerClosingDir = null;
         var eased = 1f - (1f - _drawerT) * (1f - _drawerT); // ease-out
         _easedDrawer = eased;
-        var size = new Vector2(baseSize.X, baseSize.Y + drawerH * eased);
+        // The tablet window itself is a fixed size: apps live inside it, and the mod settings
+        // sheet is drawn in its own separate window attached below the tablet instead of growing
+        // the tablet window.
+        var size = baseSize;
 
         EnsureWallpaper();
 
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(0f, 0f));
         ImGui.PushStyleVar(ImGuiStyleVar.WindowRounding, TabletChrome.Radius * scale);
         ImGui.PushStyleColor(ImGuiCol.WindowBg, new Vector4(0f, 0f, 0f, 0f));
-        var flags = ImGuiWindowFlags.NoDecoration | ImGuiWindowFlags.NoBackground | ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoMove;
+        var flags = ImGuiWindowFlags.NoDecoration | ImGuiWindowFlags.NoBackground | ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse;
         ImGui.SetNextWindowSize(size, ImGuiCond.Always);
         if (_config.TabletPosX >= 0f && _config.TabletPosY >= 0f)
             ImGui.SetNextWindowPos(new Vector2(_config.TabletPosX, _config.TabletPosY), ImGuiCond.Always);
@@ -136,22 +159,85 @@ public sealed class TabletPanel : IUiPanel
             ImGui.PopStyleVar(2);
 
             TabletChrome.PushStyle();
+            var fontPush = TabletFont.Push();
+            // Text on the tablet is 18px at the 100% design size and scales only with the tablet.
+            // Normalise against the font actually in use (the synced app font or Dalamud's default)
+            // so the text is the same pixel size whichever font is active: reset the window scale
+            // to 1 first, read the font's base size, then apply the ratio we want.
+            ImGui.SetWindowFontScale(1f);
+            var activeFontPx = MathF.Max(1f, ImGui.GetFontSize());
+            var fontScale = scale / TabletBaseSize;
+            ImGui.SetWindowFontScale((20f * fontScale) / activeFontPx);
+            try
+            {
             _dragRects.Clear();
             var tabletTop = ImGui.GetCursorScreenPos();
+            _lastTabletTop = tabletTop;
             // Per-app theme: system apps (Home, Settings) use the Wardrobe palette; the Penumbra app
-            // uses its own. Push the colors after the app's frame is drawn so the body/bezel follow.
-            var theme = _screen == Screen.Folders || _screen == Screen.Mods || _screen == Screen.Detail
+            // uses its own. A custom theme pushed from the desktop app overrides all of them.
+            // Advance the app-window open animation (runs once right after an app is opened).
+            if (_screen != Screen.Home && _appOpenT < 1f)
+                _appOpenT = MathF.Min(1f, _appOpenT + ImGui.GetIO().DeltaTime / 0.28f);
+
+            var theme = AppTheme.Custom ?? (_screen == Screen.Folders || _screen == Screen.Mods || _screen == Screen.Detail
                 ? AppTheme.Penumbra
-                : _screen == Screen.AetherLens ? AppTheme.AetherLens : AppTheme.Wardrobe;
+                : _screen == Screen.AetherLens ? AppTheme.AetherLens
+                : _screen == Screen.Kupo ? AppTheme.Penumbra
+                : AppTheme.Wardrobe);
             var navH = 22f * scale;
             var statusH = StatusBar.Height(scale);
-            var wallpaperBg = _screen == Screen.Home ? _wallpaper : null;
+            // The wallpaper stays visible behind the notification bar (and around the app window)
+            // on every screen, so apps look like overlays on the home screen.
+            var wallpaperBg = _wallpaper;
             Vector2 contentPos, contentSize;
             TabletChrome.SetTheme(theme);
             TabletChrome.PushColors();
             try
             {
-                TabletChrome.BeginScreen("tablet-screen", baseSize, out contentPos, out contentSize, wallpaperBg, navH, statusH);
+                TabletChrome.BeginScreen("tablet-screen", baseSize, out contentPos, out contentSize, wallpaperBg, navH, statusH, tile: _screen != Screen.Home);
+
+                // App window: a rounded card that zooms in from the home tile on open.
+                if (_screen != Screen.Home)
+                {
+                    var appDl = ImGui.GetWindowDrawList();
+                    var winMin = new Vector2(contentPos.X - 3f, contentPos.Y - 3f);
+                    var winMax = contentPos + contentSize + new Vector2(3f, 3f);
+                    var openT = _appOpenT;
+                    var easedOpen = 1f - (1f - openT) * (1f - openT) * (1f - openT);
+                    var from = _appOpenFrom;
+                    if (from.X <= 0f || from.Y <= 0f)
+                    {
+                        from = new Vector2((winMin.X + winMax.X) * 0.5f, (winMin.Y + winMax.Y) * 0.5f);
+                        _appOpenFrom = from;
+                    }
+                    // Interpolate the window rect between the tile's centre (tiny) and the full window.
+                    var s = 0.15f + 0.85f * easedOpen;
+                    var cx = from.X + ((winMin.X + winMax.X) * 0.5f - from.X) * easedOpen;
+                    var cy = from.Y + ((winMin.Y + winMax.Y) * 0.5f - from.Y) * easedOpen;
+                    var w2 = (winMax.X - winMin.X) * 0.5f * s;
+                    var h2 = (winMax.Y - winMin.Y) * 0.5f * s;
+                    var animMin = new Vector2(cx - w2, cy - h2);
+                    var animMax = new Vector2(cx + w2, cy + h2);
+                    var radiusPx = (14f + (1f - easedOpen) * 10f) * scale;
+                    // Shadow + window fill (the app's body colour) behind the content, then a soft
+                    // outline in the active theme's accent colour.
+                    appDl.AddRectFilled(animMin + new Vector2(0f, 4f * scale), animMax + new Vector2(0f, 4f * scale), 0x66000000u, radiusPx);
+                    appDl.AddRectFilled(animMin, animMax, ImGui.ColorConvertFloat4ToU32(TabletChrome.Body), radiusPx);
+                    var accent = TabletChrome.Accent;
+                    for (var glow = 3; glow >= 1; glow--)
+                    {
+                        var spread = glow * 2f * scale;
+                        var a = 0.10f * (4 - glow) * easedOpen;
+                        appDl.AddRect(animMin - new Vector2(spread), animMax + new Vector2(spread),
+                            ImGui.ColorConvertFloat4ToU32(new Vector4(accent.X, accent.Y, accent.Z, a)),
+                            radiusPx + spread, ImDrawFlags.RoundCornersAll, 1.5f * scale);
+                    }
+                    appDl.AddRect(animMin, animMax, ImGui.ColorConvertFloat4ToU32(new Vector4(accent.X, accent.Y, accent.Z, 0.55f * easedOpen)),
+                        radiusPx, ImDrawFlags.RoundCornersAll, MathF.Max(1f, 1.5f * scale));
+                    // Clip the app content to the animated window while it is still small, and
+                    // never over the notification bar: the bar strip stays showing the wallpaper.
+                    ImGui.PushClipRect(new Vector2(MathF.Max(winMin.X, animMin.X), MathF.Max(winMin.Y, animMin.Y)), new Vector2(MathF.Min(winMax.X, animMax.X), MathF.Min(winMax.Y, animMax.Y)), true);
+                }
 
                 ImGui.PushClipRect(contentPos, contentPos + contentSize, true);
                 ImGui.SetCursorScreenPos(contentPos);
@@ -160,24 +246,38 @@ public sealed class TabletPanel : IUiPanel
                     case Screen.Home: DrawHome(contentSize, scale); break;
                     case Screen.Settings: DrawSettings(contentSize, scale); break;
                     case Screen.AetherLens: _aetherLens.Draw(contentPos, contentSize, scale); break;
+                    case Screen.Kupo: _kupo.Draw(contentPos, contentSize, scale); break;
                     case Screen.Folders: DrawFolders(contentSize, scale); break;
                     default: DrawModList(contentSize, scale); break;
                 }
                 ImGui.PopClipRect();
+                if (_screen != Screen.Home)
+                    ImGui.PopClipRect();
                 TabletChrome.EndScreen();
 
                 // Notification/status bar across the top of the screen (Pixel-style).
-                _statusBar.Draw(new Vector2(contentPos.X, contentPos.Y - statusH), contentSize.X, scale);
+                StatusBar.Use24Hour = _config.TabletClock24Hour;
+                _statusBar.Draw(new Vector2(contentPos.X, contentPos.Y - statusH), contentSize.X, scale,
+                    tabletTop + new Vector2(TabletChrome.Bezel), tabletTop + baseSize - new Vector2(TabletChrome.Bezel));
             }
             finally
             {
                 TabletChrome.PopColors();
-                TabletChrome.SetTheme(AppTheme.Wardrobe);
+                // The settings sheet belongs to the tablet shell, not to the app inside the screen,
+                // so leave the shell theme active for it.
+                TabletChrome.SetTheme(AppTheme.Custom ?? AppTheme.Wardrobe);
             }
 
-            // Android-style system navigation bar at the bottom of the screen: Back and Home.
+            // Android-style system navigation bar at the bottom of the screen: Home only.
             // Its pill is drawn inside the screen; only a slim band is reserved under the content.
-            DrawNavBar(new Vector2(contentPos.X, contentPos.Y + contentSize.Y), new Vector2(contentSize.X, navH), scale);
+            // It is always anchored to the bottom of the screen (same spot on every screen, home
+            // or an app) regardless of how the screen content is inset.
+            var screenBottom = tabletTop + baseSize - new Vector2(TabletChrome.Bezel);
+            DrawNavBar(new Vector2(contentPos.X, screenBottom.Y - navH), new Vector2(contentSize.X, navH), scale);
+
+            // Profile card: opens when a profile picture / author name is tapped in Kupo! or
+            // AetherLens, drawn over everything else in the tablet.
+            _profileCard.Draw(tabletTop + new Vector2(TabletChrome.Bezel), baseSize - new Vector2(TabletChrome.Bezel * 2f), scale);
 
             // Drag the tablet by its bezel frame: the strips around the screen, not the screen
             // content itself (apps/buttons live there).
@@ -189,27 +289,34 @@ public sealed class TabletPanel : IUiPanel
             _dragRects.Add((new Vector2(screenMaxPt.X, screenMinPt.Y), new Vector2(tabletTop.X + baseSize.X, screenMaxPt.Y))); // right
             _dragRects.Add((new Vector2(tabletTop.X, screenMaxPt.Y), tabletTop + baseSize)); // bottom
 
-            // Minimize (-") button in the top-right corner of the tablet frame.
-            var minW = 30f * scale;
-            var minH = 22f * scale;
-            var minPos = tabletTop + new Vector2(baseSize.X - minW - 14f * scale, 4f * scale);
-            ImGui.SetCursorScreenPos(minPos);
-            if (ImGui.InvisibleButton("##minimize-tablet", new Vector2(minW, minH)))
-            {
-                _config.TabletMinimized = true;
-                _config.Save(Plugin.PluginInterface);
-            }
-            if (ImGui.IsItemHovered())
-                ImGui.GetWindowDrawList().AddRectFilled(minPos, minPos + new Vector2(minW, minH), ImGui.ColorConvertFloat4ToU32(TabletChrome.RowHover), 10f);
-            var minusP = minPos + new Vector2(minW * 0.5f, minH * 0.5f);
-            ImGui.GetWindowDrawList().AddLine(minusP - new Vector2(5f * scale, 0f), minusP + new Vector2(5f * scale, 0f), ImGui.ColorConvertFloat4ToU32(TabletChrome.Text), 2f * scale);
+            // Minimize moved to a home-screen tile (see DrawHome); the bezel corner button is gone.
 
             if (_drawerT > 0.001f)
-                DrawDrawer(tabletTop, baseSize, scale, drawerH, eased);
+            {
+                // The sheet lives outside the screen's style push (the colours were popped above),
+                // so push the shell theme again or its widgets fall back to ImGui's default theme.
+                var drawerTheme = AppTheme.Custom ?? AppTheme.Wardrobe;
+                TabletChrome.SetTheme(drawerTheme);
+                TabletChrome.PushColors();
+                try
+                {
+                    DrawDrawer(tabletTop, baseSize, scale, drawerH, eased);
+                }
+                finally
+                {
+                    TabletChrome.PopColors();
+                    TabletChrome.SetTheme(AppTheme.Custom ?? AppTheme.Wardrobe);
+                }
+            }
             HandleDrag();
             _fileDialog.Draw();
 
             TabletChrome.PopStyle();
+            }
+            finally
+            {
+                fontPush?.Dispose();
+            }
         }
         else
         {
@@ -220,102 +327,93 @@ public sealed class TabletPanel : IUiPanel
     }
 
     /// <summary>
-    /// Modern Android-style gesture bar: a centered pill at the bottom of the screen. Tapping its
-    /// left half is Back, its right half is Home; it widens slightly on hover to show the hints.
+    /// Modern Android-style gesture bar: a single centered pill at the bottom of the screen.
+    /// Clicking anywhere on it goes Home.
     /// </summary>
     private void DrawNavBar(Vector2 pos, Vector2 size, float scale)
     {
-        var dl = ImGui.GetWindowDrawList();
+        // Drawn on the foreground draw list so it stays visible above app windows (their children
+        // are separate ImGui windows and paint over the tablet window's own draw list).
+        var dl = ImGui.GetForegroundDrawList();
         var midX = pos.X + size.X * 0.5f;
         var midY = pos.Y + size.Y * 0.5f;
 
         var pillW = 132f * scale;
         var pillH = 5f * scale;
+        var dt = ImGui.GetIO().DeltaTime;
+
+        // One element: the whole bar hovers/glows as a unit; only the click splits into back/home.
+        var hitHalfMin = midX - pillW * 0.5f - 14f * scale;
+        var hitHalfMax = midX + pillW * 0.5f + 14f * scale;
+        var mouse = ImGui.GetIO().MousePos;
+        var pointerInBar = mouse.Y >= pos.Y && mouse.Y <= pos.Y + size.Y
+                          && mouse.X >= hitHalfMin && mouse.X <= hitHalfMax;
+        var hoverTarget = pointerInBar ? 1f : 0f;
+        var hoverStep = dt / 0.16f;
+        if (_navHover < hoverTarget)
+            _navHover = Math.Min(hoverTarget, _navHover + hoverStep);
+        else if (_navHover > hoverTarget)
+            _navHover = Math.Max(hoverTarget, _navHover - hoverStep);
+
         // Home-button jump: while the click animation runs, the pill lifts briefly and settles.
-        var t = ImGui.GetIO().DeltaTime;
-        if (_navHomeT < 1f) _navHomeT = Math.Clamp(_navHomeT + t / 0.28f, 0f, 1f);
-        var jump = _navHomeT < 1f ? MathF.Sin(_navHomeT * MathF.PI) * 5f * scale : 0f;        var pMin = new Vector2(midX - pillW * 0.5f, midY - pillH * 0.5f - jump);
+        if (_navHomeT < 1f) _navHomeT = Math.Clamp(_navHomeT + dt / 0.28f, 0f, 1f);
+        var jump = _navHomeT < 1f ? MathF.Sin(_navHomeT * MathF.PI) * 5f * scale : 0f;
+
+        var pMin = new Vector2(midX - pillW * 0.5f, midY - pillH * 0.5f - jump);
         var pMax = new Vector2(midX + pillW * 0.5f, midY + pillH * 0.5f - jump);
+
+        // Soft accent glow around the whole pill: many faint, progressively smaller rounded rects
+        // make a smooth falloff instead of visible bands.
+        DrawNavGlow(dl, pMin, pMax, pillH, TabletChrome.Accent, _navHover);
 
         var hitMin = new Vector2(pMin.X - 14f * scale, pos.Y);
         var hitMax = new Vector2(pMax.X + 14f * scale, pos.Y + size.Y);
-        ImGui.SetCursorScreenPos(hitMin);
-        ImGui.InvisibleButton("##nav-bar", hitMax - hitMin);
-        var hovered = ImGui.IsItemHovered();
-        var clicked = ImGui.IsItemClicked();
+        // Hit-test in screen space: an InvisibleButton here would be blocked by the app window's
+        // child window covering the bottom of the tablet.
+        var hovered = ImGui.IsMouseHoveringRect(hitMin, hitMax);
+        var clicked = hovered && ImGui.IsMouseClicked(ImGuiMouseButton.Left);
+        if (clicked) ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
 
-        var pillColor = hovered
-            ? ImGui.ColorConvertFloat4ToU32(TabletChrome.Text)
-            : ImGui.ColorConvertFloat4ToU32(TabletChrome.Muted);
+        var pillColor = ImGui.ColorConvertFloat4ToU32(
+            hovered ? TabletChrome.Text : TabletChrome.Muted);
         dl.AddRectFilled(pMin, pMax, pillColor, pillH * 0.5f);
-
-        if (hovered)
-        {
-            // Hint glyphs appear inside the bar while hovering: back chevron on the left, home circle
-            // on the right.
-            var c = ImGui.ColorConvertFloat4ToU32(TabletChrome.Muted);
-            var lx = midX - 40f * scale;
-            dl.AddLine(new Vector2(lx + 4f * scale, midY - 5f * scale), new Vector2(lx - 3f * scale, midY), c, 1.5f * scale);
-            dl.AddLine(new Vector2(lx - 3f * scale, midY), new Vector2(lx + 4f * scale, midY + 5f * scale), c, 1.5f * scale);
-            dl.AddCircle(new Vector2(midX + 40f * scale, midY), 4.5f * scale, c, 0, 1.5f * scale);
-        }
 
         if (clicked)
         {
-            var mx = ImGui.GetIO().MousePos.X;
-            if (mx < midX)
-                GoBack();
-            else
-            {
-                _navHomeT = 0f;
-                GoHome();
-            }
+            // Always play the jump animation, even when the home screen is already open.
+            _navHomeT = 0f;
+            GoHome();
         }
     }
 
-    /// <summary>Android Back: close the drawer, then step back toward the launcher.</summary>
-    private void GoBack()
+    /// <summary>
+    /// A soft halo around the gesture pill. Layers of very low-alpha rounded rects widen outwards
+    /// so the brightness falls off smoothly (no hard rings).
+    /// </summary>
+    private static void DrawNavGlow(ImDrawListPtr dl, Vector2 pMin, Vector2 pMax, float pillH, Vector4 color, float intensity)
     {
-        if (_screen == Screen.AetherLens && _aetherLens.IsOpenPost)
+        if (intensity <= 0.01f) return;
+        const int layers = 14;
+        var maxSpread = pillH * 7f;
+        var maxAlpha = 0.022f * intensity;
+        for (var i = layers; i >= 1; i--)
         {
-            _aetherLens.ClosePost();
-            return;
-        }
-        if (_drawerDir is not null)
-        {
-            CloseDrawer();
-        }
-        else if (_screen == Screen.Folders)
-        {
-            _screen = Screen.Home;
-            ResetColumns();
-        }
-        else if (_screen == Screen.Mods)
-        {
-            if (_folderFilter.Length > 0)
-                _folderFilter = string.Empty;
-            else if (_search.Length > 0)
-                _search = string.Empty;
-            else
-                _screen = Screen.Home;
-        }
-        else if (_screen == Screen.Settings)
-        {
-            _screen = Screen.Home;
-        }
-        else if (_screen == Screen.AetherLens)
-        {
-            _screen = Screen.Home;
-        }
-        else
-        {
-            _screen = Screen.Home;
+            var t = i / (float)layers; // 1 = outermost
+            var spread = maxSpread * t * t;
+            var alpha = maxAlpha * (1f - t) * (1f - t) + maxAlpha * 0.15f;
+            var c = new Vector4(color.X, color.Y, color.Z, alpha);
+            dl.AddRectFilled(
+                new Vector2(pMin.X - spread, pMin.Y - spread),
+                new Vector2(pMax.X + spread, pMax.Y + spread),
+                ImGui.ColorConvertFloat4ToU32(c),
+                pillH * 0.5f + spread);
         }
     }
 
     private void GoHome()
     {
         CloseDrawer();
+        _appOpenT = 1f;
         _screen = Screen.Home;
         _search = string.Empty;
         _folderFilter = string.Empty;
@@ -651,7 +749,11 @@ public sealed class TabletPanel : IUiPanel
 
             // A click (press+release without moving to another cell) opens the app.
             if (released && !app.DragMoved)
+            {
+                // Remember the tile's centre so the app window can zoom out of it.
+                _appOpenFrom = p + new Vector2(tileW, tileH) * 0.5f;
                 OpenApp(app.Id);
+            }
         }
     }
 
@@ -662,6 +764,8 @@ public sealed class TabletPanel : IUiPanel
             new() { Id = "penumbra", Label = "Penumbra", Glyph = "P", IconColor = AppTheme.Penumbra.Accent, DefaultCol = -1, DefaultRow = 0, Col = _config.HomeTileCol, Row = _config.HomeTileRow },
             new() { Id = "settings", Label = "Settings", Glyph = "S", IconColor = TabletChrome.Surface, DefaultCol = 0, DefaultRow = 0, Col = _config.SettingsTileCol, Row = _config.SettingsTileRow },
             new() { Id = "aetherlens", Label = "AetherLens", Glyph = "A", IconColor = new Vector4(0.55f, 0.36f, 0.78f, 1f), DefaultCol = 1, DefaultRow = 0, Col = _config.AetherLensTileCol, Row = _config.AetherLensTileRow },
+            new() { Id = "kupo", Label = "Kupo!", Glyph = "K", IconColor = new Vector4(0.30f, 0.55f, 0.36f, 1f), DefaultCol = 2, DefaultRow = 0, Col = _config.KupoTileCol, Row = _config.KupoTileRow },
+            new() { Id = "minimize", Label = "Minimize", Glyph = "-", IconColor = new Vector4(0.35f, 0.35f, 0.40f, 1f), DefaultCol = 3, DefaultRow = 0 },
         };
     }
 
@@ -684,6 +788,11 @@ public sealed class TabletPanel : IUiPanel
                 _config.AetherLensTileCol = app.Col;
                 _config.AetherLensTileRow = app.Row;
             }
+            else if (app.Id == "kupo")
+            {
+                _config.KupoTileCol = app.Col;
+                _config.KupoTileRow = app.Row;
+            }
         }
         _config.Save(Plugin.PluginInterface);
     }
@@ -691,6 +800,7 @@ public sealed class TabletPanel : IUiPanel
     private void OpenApp(string id)
     {
         CloseDrawer();
+        _appOpenT = 0f;
         if (id == "penumbra")
         {
             _screen = Screen.Folders;
@@ -705,6 +815,15 @@ public sealed class TabletPanel : IUiPanel
         else if (id == "aetherlens")
         {
             _screen = Screen.AetherLens;
+        }
+        else if (id == "kupo")
+        {
+            _screen = Screen.Kupo;
+        }
+        else if (id == "minimize")
+        {
+            _config.TabletMinimized = true;
+            _config.Save(Plugin.PluginInterface);
         }
     }
 
@@ -724,19 +843,29 @@ public sealed class TabletPanel : IUiPanel
     /// </summary>
     private void DrawSettings(Vector2 contentSize, float scale)
     {
+        // Settings grows taller than the screen: the screen child scrolls (mouse wheel). All rows
+        // are drawn at absolute screen coords derived from the cursor's screen position (which
+        // already includes the current scroll offset), then the full content height is registered
+        // so the child has something to scroll.
         var dl = ImGui.GetWindowDrawList();
         var x = ImGui.GetCursorScreenPos().X;
-        var y = ImGui.GetCursorScreenPos().Y;
+        var startY = ImGui.GetCursorScreenPos().Y;
+        var y = startY;
         var w = contentSize.X;
         var rowH = 56f * scale;
         var hasWallpaper = !string.IsNullOrEmpty(_config.TabletWallpaper);
 
-        var rows = new List<(string Title, string? Subtitle)>
+        var rows = new List<(string Title, string? Subtitle, Action OnClick)>
         {
-            (hasWallpaper ? "Change wallpaper" : "Set wallpaper", hasWallpaper ? _config.TabletWallpaper : "Pick an image from your computer"),
+            (hasWallpaper ? "Change wallpaper" : "Set wallpaper", hasWallpaper ? _config.TabletWallpaper : "Pick an image from your computer", PickWallpaper),
         };
         if (hasWallpaper)
-            rows.Add(("Clear wallpaper", null));
+            rows.Add(("Clear wallpaper", null, () =>
+            {
+                _config.TabletWallpaper = null;
+                _config.TabletWallpaperInitialised = true;
+                _config.Save(Plugin.PluginInterface);
+            }));
 
         y = DrawSettingsSection(dl, "Appearance", x, y, w, scale);
         var cardTop = y;
@@ -771,19 +900,124 @@ public sealed class TabletPanel : IUiPanel
                 dl.AddLine(new Vector2(x + 24f * scale, y + rowH), new Vector2(x + w - 24f * scale, y + rowH), TabletChrome.GuiColor(TabletChrome.Track), 1f);
 
             if (hit)
-            {
-                if (i == 0)
-                    PickWallpaper();
-                else
-                {
-                    _config.TabletWallpaper = null;
-                    _config.TabletWallpaperInitialised = true;
-                    _config.Save(Plugin.PluginInterface);
-                }
-            }
+                rows[i].OnClick();
             y += rowH;
         }
         y = cardTop + cardH + 26f * scale;
+
+        // --- Section: Mod settings ---
+        y = DrawSettingsSection(dl, "Mod settings", x, y, w, scale);
+        var modRowH = 56f * scale;
+        var modCardH = modRowH + 8f * scale;
+        dl.AddRectFilled(new Vector2(x, y), new Vector2(x + w, y + modCardH), TabletChrome.GuiColor(TabletChrome.Surface), 16f * scale);
+        ImGui.SetCursorScreenPos(new Vector2(x + 8f * scale, y + 4f * scale));
+        var modHit = ImGui.InvisibleButton("##settings-mod-tabs-row", new Vector2(w - 16f * scale, modRowH));
+        if (ImGui.IsItemHovered())
+            dl.AddRectFilled(new Vector2(x + 8f * scale, y + 4f * scale), new Vector2(x + w - 8f * scale, y + 4f * scale + modRowH), TabletChrome.GuiColor(TabletChrome.RowHover), 12f * scale);
+        dl.AddText(new Vector2(x + 24f * scale, y + 4f * scale + 10f * scale), TabletChrome.GuiColor(TabletChrome.Text), "Settings sheet tabs");
+        dl.AddText(new Vector2(x + 24f * scale, y + 4f * scale + 32f * scale), TabletChrome.GuiColor(TabletChrome.Muted),
+            _config.TabletModSettingsTabs ? "On — one tab per settings section" : "Off — sections listed in two columns");
+        var modLh = ImGui.GetTextLineHeight();
+        ImGui.SetCursorScreenPos(new Vector2(x + w - 92f * scale, y + 4f * scale + (modRowH - modLh) * 0.5f));
+        if (TabletChrome.Toggle("##settings-mod-tabs", _config.TabletModSettingsTabs))
+        {
+            _config.TabletModSettingsTabs = !_config.TabletModSettingsTabs;
+            _config.Save(Plugin.PluginInterface);
+        }
+        if (modHit)
+        {
+            _config.TabletModSettingsTabs = !_config.TabletModSettingsTabs;
+            _config.Save(Plugin.PluginInterface);
+        }
+        y += modCardH + 26f * scale;
+
+        // --- Section: Clock ---
+        y = DrawSettingsSection(dl, "Clock", x, y, w, scale);
+        var clockRowH = 56f * scale;
+        var clockCardH = clockRowH + 8f * scale;
+        dl.AddRectFilled(new Vector2(x, y), new Vector2(x + w, y + clockCardH), TabletChrome.GuiColor(TabletChrome.Surface), 16f * scale);
+        ImGui.SetCursorScreenPos(new Vector2(x + 8f * scale, y + 4f * scale));
+        var clockHit = ImGui.InvisibleButton("##settings-clock-24h", new Vector2(w - 16f * scale, clockRowH));
+        if (ImGui.IsItemHovered())
+            dl.AddRectFilled(new Vector2(x + 8f * scale, y + 4f * scale), new Vector2(x + w - 8f * scale, y + 4f * scale + clockRowH), TabletChrome.GuiColor(TabletChrome.RowHover), 12f * scale);
+        dl.AddText(new Vector2(x + 24f * scale, y + 4f * scale + 10f * scale), TabletChrome.GuiColor(TabletChrome.Text), "24-hour clock");
+        dl.AddText(new Vector2(x + 24f * scale, y + 4f * scale + 32f * scale), TabletChrome.GuiColor(TabletChrome.Muted),
+            _config.TabletClock24Hour ? "On — 13:45" : "Off — 1:45 PM");
+        var clockLh = ImGui.GetTextLineHeight();
+        ImGui.SetCursorScreenPos(new Vector2(x + w - 92f * scale, y + 4f * scale + (clockRowH - clockLh) * 0.5f));
+        if (TabletChrome.Toggle("##settings-clock-toggle", _config.TabletClock24Hour))
+        {
+            _config.TabletClock24Hour = !_config.TabletClock24Hour;
+            _config.Save(Plugin.PluginInterface);
+        }
+        if (clockHit)
+        {
+            _config.TabletClock24Hour = !_config.TabletClock24Hour;
+            _config.Save(Plugin.PluginInterface);
+        }
+        y += clockCardH + 26f * scale;
+
+        // --- Section: Size ---
+        // The slider lives inline in the settings menu now (no pop-out). It is anchored to a
+        // fixed screen position while dragging so it doesn't jump when the tablet resizes under
+        // the cursor.
+        y = DrawSettingsSection(dl, "Size", x, y, w, scale);
+        var sizeCardH = 92f * scale;
+        var sizeMin = TabletBaseSize * 0.6f;
+        var sizeMax = TabletBaseSize * 1.25f;
+        // While dragging, keep the card at the screen position where the drag began so it does
+        // not jump around as the tablet (and its scale) changes underneath the cursor.
+        var sMin = _resizeDragging && _resizeAnchor.X > 0f ? _resizeAnchor : new Vector2(x, y);
+        var sMax = sMin + new Vector2(w, sizeCardH);
+        dl.AddRectFilled(sMin, sMax, TabletChrome.GuiColor(TabletChrome.Surface), 16f * scale);
+        dl.AddText(new Vector2(sMin.X + 24f * scale, sMin.Y + 10f * scale), TabletChrome.GuiColor(TabletChrome.Text), "Tablet size");
+        var sizePctText = $"{MathF.Round(_config.TabletSize / TabletBaseSize * 100f)}%";
+        var sizePctW = ImGui.CalcTextSize(sizePctText).X;
+        dl.AddText(new Vector2(sMax.X - 24f * scale - sizePctW, sMin.Y + 10f * scale), TabletChrome.GuiColor(TabletChrome.Muted), sizePctText);
+
+        var sTrackX0 = sMin.X + 24f * scale;
+        var sTrackX1 = sMax.X - 24f * scale;
+        var sTrackY = sMin.Y + 56f * scale;
+        var sAccent = ImGui.ColorConvertFloat4ToU32(TabletChrome.Accent);
+        var sTrack = ImGui.ColorConvertFloat4ToU32(TabletChrome.Track);
+        dl.AddRectFilled(new Vector2(sTrackX0, sTrackY - 2f * scale), new Vector2(sTrackX1, sTrackY + 2f * scale), sTrack, 2f * scale);
+        var sT = Math.Clamp((_config.TabletSize - sizeMin) / (sizeMax - sizeMin), 0f, 1f);
+        var sKnobX = sTrackX0 + (sTrackX1 - sTrackX0) * sT;
+        dl.AddRectFilled(new Vector2(sTrackX0, sTrackY - 2f * scale), new Vector2(sKnobX, sTrackY + 2f * scale), sAccent, 2f * scale);
+        dl.AddCircleFilled(new Vector2(sKnobX, sTrackY), 8f * scale, sAccent);
+        dl.AddCircle(new Vector2(sKnobX, sTrackY), 8f * scale, ImGui.ColorConvertFloat4ToU32(TabletChrome.Surface), 0, 2f * scale);
+
+        // Hit-test the track in screen space (the card stays where the drag began, even as the
+        // tablet resizes around it).
+        var sMouse = ImGui.GetIO().MousePos;
+        var overTRack = sMouse.X >= sTrackX0 - 8f * scale && sMouse.X <= sTrackX1 + 8f * scale &&
+                        sMouse.Y >= sTrackY - 14f * scale && sMouse.Y <= sTrackY + 14f * scale;
+        if (overTRack && ImGui.IsMouseClicked(ImGuiMouseButton.Left))
+        {
+            _resizeDragging = true;
+            _resizeAnchor = sMin;
+        }
+        if (!ImGui.IsMouseDown(ImGuiMouseButton.Left))
+        {
+            _resizeDragging = false;
+            _resizeAnchor = default;
+        }
+        if (_resizeDragging)
+        {
+            var mx = Math.Clamp(sMouse.X, sTrackX0, sTrackX1);
+            var nt = (mx - sTrackX0) / (sTrackX1 - sTrackX0);
+            var nextSize = Math.Clamp(sizeMin + nt * (sizeMax - sizeMin), sizeMin, sizeMax);
+            if (MathF.Abs(nextSize - _config.TabletSize) > 0.0001f)
+            {
+                // Keep the top-left of the tablet where it is: resizing grows/shrinks downward
+                // and rightward from the anchored top-left corner.
+                if (_config.TabletPosX < 0f) _config.TabletPosX = _lastTabletTop.X;
+                if (_config.TabletPosY < 0f) _config.TabletPosY = _lastTabletTop.Y;
+                _config.TabletSize = nextSize;
+                _config.Save(Plugin.PluginInterface);
+            }
+        }
+        y += sizeCardH + 26f * scale;
 
         // --- Section: About ---
         y = DrawSettingsSection(dl, "About", x, y, w, scale);
@@ -794,6 +1028,10 @@ public sealed class TabletPanel : IUiPanel
         var ver = typeof(Plugin).Assembly.GetName().Version?.ToString(3) ?? "?";
         var vs = ImGui.CalcTextSize(ver);
         dl.AddText(new Vector2(x + w - 24f * scale - vs.X, y + 4f * scale + (rowH - lh) * 0.5f), TabletChrome.GuiColor(TabletChrome.Muted), ver);
+        // Register the full content height with the scrolling screen child.
+        var contentH = (y + aboutH - ImGui.GetWindowPos().Y) + ImGui.GetScrollY() + 16f * scale;
+        ImGui.SetCursorPosY(contentH);
+        ImGui.Dummy(new Vector2(1f, 1f));
     }
 
     private static float DrawSettingsSection(ImDrawListPtr dl, string text, float x, float y, float w, float scale)
@@ -1132,6 +1370,17 @@ public sealed class TabletPanel : IUiPanel
         var y = tabletTop.Y + tabletSize.Y; // the tablet's outer bottom edge
         var height = drawerH * eased;
 
+        // The sheet is its own window attached below the tablet (the tablet window itself keeps a
+        // fixed size). Its height follows the slide animation, so the window clips the sheet as it
+        // reveals (and unclips it when closing).
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, Vector2.Zero);
+        ImGui.SetNextWindowPos(new Vector2(sheetX, y - 2f), ImGuiCond.Always);
+        ImGui.SetNextWindowSize(new Vector2(fullW, MathF.Max(1f, height + 4f)), ImGuiCond.Always);
+        var drawerFlags = ImGuiWindowFlags.NoDecoration | ImGuiWindowFlags.NoBackground | ImGuiWindowFlags.NoSavedSettings
+                          | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse;
+        ImGui.Begin("##drawer-sheet", drawerFlags);
+        try
+        {
         var dl = ImGui.GetWindowDrawList();
         // Sheet body: the same bezel/surface as the tablet, seamlessly below it.
         dl.AddRectFilled(new Vector2(sheetX, y - 2f), new Vector2(sheetX + fullW, y + drawerH), ImGui.ColorConvertFloat4ToU32(TabletChrome.BezelColor), TabletChrome.Radius * scale);
@@ -1143,9 +1392,11 @@ public sealed class TabletPanel : IUiPanel
         var contentSize = new Vector2(fullW - 32f, drawerH - 32f);
 
         // Content is laid out at its full height but clipped to the revealed strip so text never
-        // rewraps mid-animation.
+        // rewraps mid-animation. The child gets a transparent background so the sheet's Body fill
+        // (the exact tablet screen color) shows through instead of the card surface color.
         ImGui.PushClipRect(contentPos, new Vector2(contentPos.X + contentSize.X, contentPos.Y + drawerH - 28f), true);
         ImGui.SetCursorScreenPos(new Vector2(contentPos.X, y + 18f - (drawerH - 18f) * (1f - eased)));
+        ImGui.PushStyleColor(ImGuiCol.ChildBg, new Vector4(0f, 0f, 0f, 0f));
         if (ImGui.BeginChild("##drawer", contentSize, false))
         {
             var childDl = ImGui.GetWindowDrawList();
@@ -1179,7 +1430,7 @@ public sealed class TabletPanel : IUiPanel
                 return;
             }
 
-            ImGui.PushStyleColor(ImGuiCol.Text, ImGui.ColorConvertFloat4ToU32(TabletChrome.Muted));
+                ImGui.PushStyleColor(ImGuiCol.Text, ImGui.ColorConvertFloat4ToU32(TabletChrome.Muted));
             var sub = string.Join("  ·  ", new[] { mod.Author, mod.Version, mod.Folder }.Where(s => !string.IsNullOrWhiteSpace(s)));
             if (sub.Length > 0)
                 ImGui.TextWrapped(sub);
@@ -1200,55 +1451,153 @@ public sealed class TabletPanel : IUiPanel
 
                 var available = _penumbra.AvailableSettings(mod.Directory);
                 var current = _penumbra.CurrentSettings(c.Id, mod.Directory);
-                foreach (var (group, value) in available)
-                {
-                    ImGui.TextUnformatted(group);
-                    var options = value.Options;
-                    var selected = current.TryGetValue(group, out var sel) ? sel : new List<string>();
-                    if (value.Type == PenumbraGroupType.Single)
-                    {
-                        for (var i = 0; i < options.Length; i++)
-                        {
-                            var chosen = selected.Contains(options[i]);
-                            if (ImGui.RadioButton($"{options[i]}##{group}-{i}", chosen) && !chosen)
-                            {
-                                _penumbra.SetModSetting(c.Id, mod.Directory, group, options[i]);
-                                current[group] = new List<string> { options[i] };
-                            }
-                        }
-                    }
-                    else
-                    {
-                        for (var i = 0; i < options.Length; i++)
-                        {
-                            var chosen = selected.Contains(options[i]);
-                            if (ImGui.Checkbox($"{options[i]}##{group}-{i}", ref chosen))
-                            {
-                                var next = selected.ToList();
-                                if (chosen) next.Add(options[i]); else next.Remove(options[i]);
-                                _penumbra.SetModSettings(c.Id, mod.Directory, group, next);
-                                current[group] = next;
-                                selected = next;
-                            }
-                        }
-                    }
-                    ImGui.Spacing();
-                }
+                var tabsMode = _config.TabletModSettingsTabs;
                 if (available.Count == 0)
                 {
                     ImGui.PushStyleColor(ImGuiCol.Text, ImGui.ColorConvertFloat4ToU32(TabletChrome.Muted));
                     ImGui.TextUnformatted("No options for this mod.");
                     ImGui.PopStyleColor();
                 }
+                else if (tabsMode)
+                {
+                    // Tab strip: one tab per settings section. Only the active section is shown below
+                    // (always in two columns so the sheet never changes shape).
+                    var groups = available.Keys.ToList();
+                    if (_drawerTabMod != dir)
+                    {
+                        _drawerTabMod = dir;
+                        _drawerTab = null;
+                    }
+                    if (_drawerTab is null || !available.ContainsKey(_drawerTab))
+                        _drawerTab = groups[0];
+                    var x0 = ImGui.GetCursorScreenPos().X;
+                    var tabH = 26f * scale;
+                    foreach (var g in groups)
+                    {
+                        var label = g.Length > 22 ? g[..21] + "…" : g;
+                        var tw = ImGui.CalcTextSize(label).X + 18f * scale;
+                        var tp = ImGui.GetCursorScreenPos();
+                        var activeTab = g == _drawerTab;
+                        if (ImGui.InvisibleButton($"##drawer-tab-{g}", new Vector2(tw, tabH)))
+                            _drawerTab = g;
+                        var hovered = ImGui.IsItemHovered();
+                        var tdl = ImGui.GetWindowDrawList();
+                        var bg = activeTab ? TabletChrome.Accent : hovered ? TabletChrome.RowHover : TabletChrome.Surface;
+                        tdl.AddRectFilled(tp, tp + new Vector2(tw, tabH), ImGui.ColorConvertFloat4ToU32(bg), 8f * scale);
+                        tdl.AddText(new Vector2(tp.X + 9f * scale, tp.Y + (tabH - ImGui.GetTextLineHeight()) * 0.5f),
+                            ImGui.ColorConvertFloat4ToU32(activeTab ? TabletChrome.Body : TabletChrome.Text), label);
+                        ImGui.SameLine(0f, 4f * scale);
+                        if (ImGui.GetContentRegionMax().X < (tp.X - x0) + tw + 4f * scale && tp.X > x0)
+                            ImGui.NewLine();
+                    }
+                    ImGui.Spacing();
+
+                    DrawModSettingColumns(c.Id, mod.Directory, new List<string> { _drawerTab! }, available, current, scale);
+                }
+                else
+                {
+                    // List mode: all sections, laid out in two columns.
+                    DrawModSettingColumns(c.Id, mod.Directory, available.Keys.ToList(), available, current, scale);
+                }
             }
         }
         ImGui.EndChild();
+        ImGui.PopStyleColor();
         ImGui.PopClipRect();
 
         // Accent edge line where the sheet starts.
         if (active)
         {
             dl.AddLine(new Vector2(sheetX + 6f, y), new Vector2(sheetX + fullW - 6f, y), ImGui.ColorConvertFloat4ToU32(TabletChrome.Accent), 2f);
+        }
+        }
+        finally
+        {
+            ImGui.End();
+            ImGui.PopStyleVar();
+        }
+    }
+
+    /// <summary>
+    /// The mod settings options, always laid out in two equal columns. `groups` picks which
+    /// sections are drawn (all of them in list mode, just the active one in tab mode).
+    /// </summary>
+    private void DrawModSettingColumns(Guid collectionId, string modDirectory, List<string> groups, Dictionary<string, (string[] Options, PenumbraGroupType Type)> available, Dictionary<string, List<string>> current, float scale)
+    {
+        var gap = 12f * scale;
+        var avail = ImGui.GetContentRegionAvail().X;
+        var colW = MathF.Max(80f * scale, (avail - gap) * 0.5f);
+        var startX = ImGui.GetCursorScreenPos().X;
+        var startY = ImGui.GetCursorScreenPos().Y;
+
+        // Split the sections into two balanced columns (by option count so neither column is much
+        // taller than the other).
+        var colLists = new[] { new List<string>(), new List<string>() };
+        var colHeights = new[] { 0, 0 };
+        foreach (var g in groups)
+        {
+            var optCount = available[g].Options.Length;
+            var target = colHeights[0] <= colHeights[1] ? 0 : 1;
+            colLists[target].Add(g);
+            colHeights[target] += optCount + 1;
+        }
+
+        for (var col = 0; col < 2; col++)
+        {
+            var colX = startX + col * (colW + gap);
+            ImGui.SetCursorScreenPos(new Vector2(colX, startY));
+            ImGui.BeginGroup();
+            ImGui.PushItemWidth(colW);
+            foreach (var group in colLists[col])
+            {
+                var value = available[group];
+                ImGui.PushStyleColor(ImGuiCol.Text, ImGui.ColorConvertFloat4ToU32(TabletChrome.Accent));
+                ImGui.TextUnformatted(group);
+                ImGui.PopStyleColor();
+                var options = value.Options;
+                var selected = current.TryGetValue(group, out var sel) ? sel : new List<string>();
+                if (value.Type == PenumbraGroupType.Single)
+                {
+                    for (var i = 0; i < options.Length; i++)
+                    {
+                        var chosen = selected.Contains(options[i]);
+                        if (ImGui.RadioButton($"##{group}-{i}", chosen) && !chosen)
+                        {
+                            _penumbra.SetModSetting(collectionId, modDirectory, group, options[i]);
+                            current[group] = new List<string> { options[i] };
+                            selected = current[group];
+                        }
+                        ImGui.SameLine();
+                        ImGui.PushStyleColor(ImGuiCol.Text, ImGui.ColorConvertFloat4ToU32(chosen ? TabletChrome.Accent : TabletChrome.Text));
+                        ImGui.TextUnformatted(options[i]);
+                        ImGui.PopStyleColor();
+                    }
+                }
+                else
+                {
+                    for (var i = 0; i < options.Length; i++)
+                    {
+                        var chosen = selected.Contains(options[i]);
+                        var before = chosen;
+                        var toggled = ImGui.Checkbox($"##{group}-{i}", ref chosen);
+                        if (toggled)
+                        {
+                            var next = selected.ToList();
+                            if (chosen) next.Add(options[i]); else next.Remove(options[i]);
+                            _penumbra.SetModSettings(collectionId, modDirectory, group, next);
+                            current[group] = next;
+                            selected = next;
+                        }
+                        ImGui.SameLine();
+                        ImGui.PushStyleColor(ImGuiCol.Text, ImGui.ColorConvertFloat4ToU32(before ? TabletChrome.Accent : TabletChrome.Text));
+                        ImGui.TextUnformatted(options[i]);
+                        ImGui.PopStyleColor();
+                    }
+                }
+                ImGui.Spacing();
+            }
+            ImGui.PopItemWidth();
+            ImGui.EndGroup();
         }
     }
 }

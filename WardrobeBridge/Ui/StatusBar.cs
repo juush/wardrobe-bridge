@@ -41,21 +41,25 @@ internal sealed class StatusBar
     public StatusBar()
     {
         // Built-in modules. The clock is drawn directly on the left, so it is not a provider.
-        _providers.Add(MessagesProvider.Instance);
-        _providers.Add(ModUpdatesProvider.Instance);
+        _providers.Add(NotificationsProvider.Instance);
     }
 
     public void AddProvider(IStatusProvider provider) => _providers.Add(provider);
 
     public static float Height(float scale) => 30f * scale;
 
-    public void Draw(Vector2 pos, float width, float scale)
+    /// <summary>24-hour clock when true (default), 12-hour with AM/PM when false.</summary>
+    public static bool Use24Hour { get; set; } = true;
+
+    public void Draw(Vector2 pos, float width, float scale, Vector2 boundsMin = default, Vector2 boundsMax = default)
     {
+        var hasBounds = boundsMax.X > boundsMin.X && boundsMax.Y > boundsMin.Y;
         var dl = ImGui.GetWindowDrawList();
         var h = Height(scale);
 
         // Left: time pill.
-        var time = DateTime.Now.ToString("H:mm");
+        var now = DateTime.Now;
+        var time = Use24Hour ? now.ToString("H:mm") : now.ToString("h:mm tt");
         var pillH = 20f * scale;
         var pillPad = 10f * scale;
         var tw = ImGui.CalcTextSize(time).X;
@@ -80,6 +84,8 @@ internal sealed class StatusBar
 
         var x = pos.X + width - 12f * scale;
         var chipH = 20f * scale;
+        Vector2 chipMin = default, chipMax = default;
+        var haveChip = false;
         if (items.Count > 0)
         {
             for (var i = items.Count - 1; i >= 0; i--)
@@ -93,6 +99,7 @@ internal sealed class StatusBar
                 ImGui.SetCursorScreenPos(cMin);
                 var hit = ImGui.InvisibleButton("##status-" + item.Id, new Vector2(cw, chipH));
                 var hovered = ImGui.IsItemHovered();
+                if (item.Id == "notifications") { chipMin = cMin; chipMax = cMax; haveChip = true; }
 
                 var color = item.Color ?? TabletChrome.Accent;
                 var bg = hovered ? TabletChrome.RowHover : color;
@@ -114,15 +121,129 @@ internal sealed class StatusBar
 
                 if (hit)
                     item.OnClick?.Invoke();
-                if (hovered && !string.IsNullOrEmpty(item.Tooltip))
-                    ImGui.SetTooltip(item.Tooltip);
                 x -= cw + 6f * scale;
             }
+        }
+
+        // Notifications speech bubble: fades in in place, clipped to the tablet screen. Drawn on
+        // the foreground draw list so it paints above child-window content (home icons, etc.),
+        // which the parent window's own draw list renders underneath.
+        var target = NotificationsProvider.Instance.BubbleOpen ? 1f : 0f;
+        var dt = ImGui.GetIO().DeltaTime;
+        if (_bubbleT < target) _bubbleT = Math.Min(target, _bubbleT + dt / 0.38f);
+        else if (_bubbleT > target) _bubbleT = Math.Max(target, _bubbleT - dt / 0.38f);
+        if (_bubbleT > 0.001f && haveChip)
+        {
+            var bubbleDl = ImGui.GetForegroundDrawList();
+            if (hasBounds) bubbleDl.PushClipRect(boundsMin, boundsMax, true);
+            DrawNotificationsBubble(bubbleDl, chipMin, chipMax, width, scale, _bubbleT, boundsMin, boundsMax, hasBounds);
+            if (hasBounds) bubbleDl.PopClipRect();
+        }
+    }
+
+    private float _bubbleT;
+
+    private void DrawNotificationsBubble(ImDrawListPtr dl, Vector2 chipMin, Vector2 chipMax, float width, float scale, float t, Vector2 boundsMin, Vector2 boundsMax, bool hasBounds)
+    {
+        var eased = 1f - (1f - t) * (1f - t);
+        // Slow fade-in curve: the bubble only reaches full opacity near the end of the slide.
+        var alpha = t * t;
+        var items = NotificationsProvider.Instance.Items;
+
+        // Fixed bubble size, measured so "user has commented on your status" always fits.
+        var sample = "user has commented on your status";
+        var bubbleW = MathF.Max(250f * scale, ImGui.CalcTextSize(sample).X + 28f * scale);
+        var rowH = 30f * scale;
+        var shown = Math.Min(4, items.Count);
+        var bubbleH = 4 * rowH + 12f * scale; // fixed height for 4 rows
+
+        // Resting position: tucked under the chip and inside the screen bounds.
+        var margin = 10f * scale;
+        var finalMaxX = chipMax.X;
+        var finalMinY = chipMax.Y + 10f * scale;
+        if (hasBounds)
+        {
+            finalMaxX = MathF.Min(finalMaxX, boundsMax.X - margin);
+            finalMinY = MathF.Min(finalMinY, boundsMax.Y - margin - bubbleH);
+        }
+        var finalMinX = finalMaxX - bubbleW;
+        if (hasBounds)
+            finalMinX = MathF.Max(finalMinX, boundsMin.X + margin);
+
+        var min = new Vector2(finalMinX, finalMinY);
+        var max = new Vector2(min.X + bubbleW, min.Y + bubbleH);
+
+        var A = (uint)(int)Math.Clamp(alpha * 255f, 0f, 255f) << 24;
+        uint Col(uint rgb) => (rgb & 0x00FFFFFFu) | A;
+
+        // Shadow, body.
+        var bodyCol = Col(ImGui.ColorConvertFloat4ToU32(TabletChrome.Surface));
+        dl.AddRectFilled(min + new Vector2(0f, 3f * scale), max + new Vector2(0f, 3f * scale), Col(0x000000), 12f * scale);
+        dl.AddRectFilled(min, max, bodyCol, 12f * scale);
+
+        // Speech-bubble tail pointing up at the chip.
+        var tailX = max.X - 18f * scale;
+        var tail = new[]
+        {
+            new Vector2(tailX - 7f * scale, min.Y + 1f),
+            new Vector2(tailX, min.Y - 8f * scale),
+            new Vector2(tailX + 7f * scale, min.Y + 1f),
+        };
+        dl.AddTriangleFilled(tail[0], tail[1], tail[2], bodyCol);
+
+        var textCol = Col(ImGui.ColorConvertFloat4ToU32(TabletChrome.Text));
+        var mutedCol = Col(ImGui.ColorConvertFloat4ToU32(TabletChrome.Muted));
+        var y = min.Y + 6f * scale;
+        if (shown == 0)
+        {
+            dl.AddText(new Vector2(min.X + 12f * scale, y), mutedCol, "No notifications");
+            return;
+        }
+        for (var i = 0; i < shown; i++)
+        {
+            var n = items[i];
+            dl.AddText(new Vector2(min.X + 12f * scale, y), textCol, n.Actor);
+            dl.AddText(new Vector2(min.X + 12f * scale, y + 14f * scale), mutedCol, n.Text);
+            y += rowH;
         }
     }
 }
 
-/// <summary>Mod-updates chip: count of mods with an available update, pushed in by the app/bridge.</summary>
+/// <summary>
+/// Notifications chip: reflects the signed-in user's recent notifications pushed in from the app
+/// (list of 4 most recent). Clicking it toggles a speech-bubble panel that slides down from the
+/// chip and fades in.
+/// </summary>
+internal sealed class NotificationsProvider : IStatusProvider
+{
+    public static readonly NotificationsProvider Instance = new();
+    private readonly List<NotificationItem> _items = new();
+
+    public IReadOnlyList<NotificationItem> Items => _items;
+    public bool BubbleOpen { get; set; }
+
+    public void Set(IEnumerable<NotificationItem> items)
+    {
+        _items.Clear();
+        _items.AddRange(items.Take(4));
+    }
+
+    public IEnumerable<StatusItem> GetItems()
+    {
+        yield return new StatusItem
+        {
+            Id = "notifications",
+            Glyph = "!",
+            Label = _items.Count.ToString(),
+            OnClick = () => BubbleOpen = !BubbleOpen,
+        };
+    }
+}
+
+internal sealed record NotificationItem(string Actor, string Text);
+
+/// <summary>Mod-updates state: count of mods with an available update, pushed in by the app/bridge.
+/// (No longer shown as a chip; kept for the Penumbra "update available" filter.)</summary>
 internal sealed class ModUpdatesProvider : IStatusProvider
 {
     public static readonly ModUpdatesProvider Instance = new();
@@ -152,32 +273,6 @@ internal sealed class ModUpdatesProvider : IStatusProvider
 
     public IEnumerable<StatusItem> GetItems()
     {
-        // The count is already in the label, so no separate badge bubble.
-        yield return new StatusItem { Id = "mod-updates", Glyph = "!", Label = Count.ToString(), Color = TabletChrome.Accent, Tooltip = "Mod updates available" };
-    }
-}
-
-/// <summary>
-/// Messages inbox placeholder. Nothing feeds it yet (the app will push messages later); expose
-/// `Push` so the bridge/HTTP can drop items in without touching the bar.
-/// </summary>
-internal sealed class MessagesProvider : IStatusProvider
-{
-    public static readonly MessagesProvider Instance = new();
-    private readonly List<string> _messages = new();
-
-    public void Push(string text) => _messages.Add(text);
-
-    public IEnumerable<StatusItem> GetItems()
-    {
-        // Always present: read 0 when there are no messages.
-        yield return new StatusItem
-        {
-            Id = "messages",
-            Glyph = "!",
-            Label = _messages.Count.ToString(),
-            Tooltip = "Messages",
-            OnClick = () => _messages.Clear(),
-        };
+        yield break;
     }
 }

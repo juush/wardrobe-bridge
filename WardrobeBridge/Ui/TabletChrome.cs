@@ -39,18 +39,18 @@ internal static class TabletChrome
     public static void PushStyle()
     {
         PushVars();
-        foreach (var c in StyleColors)
+        foreach (var c in StyleColors(Theme))
             ImGui.PushStyleColor(c.Item1, GuiColor(c.Item2));
     }
 
     /// <summary>Re-pushes the style colors for the current theme (call after SetTheme mid-frame).</summary>
     public static void PushColors()
     {
-        foreach (var c in StyleColors)
+        foreach (var c in StyleColors(Theme))
             ImGui.PushStyleColor(c.Item1, GuiColor(c.Item2));
     }
 
-    public static void PopColors() => ImGui.PopStyleColor(StyleColors.Length);
+    public static void PopColors() => ImGui.PopStyleColor(StyleColors(Theme).Length);
 
     private static void PushVars()
     {
@@ -71,55 +71,68 @@ internal static class TabletChrome
 
     public static void PopStyle()
     {
-        ImGui.PopStyleColor(StyleColors.Length);
+        ImGui.PopStyleColor(StyleColors(Theme).Length);
         ImGui.PopStyleVar(13);
     }
 
-    private static readonly (ImGuiCol, System.Numerics.Vector4)[] StyleColors =
+    // Built per call from the *current* Theme — a static array would freeze the colours at class
+    // load time (Wardrobe defaults) and widgets would ignore the custom / per-app theme.
+    private static (ImGuiCol, System.Numerics.Vector4)[] StyleColors(AppTheme t)
     {
-        (ImGuiCol.Text, Text),
-        (ImGuiCol.TextDisabled, Muted),
-        (ImGuiCol.WindowBg, Body),
-        (ImGuiCol.ChildBg, Surface),
-        (ImGuiCol.PopupBg, Surface),
-        (ImGuiCol.Border, Track),
-        (ImGuiCol.BorderShadow, new System.Numerics.Vector4(0, 0, 0, 0)),
-        (ImGuiCol.FrameBg, Track),
-        (ImGuiCol.FrameBgHovered, RowHover),
-        (ImGuiCol.FrameBgActive, AccentDim),
-        (ImGuiCol.TitleBg, Surface),
-        (ImGuiCol.TitleBgActive, Surface),
-        (ImGuiCol.TitleBgCollapsed, Surface),
-        (ImGuiCol.MenuBarBg, Surface),
-        (ImGuiCol.ScrollbarBg, new System.Numerics.Vector4(0, 0, 0, 0)),
-        (ImGuiCol.ScrollbarGrab, Track),
-        (ImGuiCol.ScrollbarGrabHovered, RowHover),
-        (ImGuiCol.ScrollbarGrabActive, Accent),
-        (ImGuiCol.CheckMark, Accent),
-        (ImGuiCol.SliderGrab, Accent),
-        (ImGuiCol.SliderGrabActive, Accent),
-        (ImGuiCol.Button, Track),
-        (ImGuiCol.ButtonHovered, RowHover),
-        (ImGuiCol.ButtonActive, Accent),
-        (ImGuiCol.Header, AccentDim),
-        (ImGuiCol.HeaderHovered, RowHover),
-        (ImGuiCol.HeaderActive, Accent),
-        (ImGuiCol.Separator, Track),
-        (ImGuiCol.SeparatorHovered, Accent),
-        (ImGuiCol.SeparatorActive, Accent),
-        (ImGuiCol.ResizeGrip, new System.Numerics.Vector4(0, 0, 0, 0)),
-        (ImGuiCol.ResizeGripHovered, RowHover),
-        (ImGuiCol.ResizeGripActive, Accent),
-        (ImGuiCol.Tab, Track),
-        (ImGuiCol.TabHovered, RowHover),
-        (ImGuiCol.TextSelectedBg, AccentDim),
-        (ImGuiCol.TableHeaderBg, Surface),
-        (ImGuiCol.TableRowBg, new System.Numerics.Vector4(0, 0, 0, 0)),
-        (ImGuiCol.TableRowBgAlt, new System.Numerics.Vector4(1, 1, 1, 0.03f)),
-        (ImGuiCol.TableBorderLight, Track),
-        (ImGuiCol.TableBorderStrong, Track),
-        (ImGuiCol.ModalWindowDimBg, new System.Numerics.Vector4(0, 0, 0, 0.45f)),
-    };
+        var text = t.Text;
+        var muted = t.Muted;
+        var body = t.Body;
+        var surface = t.Surface;
+        var track = t.Track;
+        var rowHover = t.RowHover;
+        var accent = t.Accent;
+        var accentDim = t.AccentDim;
+        return new[]
+        {
+            (ImGuiCol.Text, text),
+            (ImGuiCol.TextDisabled, muted),
+            (ImGuiCol.WindowBg, body),
+            (ImGuiCol.ChildBg, surface),
+            (ImGuiCol.PopupBg, surface),
+            (ImGuiCol.Border, track),
+            (ImGuiCol.BorderShadow, new System.Numerics.Vector4(0, 0, 0, 0)),
+            (ImGuiCol.FrameBg, track),
+            (ImGuiCol.FrameBgHovered, rowHover),
+            (ImGuiCol.FrameBgActive, accentDim),
+            (ImGuiCol.TitleBg, surface),
+            (ImGuiCol.TitleBgActive, surface),
+            (ImGuiCol.TitleBgCollapsed, surface),
+            (ImGuiCol.MenuBarBg, surface),
+            (ImGuiCol.ScrollbarBg, new System.Numerics.Vector4(0, 0, 0, 0)),
+            (ImGuiCol.ScrollbarGrab, track),
+            (ImGuiCol.ScrollbarGrabHovered, rowHover),
+            (ImGuiCol.ScrollbarGrabActive, accent),
+            (ImGuiCol.CheckMark, accent),
+            (ImGuiCol.SliderGrab, accent),
+            (ImGuiCol.SliderGrabActive, accent),
+            (ImGuiCol.Button, track),
+            (ImGuiCol.ButtonHovered, rowHover),
+            (ImGuiCol.ButtonActive, accent),
+            (ImGuiCol.Header, accentDim),
+            (ImGuiCol.HeaderHovered, rowHover),
+            (ImGuiCol.HeaderActive, accent),
+            (ImGuiCol.Separator, track),
+            (ImGuiCol.SeparatorHovered, accent),
+            (ImGuiCol.SeparatorActive, accent),
+            (ImGuiCol.ResizeGrip, new System.Numerics.Vector4(0, 0, 0, 0)),
+            (ImGuiCol.ResizeGripHovered, rowHover),
+            (ImGuiCol.ResizeGripActive, accent),
+            (ImGuiCol.Tab, track),
+            (ImGuiCol.TabHovered, rowHover),
+            (ImGuiCol.TextSelectedBg, accentDim),
+            (ImGuiCol.TableHeaderBg, surface),
+            (ImGuiCol.TableRowBg, new System.Numerics.Vector4(0, 0, 0, 0)),
+            (ImGuiCol.TableRowBgAlt, new System.Numerics.Vector4(1, 1, 1, 0.03f)),
+            (ImGuiCol.TableBorderLight, track),
+            (ImGuiCol.TableBorderStrong, track),
+            (ImGuiCol.ModalWindowDimBg, new System.Numerics.Vector4(0, 0, 0, 0.45f)),
+        };
+    }
 
     public static uint GuiColor(System.Numerics.Vector4 c) => ImGui.ColorConvertFloat4ToU32(c);
 
@@ -127,7 +140,7 @@ internal static class TabletChrome
     /// Draws the tablet body (bezel + screen background + rounded clip) and starts a child for the
     /// screen content. Call inside an ImGui window whose client area is the tablet.
     /// </summary>
-    public static void BeginScreen(string id, System.Numerics.Vector2 size, out System.Numerics.Vector2 contentPos, out System.Numerics.Vector2 contentSize, Dalamud.Interface.Textures.ISharedImmediateTexture? background = null, float bottomInset = 0f, float topInset = 0f)
+    public static void BeginScreen(string id, System.Numerics.Vector2 size, out System.Numerics.Vector2 contentPos, out System.Numerics.Vector2 contentSize, Dalamud.Interface.Textures.ISharedImmediateTexture? background = null, float bottomInset = 0f, float topInset = 0f, bool tile = false)
     {
         var dl = ImGui.GetWindowDrawList();
         var p = ImGui.GetCursorScreenPos();
@@ -139,8 +152,24 @@ internal static class TabletChrome
         var screenMax = p + size - inner;
         var screenSize = screenMax - screenMin;
         var contentInset = new System.Numerics.Vector2(10f, 8f);
-        contentPos = screenMin + contentInset + new System.Numerics.Vector2(0f, topInset);
-        contentSize = screenSize - contentInset - new System.Numerics.Vector2(contentInset.X, bottomInset + topInset);
+        if (tile)
+        {
+            // App window: fills the screen as an overlay with a clear gap around it (drawn as a
+            // rounded window by the caller), starting below the notification bar. A gap is left
+            // at the bottom too so a sliver of wallpaper shows between the app and the tablet
+            // edge (the nav bar is drawn on top of that sliver).
+            // The caller draws the window rect 3px outside this content rect, so 8 here puts the
+            // visible rounded window edge about 5px from the screen edge. The bottom gets a
+            // larger margin (28) so the window stays clearly clear of the tablet's bottom edge
+            // and the home-button band.
+            contentPos = screenMin + new System.Numerics.Vector2(8f, topInset + 8f);
+            contentSize = new System.Numerics.Vector2(screenSize.X - 16f, screenSize.Y - topInset - 36f);
+        }
+        else
+        {
+            contentPos = screenMin + contentInset + new System.Numerics.Vector2(0f, topInset);
+            contentSize = screenSize - contentInset - new System.Numerics.Vector2(contentInset.X, bottomInset + topInset);
+        }
 
         // Wallpaper: cover-fit the image into the screen area, clipped to the rounded screen. It
         // spills a few pixels into the bezel so it looks like it runs under the frame edge.
@@ -170,14 +199,26 @@ internal static class TabletChrome
         // Transparent child background so the wallpaper shows through; the color must be pushed
         // before BeginChild or the child paints its opaque Body background over the wallpaper.
         ImGui.PushStyleColor(ImGuiCol.ChildBg, ImGui.ColorConvertFloat4ToU32(new System.Numerics.Vector4(0, 0, 0, 0)));
+        if (tile)
+            ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new System.Numerics.Vector2(8f, 6f));
+        _tilePaddingPushed = tile;
         ImGui.SetCursorScreenPos(contentPos);
-        ImGui.BeginChild(id, contentSize, false, ImGuiWindowFlags.None);
+        // Every app window is a scrollable container (mouse wheel over the app); the home screen
+        // is fixed and never scrolls.
+        ImGui.BeginChild(id, contentSize, false, tile ? ImGuiWindowFlags.None : ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse);
     }
+
+    private static bool _tilePaddingPushed;
 
     public static void EndScreen()
     {
         ImGui.PopStyleColor();
         ImGui.EndChild();
+        if (_tilePaddingPushed)
+        {
+            ImGui.PopStyleVar();
+            _tilePaddingPushed = false;
+        }
     }
 
     /// <summary>
@@ -196,7 +237,14 @@ internal static class TabletChrome
 
         var track = value ? Accent : Track;
         if (hovered)
-            track = value ? new System.Numerics.Vector4(0.30f, 0.56f, 0.60f, 1f) : new System.Numerics.Vector4(0.31f, 0.38f, 0.42f, 1f);
+            track = value
+                ? new System.Numerics.Vector4(
+                    MathF.Min(1f, Accent.X * 1.15f),
+                    MathF.Min(1f, Accent.Y * 1.15f),
+                    MathF.Min(1f, Accent.Z * 1.15f),
+                    1f)
+                : new System.Numerics.Vector4(
+                    RowHover.X, RowHover.Y, RowHover.Z, 1f);
         dl.AddRectFilled(pos, pos + size, ImGui.ColorConvertFloat4ToU32(track), height * 0.5f);
 
         var knobR = height * 0.5f - 3f;

@@ -1,7 +1,7 @@
 <Project Sdk="Dalamud.NET.Sdk/15.0.0">
 
   <PropertyGroup>
-    <Version>0.1.40</Version>
+    <Version>0.1.41</Version>
     <AssemblyName>WardrobeBridge</AssemblyName>
     <RootNamespace>WardrobeBridge</RootNamespace>
     <Authors>Wardrobe</Authors>
@@ -15,6 +15,8 @@
   <ItemGroup>
     <!-- Default tablet wallpaper, shipped inside the plugin assembly. -->
     <EmbeddedResource Include="Assets/Tokyo_Pink.png" LogicalName="WardrobeBridge.Tokyo_Pink.png" />
+    <!-- Kupo! like icon (cat with a red balloon). -->
+    <EmbeddedResource Include="Assets/kupo.webp" LogicalName="WardrobeBridge.kupo.webp" />
   </ItemGroup>
 
 </Project>
