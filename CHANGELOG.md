@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.43 — 2026-12-30
+
+- Maintenance update: Kupo! now only receives text posts — image (AetherLens) posts are filtered out in the Wardrobe app before the feed is pushed, so the tablet needs no code change; this release keeps Dalamud users in step with the 0.2.11 app update.
+
 ## 0.1.42 — 2026-12-29
 
 - Profile card: tags now come from the database (`profiles.tags`) — creator / tester / founder — with the founder tag in pastel pink with a glow.
