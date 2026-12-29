@@ -25,6 +25,7 @@ public sealed class Penumbra : IDisposable
     private readonly GetModPath _getModPath;
     private readonly GetModDirectory _getModDirectory;
     private readonly SetModPath _setModPath;
+    private readonly ResolvePlayerPath _resolvePlayerPath;
     private readonly DeleteMod _deleteMod;
     private readonly ReloadMod _reloadMod;
     private readonly AddMod _addMod;
@@ -49,6 +50,7 @@ public sealed class Penumbra : IDisposable
         _getModPath = new GetModPath(pi);
         _getModDirectory = new GetModDirectory(pi);
         _setModPath = new SetModPath(pi);
+        _resolvePlayerPath = new ResolvePlayerPath(pi);
         _deleteMod = new DeleteMod(pi);
         _reloadMod = new ReloadMod(pi);
         _addMod = new AddMod(pi);
@@ -217,6 +219,20 @@ public sealed class Penumbra : IDisposable
         {
             _log.Warning(e, "WardrobeBridge: TrySetModSettings failed");
             return PenumbraApiEc.UnknownError;
+        }
+    }
+
+    /// <summary>
+    /// Ask Penumbra where the local player's copy of a game file lives on disk (the active mod file if a
+    /// mod replaces it, otherwise the game's own path). Returns null if resolution fails.
+    /// </summary>
+    public string? ResolvePlayerPath(string gamePath)
+    {
+        try { return _resolvePlayerPath.Invoke(gamePath); }
+        catch (Exception e)
+        {
+            _log.Debug($"WardrobeBridge: ResolvePlayerPath failed: {e.Message}");
+            return null;
         }
     }
 

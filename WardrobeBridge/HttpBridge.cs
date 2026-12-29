@@ -22,6 +22,7 @@ public sealed class HttpBridge : IDisposable
     private readonly Configuration _config;
     private readonly Penumbra _penumbra;
     private readonly Glamourer _glamourer;
+    private readonly ModelCapture _modelCapture;
     private readonly ModMeta _meta;
     private readonly ModFolders _folders;
     private readonly IPluginLog _log;
@@ -30,12 +31,13 @@ public sealed class HttpBridge : IDisposable
     private readonly CancellationTokenSource _cts = new();
     private Task? _loop;
 
-    public HttpBridge(Configuration config, Penumbra penumbra, Glamourer glamourer, ModMeta meta, ModFolders folders, IPluginLog log, IDalamudPluginInterface pluginInterface)
+    public HttpBridge(Configuration config, Penumbra penumbra, Glamourer glamourer, ModelCapture modelCapture, ModMeta meta, ModFolders folders, IPluginLog log, IDalamudPluginInterface pluginInterface)
     {
         _config = config;
         _pluginInterface = pluginInterface;
         _penumbra = penumbra;
         _glamourer = glamourer;
+        _modelCapture = modelCapture;
         _meta = meta;
         _folders = folders;
         _log = log;
@@ -303,6 +305,8 @@ public sealed class HttpBridge : IDisposable
             return HandleIgnoreDuplicateGroup(req);
         if (req.Method == "GET" && req.Path == "/glamourer/state")
             return HandleGlamourerState();
+        if (req.Method == "GET" && req.Path == "/glamourer/model")
+            return new(200, _modelCapture.CaptureJson());
         if (req.Method == "GET" && req.Path == "/logs")
             return new(200, new { lines = LogRing.Snapshot() });
         if (req.Method == "POST" && req.Path == "/notify")

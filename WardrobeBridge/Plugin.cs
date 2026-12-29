@@ -25,6 +25,9 @@ public sealed class Plugin : IDalamudPlugin
     [PluginService]
     internal static ITextureProvider Textures { get; private set; } = null!;
 
+    [PluginService]
+    internal static IDataManager DataManager { get; private set; } = null!;
+
     public const string Name = "WardrobeBridge";
 
     private readonly Configuration _configuration;
@@ -57,7 +60,8 @@ public sealed class Plugin : IDalamudPlugin
         var meta = new ModMeta(_penumbra, Log);
         _meta = meta;
         _glamourer = new Glamourer(PluginInterface, Objects, Framework, Log);
-        _bridge = new HttpBridge(_configuration, _penumbra, _glamourer, meta, folders, Log, PluginInterface);
+        var modelCapture = new ModelCapture(Objects, Framework, Log, _penumbra, DataManager);
+        _bridge = new HttpBridge(_configuration, _penumbra, _glamourer, modelCapture, meta, folders, Log, PluginInterface);
         _bridge.Start();
 
         // Headless for now: no panels are registered. Future UI modules call _ui.Add(panel).

@@ -158,12 +158,11 @@ internal static class TabletChrome
             // rounded window by the caller), starting below the notification bar. A gap is left
             // at the bottom too so a sliver of wallpaper shows between the app and the tablet
             // edge (the nav bar is drawn on top of that sliver).
-            // The caller draws the window rect 3px outside this content rect, so 8 here puts the
-            // visible rounded window edge about 5px from the screen edge. The bottom gets a
-            // larger margin (28) so the window stays clearly clear of the tablet's bottom edge
-            // and the home-button band.
-            contentPos = screenMin + new System.Numerics.Vector2(8f, topInset + 8f);
-            contentSize = new System.Numerics.Vector2(screenSize.X - 16f, screenSize.Y - topInset - 36f);
+            // The caller draws the window rect 3px outside this content rect, so 12 here puts the
+            // visible rounded window edge about 9px from the screen edge. The top and bottom get a
+            // matching 3px more so the card sits a touch smaller in the screen.
+            contentPos = screenMin + new System.Numerics.Vector2(12f, topInset + 11f);
+            contentSize = new System.Numerics.Vector2(screenSize.X - 24f, screenSize.Y - topInset - 42f);
         }
         else
         {
@@ -173,25 +172,10 @@ internal static class TabletChrome
 
         // Wallpaper: cover-fit the image into the screen area, clipped to the rounded screen. It
         // spills a few pixels into the bezel so it looks like it runs under the frame edge.
-        if (background is not null)
-        {
-            var wrap = background.GetWrapOrDefault();
-            if (wrap is not null && wrap.Width > 0 && wrap.Height > 0)
-            {
-                var spill = 5f;
-                var wallMin = screenMin - new System.Numerics.Vector2(spill);
-                var wallMax = screenMax + new System.Numerics.Vector2(spill);
-                var wallSize = wallMax - wallMin;
-                var scale = MathF.Max(wallSize.X / wrap.Width, wallSize.Y / wrap.Height);
-                var drawSize = new System.Numerics.Vector2(wrap.Width * scale, wrap.Height * scale);
-                var drawPos = wallMin + (wallSize - drawSize) * 0.5f;
-                dl.PushClipRect(wallMin, wallMax, true);
-                dl.AddImageRounded(wrap.Handle, drawPos, drawPos + drawSize, new System.Numerics.Vector2(0, 0), new System.Numerics.Vector2(1, 1), 0xFFFFFFFFu, Radius);
-                dl.PopClipRect();
-                // Subtle dark veil so text stays readable over bright photos.
-                dl.AddRectFilled(wallMin, wallMax, ImGui.ColorConvertFloat4ToU32(new System.Numerics.Vector4(0.075f, 0.071f, 0.106f, 0.55f)), Radius);
-            }
-        }
+        _screenMin = screenMin;
+        _screenMax = screenMax;
+        _screenWallpaper = background;
+        DrawWallpaper(dl);
 
         // Camera dot, like a tablet in portrait.
         dl.AddCircleFilled(new System.Numerics.Vector2(p.X + size.X * 0.5f, p.Y + Bezel * 0.5f), 2.2f, ImGui.ColorConvertFloat4ToU32(new System.Numerics.Vector4(0.157f, 0.196f, 0.224f, 1f)));
@@ -209,6 +193,91 @@ internal static class TabletChrome
     }
 
     private static bool _tilePaddingPushed;
+    private static System.Numerics.Vector2 _screenMin, _screenMax;
+    private static Dalamud.Interface.Textures.ISharedImmediateTexture? _screenWallpaper;
+
+    /// <summary>Wallpaper + dark veil over the tablet screen, drawn on `dl`.</summary>
+    private static void DrawWallpaper(ImDrawListPtr dl)
+    {
+        if (_screenWallpaper is null)
+            return;
+        var wrap = _screenWallpaper.GetWrapOrDefault();
+        if (wrap is null || wrap.Width <= 0 || wrap.Height <= 0)
+            return;
+        var spill = 5f;
+        var wallMin = _screenMin - new System.Numerics.Vector2(spill);
+        var wallMax = _screenMax + new System.Numerics.Vector2(spill);
+        var wallSize = wallMax - wallMin;
+        var scale = MathF.Max(wallSize.X / wrap.Width, wallSize.Y / wrap.Height);
+        var drawSize = new System.Numerics.Vector2(wrap.Width * scale, wrap.Height * scale);
+        var drawPos = wallMin + (wallSize - drawSize) * 0.5f;
+        dl.PushClipRect(wallMin, wallMax, true);
+        dl.AddImageRounded(wrap.Handle, drawPos, drawPos + drawSize, new System.Numerics.Vector2(0, 0), new System.Numerics.Vector2(1, 1), 0xFFFFFFFFu, Radius);
+        dl.PopClipRect();
+        // Subtle dark veil so text stays readable over bright photos.
+        dl.AddRectFilled(wallMin, wallMax, ImGui.ColorConvertFloat4ToU32(new System.Numerics.Vector4(0.075f, 0.071f, 0.106f, 0.55f)), Radius);
+    }
+
+    /// <summary>Redraws the screen backdrop (body fill + wallpaper + veil) clipped to a region,
+    /// masking whatever is underneath. Drawn on the foreground list it paints over app content
+    /// that reaches the window's square corners.</summary>
+    private static void DrawBackdropPatch(ImDrawListPtr dl, System.Numerics.Vector2 clipMin, System.Numerics.Vector2 clipMax)
+    {
+        dl.PushClipRect(clipMin, clipMax, true);
+        dl.AddRectFilled(_screenMin, _screenMax, ImGui.ColorConvertFloat4ToU32(Body), Radius - 6f);
+        DrawWallpaper(dl);
+        dl.PopClipRect();
+    }
+
+    /// <summary>Masks the four square corners of the app window card with the screen backdrop,
+    /// so its rounded corners stay clean even though ImGui can only clip content to a rectangle.
+    /// The mask only covers the area OUTSIDE the window's rounded shape (the corner square minus
+    /// the quarter-circle inside it): masking the whole square painted the backdrop over the
+    /// rounded card corners themselves, making the window look square.</summary>
+    public static void MaskAppCorners(System.Numerics.Vector2 min, System.Numerics.Vector2 max, float radius)
+    {
+        if (_screenMax.X <= _screenMin.X || _screenMax.Y <= _screenMin.Y)
+            return;
+        var fg = ImGui.GetForegroundDrawList();
+        var r = MathF.Min(radius, MathF.Min((max.X - min.X) * 0.5f, (max.Y - min.Y) * 0.5f));
+        if (r <= 0f)
+            return;
+        MaskCorner(fg, new System.Numerics.Vector2(min.X, min.Y), r, 1, 1);
+        MaskCorner(fg, new System.Numerics.Vector2(max.X, min.Y), r, -1, 1);
+        MaskCorner(fg, new System.Numerics.Vector2(min.X, max.Y), r, 1, -1);
+        MaskCorner(fg, new System.Numerics.Vector2(max.X, max.Y), r, -1, -1);
+    }
+
+    /// <summary>Masks one corner: walks strips along y and fills only the part of the corner
+    /// square that lies outside the rounded arc (corner + quadrant).</summary>
+    private static void MaskCorner(ImDrawListPtr dl, System.Numerics.Vector2 corner, float r, int sx, int sy)
+    {
+        // Corner point of the arc's centre, inside the window.
+        var cx = corner.X + sx * r;
+        var cy = corner.Y + sy * r;
+        const int steps = 16;
+        for (var i = 0; i < steps; i++)
+        {
+            var y0 = corner.Y + sy * (r * i / steps);
+            var y1 = corner.Y + sy * (r * (i + 1) / steps);
+            var ym = corner.Y + sy * (r * (i + 0.5f) / steps);
+            var dy = MathF.Abs(ym - cy);
+            var dx = MathF.Sqrt(MathF.Max(0f, r * r - dy * dy));
+            // Outer edge of the arc at this y (in x), measured from the arc centre.
+            var arcX = cx - sx * dx;
+            var x0 = MathF.Min(corner.X, arcX);
+            var x1 = MathF.Max(corner.X, arcX);
+            var lo = new System.Numerics.Vector2(MathF.Min(x0, x1), MathF.Min(y0, y1));
+            var hi = new System.Numerics.Vector2(MathF.Max(x0, x1), MathF.Max(y0, y1));
+            if (hi.X - lo.X > 0.01f && hi.Y - lo.Y > 0.01f)
+            {
+                dl.PushClipRect(lo, hi, true);
+                dl.AddRectFilled(_screenMin, _screenMax, ImGui.ColorConvertFloat4ToU32(Body), Radius - 6f);
+                DrawWallpaper(dl);
+                dl.PopClipRect();
+            }
+        }
+    }
 
     public static void EndScreen()
     {

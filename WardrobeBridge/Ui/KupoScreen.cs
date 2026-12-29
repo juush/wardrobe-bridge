@@ -191,8 +191,48 @@ internal sealed class KupoScreen
         return $"{(int)ago.TotalDays}d";
     }
 
-    /// <summary>The Like button icon (cat with a red balloon): bundled as an embedded resource
-    /// (Assets/kupo.webp) and extracted to the plugin config folder on first use.</summary>
+    /// <summary>Draws the Like heart (the desktop app's 24x24 heart path, scaled to size): filled
+    /// when liked, an outline otherwise.</summary>
+    private static void DrawHeart(ImDrawListPtr dl, Vector2 min, float size, uint col, bool filled)
+    {
+        // Heart path from the app (lucide Heart, 24x24 viewBox), scaled into min..min+size.
+        ReadOnlySpan<(float X, float Y)> pts = stackalloc (float, float)[]
+        {
+            (19f, 14f), (20.49f, 12.54f), (22f, 10.79f), (22f, 8.5f),
+            (22f, 5.46f), (19.54f, 3f), (16.5f, 3f),
+            (14.74f, 3f), (13.5f, 3.5f), (12f, 5f),
+            (10.5f, 3.5f), (9.26f, 3f), (7.5f, 3f),
+            (4.46f, 3f), (2f, 5.46f), (2f, 8.5f),
+            (2f, 10.79f), (3.51f, 12.54f), (5f, 14f),
+            (12f, 21f),
+        };
+        var sc = size / 24f;
+        if (filled)
+        {
+            // Filled: two lobe circles + a convex body polygon (the path is concave at the top
+            // notch, and this build of ImGui has no concave fill).
+            var r = 5.5f * sc;
+            dl.AddCircleFilled(min + new Vector2(7.5f * sc, 8.5f * sc), r, col, 20);
+            dl.AddCircleFilled(min + new Vector2(16.5f * sc, 8.5f * sc), r, col, 20);
+            var body = new Vector2[]
+            {
+                min + new Vector2(7.5f * sc, 8.5f * sc),
+                min + new Vector2(16.5f * sc, 8.5f * sc),
+                min + new Vector2(19f * sc, 14f * sc),
+                min + new Vector2(12f * sc, 21f * sc),
+                min + new Vector2(5f * sc, 14f * sc),
+            };
+            dl.AddConvexPolyFilled(ref body[0], body.Length, col);
+            return;
+        }
+        var path = new Vector2[pts.Length];
+        for (var i = 0; i < pts.Length; i++)
+            path[i] = min + new Vector2(pts[i].X * sc, pts[i].Y * sc);
+        dl.AddPolyline(ref path[0], path.Length, col, ImDrawFlags.Closed, MathF.Max(1.5f, 2f * sc));
+    }
+
+    /// <summary>The Kupo! icon (cat with a red balloon): bundled as an embedded resource
+    /// (Assets/kupo.png) and extracted to the plugin config folder on first use.</summary>
     private ISharedImmediateTexture? LikeIcon()
     {
         if (_likeIconTried) return _likeIcon;
@@ -200,11 +240,11 @@ internal sealed class KupoScreen
         try
         {
             var dir = Path.Combine(Plugin.PluginInterface.ConfigDirectory.FullName, "icons");
-            var file = Path.Combine(dir, "kupo.webp");
+            var file = Path.Combine(dir, "kupo.png");
             if (!File.Exists(file) || new FileInfo(file).Length == 0)
             {
                 Directory.CreateDirectory(dir);
-                using var stream = typeof(KupoScreen).Assembly.GetManifestResourceStream("WardrobeBridge.kupo.webp");
+                using var stream = typeof(KupoScreen).Assembly.GetManifestResourceStream("WardrobeBridge.kupo.png");
                 if (stream is null) return null;
                 using var outStream = File.Create(file);
                 stream.CopyTo(outStream);
@@ -279,6 +319,33 @@ internal sealed class KupoScreen
         var dt = ImGui.GetIO().DeltaTime;
         var bottomY = contentPos.Y + contentSize.Y;
 
+        // Tabs: Following / Community / Trending, centred across the app width, with the "Kupo!"
+        // compose button (text label) at the top-left. Tapping it reveals the compose bar, which
+        // fades in (same t² curve as the notification bubble) from the bottom edge.
+        var btnH = 26f * scale;
+        var postLabel = "Kupo!";
+        var btnW = ImGui.CalcTextSize(postLabel).X + 16f * scale;
+        var btnP = new Vector2(x + 2f * scale, y + 2f * scale);
+        ImGui.SetCursorScreenPos(btnP);
+        if (ImGui.InvisibleButton("##kupo-post-toggle", new Vector2(btnW, btnH)))
+        {
+            _composeOpen = !_composeOpen;
+            if (!_composeOpen)
+            {
+                _replyPostId = null;
+                _replyAuthor = null;
+            }
+        }
+        var btnHover = ImGui.IsItemHovered();
+        dl.AddRectFilled(btnP, btnP + new Vector2(btnW, btnH), ImGui.ColorConvertFloat4ToU32(btnHover ? TabletChrome.Accent : TabletChrome.AccentDim), 8f * scale);
+        var plW = ImGui.CalcTextSize(postLabel).X;
+        dl.AddText(new Vector2(btnP.X + (btnW - plW) * 0.5f, btnP.Y + (btnH - ImGui.GetTextLineHeight()) * 0.5f), ImGui.ColorConvertFloat4ToU32(TabletChrome.Text), postLabel);
+
+        // Compose bubble fade animation (t² curve, same duration as the notification bubble).
+        var composeTarget = _composeOpen ? 1f : 0f;
+        if (_composeT < composeTarget) _composeT = MathF.Min(composeTarget, _composeT + dt / 0.38f);
+        else if (_composeT > composeTarget) _composeT = MathF.Max(composeTarget, _composeT - dt / 0.38f);
+
         // Tab strip: Following / Community / Trending, centred across the app width.
         string[] names = { "Following", "Community", "Trending" };
         var tabGap = 6f * scale;
@@ -303,37 +370,9 @@ internal sealed class KupoScreen
             tx += tw + tabGap;
         }
 
-        // "Kupo!" button at the bottom-left. Tapping it reveals the compose bar, which fades in
-        // (same t² curve as the notification bubble) from the bottom edge.
-        var btnH = 28f * scale;
-        var btnW = 72f * scale;
-        var btnP = new Vector2(x + 6f * scale, bottomY - btnH - 4f * scale);
-        ImGui.SetCursorScreenPos(btnP);
-        if (ImGui.InvisibleButton("##kupo-post-toggle", new Vector2(btnW, btnH)))
-        {
-            _composeOpen = !_composeOpen;
-            if (!_composeOpen)
-            {
-                _replyPostId = null;
-                _replyAuthor = null;
-            }
-        }
-        var btnHover = ImGui.IsItemHovered();
-        dl.AddRectFilled(btnP, btnP + new Vector2(btnW, btnH), ImGui.ColorConvertFloat4ToU32(btnHover ? TabletChrome.Accent : TabletChrome.AccentDim), 8f * scale);
-        var postLabel = "Kupo!";
-        var plW = ImGui.CalcTextSize(postLabel).X;
-        dl.AddText(new Vector2(btnP.X + (btnW - plW) * 0.5f, btnP.Y + (btnH - ImGui.GetTextLineHeight()) * 0.5f), ImGui.ColorConvertFloat4ToU32(TabletChrome.Text), postLabel);
-
-        // Compose bubble fade animation (t² curve, same duration as the notification bubble).
-        var composeTarget = _composeOpen ? 1f : 0f;
-        if (_composeT < composeTarget) _composeT = MathF.Min(composeTarget, _composeT + dt / 0.38f);
-        else if (_composeT > composeTarget) _composeT = MathF.Max(composeTarget, _composeT - dt / 0.38f);
-
-        // Card list (scrollable), between the tabs and the Kupo! button strip. The list stops above
-        // the button so the button is not covered by the scroll child (clicking it must toggle the
-        // compose bubble, not open a post).
+        // Card list (scrollable), below the tabs, down to the bottom of the app.
         var listY = y + tabsH + 4f * scale;
-        var listH = MathF.Max(20f, bottomY - listY - btnH - 10f * scale);
+        var listH = MathF.Max(20f, bottomY - listY - 4f * scale);
         ImGui.SetCursorScreenPos(new Vector2(x, listY));
         ImGui.PushStyleColor(ImGuiCol.ChildBg, new Vector4(0f, 0f, 0f, 0f));
         ImGui.BeginChild("##kupo-list", new Vector2(contentSize.X, listH), false, ImGuiWindowFlags.None);
@@ -449,16 +488,9 @@ internal sealed class KupoScreen
                     KupoActions.AddLike(post.Id);
             }
             var likeHover = ImGui.IsItemHovered();
-            var likeIcon = LikeIcon()?.GetWrapOrDefault();
-            if (likeIcon is not null && likeIcon.Width > 0 && likeIcon.Height > 0)
-            {
-                var tint = post.LikedByMe ? 0xFFFFFFFFu : likeHover ? 0xFFFFFFFFu : 0xB0FFFFFFu;
-                listDl.AddImage(likeIcon.Handle, new Vector2(ax, actionsY), new Vector2(ax + iconS, actionsY + iconS), Vector2.Zero, Vector2.One, tint);
-            }
-            else
-            {
-                listDl.AddText(new Vector2(ax, actionsY), ImGui.ColorConvertFloat4ToU32(post.LikedByMe ? TabletChrome.Accent : TabletChrome.Muted), "<3");
-            }
+            // Heart, matching the desktop app's post heart (filled when liked, outline otherwise).
+            DrawHeart(listDl, new Vector2(ax, actionsY), iconS,
+                post.LikedByMe ? ImGui.ColorConvertFloat4ToU32(TabletChrome.Accent) : ImGui.ColorConvertFloat4ToU32(likeHover ? TabletChrome.Text : TabletChrome.Muted), post.LikedByMe);
             listDl.AddText(new Vector2(ax + iconS + 4f * scale, actionsY + (iconS - lineH) * 0.5f),
                 ImGui.ColorConvertFloat4ToU32(post.LikedByMe || likeHover ? TabletChrome.Accent : TabletChrome.Muted), likeCountText);
             ax += likeW + 10f * scale;
@@ -523,8 +555,9 @@ internal sealed class KupoScreen
         var minTextW = ImGui.CalcTextSize("Write a post...").X;
         var bubbleW = MathF.Max(260f * scale, minTextW + pad * 2f + sendW + 8f * scale);
         var bubbleH = 34f * scale;
-        var btnMidY = btnP.Y + btnH * 0.5f;
-        var min = new Vector2(btnP.X + btnW + 12f * scale, btnMidY - bubbleH * 0.5f);
+        var btnMidX = btnP.X + btnW * 0.5f;
+        // Top-left button: the bubble hangs below it, left-aligned, tail pointing up at the button.
+        var min = new Vector2(btnP.X, btnP.Y + btnH + 8f * scale);
         var max = new Vector2(min.X + bubbleW, min.Y + bubbleH);
         var radius = 12f * scale;
 
@@ -533,12 +566,12 @@ internal sealed class KupoScreen
         dl.AddRectFilled(min + new Vector2(0f, 3f * scale), max + new Vector2(0f, 3f * scale), Col(0x000000), radius);
         dl.AddRectFilled(min, max, bodyCol, radius);
 
-        // Speech-bubble tail pointing left at the Kupo! button.
+        // Speech-bubble tail pointing up at the Kupo! button.
         var tail = new[]
         {
-            new Vector2(min.X + 1f, btnMidY - 7f * scale),
-            new Vector2(min.X - 8f * scale, btnMidY),
-            new Vector2(min.X + 1f, btnMidY + 7f * scale),
+            new Vector2(btnMidX - 7f * scale, min.Y + 1f),
+            new Vector2(btnMidX, min.Y - 8f * scale),
+            new Vector2(btnMidX + 7f * scale, min.Y + 1f),
         };
         dl.AddTriangleFilled(tail[0], tail[1], tail[2], bodyCol);
 
@@ -725,12 +758,9 @@ internal sealed class KupoScreen
             }
             var likeHover = ImGui.IsItemHovered();
             dl.AddRectFilled(likeP, likeP + new Vector2(likeW, buttonH), ImGui.ColorConvertFloat4ToU32(post.LikedByMe || likeHover ? TabletChrome.RowHover : TabletChrome.Track), 8f * scale);
-            var likeIcon = LikeIcon()?.GetWrapOrDefault();
             var likeIconP = new Vector2(likeP.X + 12f * scale, likeP.Y + (buttonH - likeIconS) * 0.5f);
-            if (likeIcon is not null && likeIcon.Width > 0 && likeIcon.Height > 0)
-                dl.AddImage(likeIcon.Handle, likeIconP, likeIconP + new Vector2(likeIconS, likeIconS));
-            else
-                dl.AddText(new Vector2(likeP.X + 12f * scale, likeP.Y + (buttonH - lineH) * 0.5f), ImGui.ColorConvertFloat4ToU32(post.LikedByMe ? TabletChrome.Accent : TabletChrome.Text), "<3");
+            DrawHeart(dl, likeIconP, likeIconS,
+                ImGui.ColorConvertFloat4ToU32(post.LikedByMe ? TabletChrome.Accent : TabletChrome.Text), post.LikedByMe);
             dl.AddText(new Vector2(likeIconP.X + likeIconS + 4f * scale, likeP.Y + (buttonH - lineH) * 0.5f),
                 ImGui.ColorConvertFloat4ToU32(post.LikedByMe ? TabletChrome.Accent : TabletChrome.Text), likeCountText);
 

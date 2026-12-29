@@ -1,7 +1,7 @@
 <Project Sdk="Dalamud.NET.Sdk/15.0.0">
 
   <PropertyGroup>
-    <Version>0.1.45</Version>
+    <Version>0.1.46</Version>
     <AssemblyName>WardrobeBridge</AssemblyName>
     <RootNamespace>WardrobeBridge</RootNamespace>
     <Authors>Wardrobe</Authors>
@@ -15,8 +15,10 @@
   <ItemGroup>
     <!-- Default tablet wallpaper, shipped inside the plugin assembly. -->
     <EmbeddedResource Include="Assets/Tokyo_Pink.png" LogicalName="WardrobeBridge.Tokyo_Pink.png" />
-    <!-- Kupo! like icon (cat with a red balloon). -->
+    <!-- Kupo! like icon (cat with a red balloon). PNG as well as the original webp:
+         Dalamud's texture loader does not decode webp, so the PNG is what gets drawn. -->
     <EmbeddedResource Include="Assets/kupo.webp" LogicalName="WardrobeBridge.kupo.webp" />
+    <EmbeddedResource Include="Assets/kupo.png" LogicalName="WardrobeBridge.kupo.png" />
   </ItemGroup>
 
 </Project>

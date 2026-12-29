@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.1.46 — 2026-12-30
+
+### New
+- **3D avatar model capture** — the bridge can now read the local player's live character meshes out of the game (with Penumbra mods applied) for the Wardrobe app's 3D avatar viewer (`GET /glamourer/model`).
+
+### Tablet
+- **Notification bubble** — clicking anywhere on the tablet outside the open bubble dismisses it with the existing fade-out animation.
+- **Kupo! app** — the compose button is now at the top-left, smaller, and drawn with the Kupo cat icon (now bundled as PNG — Dalamud can't decode WebP); the compose bubble opens below it.
+- **Likes** — back to the heart (matches the desktop app), filled when liked.
+- **App windows** — slightly smaller inside the tablet screen, no accent outline, and rounded corners stay clean when content reaches them.
+- **Profile card** — tag pills follow the tablet theme's light/dark mode with legible text, keeping their glow.
+- **Settings** — fixed scrolling through the Settings app.
+
 ## 0.1.45 — 2026-12-30
 
 - Profile card: the Follow button is smaller and slimmer (smaller text, less padding, softer glow), tucked neatly beside the display name.

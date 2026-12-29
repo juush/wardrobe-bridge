@@ -74,6 +74,16 @@ internal sealed class ProfileCard
             var cardMin = new Vector2(screenPos.X + (screenSize.X - cardW) * 0.5f, screenPos.Y + (screenSize.Y - cardH) * 0.5f);
             var cardMax = cardMin + new Vector2(cardW, cardH);
 
+            // Click outside the card (on the dimmed area) closes it, like the app's backdrop.
+            // Checked before the card window is begun so clicks inside it never reach this.
+            var mouse = ImGui.GetMousePos();
+            var insideCard = mouse.X >= cardMin.X && mouse.X <= cardMax.X && mouse.Y >= cardMin.Y && mouse.Y <= cardMax.Y;
+            if (!insideCard && ImGui.IsMouseClicked(ImGuiMouseButton.Left))
+            {
+                ProfileStore.Close();
+                return;
+            }
+
             // Dim the rest of the screen behind the card. The foreground list renders above every
             // window, so the dim goes there — clipped to the four bands AROUND the card so it
             // never covers the card itself.
@@ -200,24 +210,30 @@ internal sealed class ProfileCard
             }
             y += avatarS + 10f * scale;
 
-            // Display name: big and bold-ish (larger font scale), centred, with a small Follow
-            // button to the right of the name (like the app's profile card).
+            // Display name: big and bold-ish (larger font scale), centred together with a small
+            // Follow button right beside it (like the app's profile card).
             ImGui.SetWindowFontScale(baseFs * 1.35f);
             var nameLineH = ImGui.GetTextLineHeight();
             var displayName = string.IsNullOrWhiteSpace(profile.DisplayName) ? profile.Username : profile.DisplayName;
             var nameSize = ImGui.CalcTextSize(displayName);
-            // Small, pill-like Follow button tucked beside the name (was bulky).
+            // Measure the Follow button at its own (smaller) font scale.
             ImGui.SetWindowFontScale(baseFs * 0.85f);
             var followLabelText = profile.Following ? "Following" : "Follow";
             var followLabelSize = ImGui.CalcTextSize(followLabelText);
             var followBtnW = profile.CanFollow ? followLabelSize.X + 16f * scale : 0f;
             var followBtnH = 18f * scale;
-            var nameX = cardMin.X + (cardW - nameSize.X) * 0.5f;
-            var followX = nameX + nameSize.X + 8f * scale;
+            var followGap = profile.CanFollow ? 8f * scale : 0f;
+            // Centre the name + button pair as one group.
+            var groupW = nameSize.X + followGap + followBtnW;
+            var nameX = cardMin.X + (cardW - groupW) * 0.5f;
+            var followX = nameX + nameSize.X + followGap;
             var followY = y + (nameLineH - followBtnH) * 0.5f;
+            // Draw the name at its big scale first.
+            ImGui.SetWindowFontScale(baseFs * 1.35f);
             wdl.AddText(new Vector2(nameX, y), TabletChrome.GuiColor(TabletChrome.Text), displayName);
             if (profile.CanFollow)
             {
+                ImGui.SetWindowFontScale(baseFs * 0.85f);
                 var fp = new Vector2(followX, followY);
                 var fHover = ImGui.IsMouseHoveringRect(fp, fp + new Vector2(followBtnW, followBtnH));
                 if (fHover && ImGui.IsMouseClicked(ImGuiMouseButton.Left))

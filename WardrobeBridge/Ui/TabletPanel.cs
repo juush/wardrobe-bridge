@@ -196,7 +196,11 @@ public sealed class TabletPanel : IUiPanel
                 TabletChrome.BeginScreen("tablet-screen", baseSize, out contentPos, out contentSize, wallpaperBg, navH, statusH, tile: _screen != Screen.Home);
 
                 // App window: a rounded card that zooms in from the home tile on open.
-                if (_screen != Screen.Home)
+                var hasAppWin = _screen != Screen.Home;
+                var appWinMin = default(Vector2);
+                var appWinMax = default(Vector2);
+                var appWinRadius = 0f;
+                if (hasAppWin)
                 {
                     var appDl = ImGui.GetWindowDrawList();
                     var winMin = new Vector2(contentPos.X - 3f, contentPos.Y - 3f);
@@ -218,24 +222,15 @@ public sealed class TabletPanel : IUiPanel
                     var animMin = new Vector2(cx - w2, cy - h2);
                     var animMax = new Vector2(cx + w2, cy + h2);
                     var radiusPx = (14f + (1f - easedOpen) * 10f) * scale;
-                    // Shadow + window fill (the app's body colour) behind the content, then a soft
-                    // outline in the active theme's accent colour.
+                    // Shadow + window fill (the app's body colour) behind the content.
                     appDl.AddRectFilled(animMin + new Vector2(0f, 4f * scale), animMax + new Vector2(0f, 4f * scale), 0x66000000u, radiusPx);
                     appDl.AddRectFilled(animMin, animMax, ImGui.ColorConvertFloat4ToU32(TabletChrome.Body), radiusPx);
-                    var accent = TabletChrome.Accent;
-                    for (var glow = 3; glow >= 1; glow--)
-                    {
-                        var spread = glow * 2f * scale;
-                        var a = 0.10f * (4 - glow) * easedOpen;
-                        appDl.AddRect(animMin - new Vector2(spread), animMax + new Vector2(spread),
-                            ImGui.ColorConvertFloat4ToU32(new Vector4(accent.X, accent.Y, accent.Z, a)),
-                            radiusPx + spread, ImDrawFlags.RoundCornersAll, 1.5f * scale);
-                    }
-                    appDl.AddRect(animMin, animMax, ImGui.ColorConvertFloat4ToU32(new Vector4(accent.X, accent.Y, accent.Z, 0.55f * easedOpen)),
-                        radiusPx, ImDrawFlags.RoundCornersAll, MathF.Max(1f, 1.5f * scale));
                     // Clip the app content to the animated window while it is still small, and
                     // never over the notification bar: the bar strip stays showing the wallpaper.
                     ImGui.PushClipRect(new Vector2(MathF.Max(winMin.X, animMin.X), MathF.Max(winMin.Y, animMin.Y)), new Vector2(MathF.Min(winMax.X, animMax.X), MathF.Min(winMax.Y, animMax.Y)), true);
+                    appWinMin = winMin;
+                    appWinMax = winMax;
+                    appWinRadius = 14f * scale;
                 }
 
                 ImGui.PushClipRect(contentPos, contentPos + contentSize, true);
@@ -253,6 +248,11 @@ public sealed class TabletPanel : IUiPanel
                 if (_screen != Screen.Home)
                     ImGui.PopClipRect();
                 TabletChrome.EndScreen();
+
+                // Re-mask the app window's rounded corners: content drawn inside the clip rect
+                // reaches the card's square corners, so paint the screen backdrop over them.
+                if (hasAppWin && _appOpenT >= 1f)
+                    TabletChrome.MaskAppCorners(appWinMin, appWinMax, appWinRadius);
 
                 // Notification/status bar across the top of the screen (Pixel-style).
                 StatusBar.Use24Hour = _config.TabletClock24Hour;
@@ -843,12 +843,15 @@ public sealed class TabletPanel : IUiPanel
     private void DrawSettings(Vector2 contentSize, float scale)
     {
         // Settings grows taller than the screen: the screen child scrolls (mouse wheel). All rows
-        // are drawn at absolute screen coords derived from the cursor's screen position (which
-        // already includes the current scroll offset), then the full content height is registered
-        // so the child has something to scroll.
+        // are drawn at absolute screen coords derived from the content's scrolled origin (the
+        // child's cursor is pinned to contentPos by the caller, so subtract GetScrollY ourselves
+        // for the content to actually move), then the full content height is registered so the
+        // child has something to scroll.
         var dl = ImGui.GetWindowDrawList();
+        var scrollY = ImGui.GetScrollY();
+        var localStartY = ImGui.GetCursorPosY();
         var x = ImGui.GetCursorScreenPos().X;
-        var startY = ImGui.GetCursorScreenPos().Y;
+        var startY = ImGui.GetCursorScreenPos().Y - scrollY;
         var y = startY;
         var w = contentSize.X;
         var rowH = 56f * scale;
@@ -1028,7 +1031,7 @@ public sealed class TabletPanel : IUiPanel
         var vs = ImGui.CalcTextSize(ver);
         dl.AddText(new Vector2(x + w - 24f * scale - vs.X, y + 4f * scale + (rowH - lh) * 0.5f), TabletChrome.GuiColor(TabletChrome.Muted), ver);
         // Register the full content height with the scrolling screen child.
-        var contentH = (y + aboutH - ImGui.GetWindowPos().Y) + ImGui.GetScrollY() + 16f * scale;
+        var contentH = localStartY + (y + aboutH - startY) + 16f * scale;
         ImGui.SetCursorPosY(contentH);
         ImGui.Dummy(new Vector2(1f, 1f));
     }

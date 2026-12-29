@@ -139,9 +139,30 @@ internal sealed class StatusBar
             DrawNotificationsBubble(bubbleDl, chipMin, chipMax, width, scale, _bubbleT, boundsMin, boundsMax, hasBounds);
             if (hasBounds) bubbleDl.PopClipRect();
         }
+
+        // Clicking anywhere outside the open bubble dismisses it; the existing fade-out runs
+        // from BubbleOpen = false. The chip itself is excluded so its click still toggles.
+        if (NotificationsProvider.Instance.BubbleOpen && ImGui.IsMouseClicked(ImGuiMouseButton.Left))
+        {
+            var mouse = ImGui.GetIO().MousePos;
+            var inChip = haveChip && mouse.X >= chipMin.X && mouse.X <= chipMax.X && mouse.Y >= chipMin.Y && mouse.Y <= chipMax.Y;
+            var inBubble = (_bubbleT > 0.001f) && InBubble(mouse);
+            if (!inChip && !inBubble)
+                NotificationsProvider.Instance.BubbleOpen = false;
+        }
     }
 
     private float _bubbleT;
+    private Vector2 _bubbleMin, _bubbleMax;
+    private Vector2 _bubbleTailMin, _bubbleTailMax;
+
+    /// <summary>True when the point lies on the bubble body or its tail.</summary>
+    private bool InBubble(Vector2 p)
+    {
+        if (p.X >= _bubbleMin.X && p.X <= _bubbleMax.X && p.Y >= _bubbleMin.Y && p.Y <= _bubbleMax.Y)
+            return true;
+        return p.X >= _bubbleTailMin.X && p.X <= _bubbleTailMax.X && p.Y >= _bubbleTailMin.Y && p.Y <= _bubbleTailMax.Y;
+    }
 
     private void DrawNotificationsBubble(ImDrawListPtr dl, Vector2 chipMin, Vector2 chipMax, float width, float scale, float t, Vector2 boundsMin, Vector2 boundsMax, bool hasBounds)
     {
@@ -172,6 +193,8 @@ internal sealed class StatusBar
 
         var min = new Vector2(finalMinX, finalMinY);
         var max = new Vector2(min.X + bubbleW, min.Y + bubbleH);
+        _bubbleMin = min;
+        _bubbleMax = max;
 
         var A = (uint)(int)Math.Clamp(alpha * 255f, 0f, 255f) << 24;
         uint Col(uint rgb) => (rgb & 0x00FFFFFFu) | A;
@@ -183,6 +206,8 @@ internal sealed class StatusBar
 
         // Speech-bubble tail pointing up at the chip.
         var tailX = max.X - 18f * scale;
+        _bubbleTailMin = new Vector2(tailX - 7f * scale, min.Y - 8f * scale);
+        _bubbleTailMax = new Vector2(tailX + 7f * scale, min.Y);
         var tail = new[]
         {
             new Vector2(tailX - 7f * scale, min.Y + 1f),
