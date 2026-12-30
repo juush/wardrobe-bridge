@@ -18,6 +18,18 @@ internal sealed class AppTheme
     public required Vector4 Track { get; init; }
     public required Vector4 Surface { get; init; }
 
+    /// <summary>
+    /// The card treatment picked in the app's appearance settings ("elevated", "flat", "glass",
+    /// "liquid"). Only the custom theme carries one; built-in palettes default to elevated.
+    /// </summary>
+    public string CardStyle { get; init; } = "elevated";
+
+    /// <summary>True when cards should be drawn as the translucent/refractive glass panes.</summary>
+    public bool IsGlass => CardStyle == "glass" || CardStyle == "liquid";
+
+    /// <summary>The fully liquid variant (stronger blur, sheen and rim highlights).</summary>
+    public bool IsLiquid => CardStyle == "liquid";
+
     /// <summary>The Wardrobe desktop app's palette (app/globals.css).</summary>
     public static AppTheme Wardrobe { get; } = new()
     {
@@ -72,7 +84,7 @@ internal sealed class AppTheme
     /// same role mapping the app uses — background = page base, primary = cards, secondary =
     /// borders/tracks, accent, text.
     /// </summary>
-    public static AppTheme? FromHex(string? background, string? primary, string? secondary, string? accent, string? text)
+    public static AppTheme? FromHex(string? background, string? primary, string? secondary, string? accent, string? text, string? cardStyle = null)
     {
         if (!TryHex(background, out var bg) || !TryHex(primary, out var card) ||
             !TryHex(secondary, out var border) || !TryHex(accent, out var acc) || !TryHex(text, out var ink))
@@ -96,6 +108,7 @@ internal sealed class AppTheme
             RowHover = hover,
             Track = new Vector4(border.X, border.Y, border.Z, 1f),
             Surface = new Vector4(card.X, card.Y, card.Z, 1f),
+            CardStyle = cardStyle is "glass" or "liquid" or "flat" or "elevated" ? cardStyle : "elevated",
         };
     }
 

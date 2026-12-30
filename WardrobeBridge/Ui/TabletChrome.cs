@@ -188,13 +188,56 @@ internal static class TabletChrome
         _tilePaddingPushed = tile;
         ImGui.SetCursorScreenPos(contentPos);
         // Every app window is a scrollable container (mouse wheel over the app); the home screen
-        // is fixed and never scrolls.
-        ImGui.BeginChild(id, contentSize, false, tile ? ImGuiWindowFlags.None : ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse);
+        // is fixed and never scrolls. App windows use the shared app-content child
+        // (BeginAppContent) for scrolling, so this outer child stays fixed and never scrolls it.
+        ImGui.BeginChild(id, contentSize, false, tile ? ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse : ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse);
     }
 
     private static bool _tilePaddingPushed;
     private static System.Numerics.Vector2 _screenMin, _screenMax;
     private static Dalamud.Interface.Textures.ISharedImmediateTexture? _screenWallpaper;
+
+    /// <summary>Standard padding inside an app window, in unscaled units (same for every app).
+    /// Fluid: it grows with the tablet size (6px on the smallest, ~10px at the default size,
+    /// 12px on the largest) so small tablets keep more usable content width.</summary>
+    public static float AppPaddingX(float scale) => System.Math.Clamp(scale * 8f, 6f, 12f);
+    public static float AppPaddingY(float scale) => System.Math.Clamp(scale * 6.5f, 5f, 10f);
+
+    private static bool _appContentOpen;
+
+    /// <summary>
+    /// The shared app-window template: every app's own UI is drawn inside this padded, scrollable
+    /// content area, so the window chrome, the padding and the scroll behaviour are the same for
+    /// all apps. Call after the app window card is drawn, before the app's own draw code, and pair
+    /// with <see cref="EndAppContent"/>.
+    /// </summary>
+    public static void BeginAppContent(string id, System.Numerics.Vector2 windowPos, System.Numerics.Vector2 windowSize, float scale, System.Numerics.Vector2 clipMin, System.Numerics.Vector2 clipMax, out System.Numerics.Vector2 contentPos, out System.Numerics.Vector2 contentSize)
+    {
+        var padX = AppPaddingX(scale);
+        var padY = AppPaddingY(scale);
+        ImGui.SetCursorScreenPos(windowPos);
+        ImGui.PushStyleColor(ImGuiCol.ChildBg, ImGui.ColorConvertFloat4ToU32(new System.Numerics.Vector4(0, 0, 0, 0)));
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new System.Numerics.Vector2(padX, padY));
+        ImGui.BeginChild(id, windowSize, false, ImGuiWindowFlags.None);
+        // Clip the app's own draw list to the animated window rect: the parent's clip only clips
+        // the parent window, not this child, so without this the app stays full-size while its
+        // card zooms in/out.
+        ImGui.PushClipRect(clipMin, clipMax, true);
+        contentPos = windowPos + new System.Numerics.Vector2(padX, padY);
+        contentSize = windowSize - new System.Numerics.Vector2(padX * 2f, padY * 2f);
+        _appContentOpen = true;
+    }
+
+    public static void EndAppContent()
+    {
+        if (!_appContentOpen)
+            return;
+        _appContentOpen = false;
+        ImGui.PopClipRect();
+        ImGui.EndChild();
+        ImGui.PopStyleVar();
+        ImGui.PopStyleColor();
+    }
 
     /// <summary>Wallpaper + dark veil over the tablet screen, drawn on `dl`.</summary>
     private static void DrawWallpaper(ImDrawListPtr dl)

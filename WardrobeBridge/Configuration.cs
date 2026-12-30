@@ -77,6 +77,8 @@ public sealed class Configuration : IPluginConfiguration
     public string? TabletThemeSecondary { get; set; }
     public string? TabletThemeAccent { get; set; }
     public string? TabletThemeText { get; set; }
+    /// <summary>Card treatment from the app's theme ("glass" / "liquid" …), drives the tablet's glass cards.</summary>
+    public string? TabletThemeCardStyle { get; set; }
 
     /// <summary>Show the mod settings sheet as tabs (one tab per settings group) instead of a list.</summary>
     public bool TabletModSettingsTabs { get; set; } = true;

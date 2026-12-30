@@ -50,6 +50,8 @@ public sealed class TabletPanel : IUiPanel
     private Vector2 _lastTabletTop;
     /// <summary>Open-animation progress for an app window: 0 = at the home tile, 1 = fully open.</summary>
     private float _appOpenT = 1f;
+    /// <summary>True while an open app is zooming back into its home tile (reverse of opening).</summary>
+    private bool _closingApp;
     private Vector2 _appOpenFrom;
     private readonly StatusBar _statusBar = new();
     private readonly AetherLensScreen _aetherLens;
@@ -172,11 +174,25 @@ public sealed class TabletPanel : IUiPanel
             _dragRects.Clear();
             var tabletTop = ImGui.GetCursorScreenPos();
             _lastTabletTop = tabletTop;
+            // The screen's own content rect: BeginAppContent rewrites contentPos/contentSize to the
+            // app's padded child area, so the shell (status bar, nav bar) keeps these.
+            Vector2 screenPos = default, screenSize = default;
             // Per-app theme: system apps (Home, Settings) use the Wardrobe palette; the Penumbra app
             // uses its own. A custom theme pushed from the desktop app overrides all of them.
-            // Advance the app-window open animation (runs once right after an app is opened).
-            if (_screen != Screen.Home && _appOpenT < 1f)
-                _appOpenT = MathF.Min(1f, _appOpenT + ImGui.GetIO().DeltaTime / 0.28f);
+            // Advance the app-window animation (0 = at the tile, 1 = fully open). Closing runs the
+            // open animation backwards, so an app shrinks back into its tile when dismissed.
+            var dtApp = ImGui.GetIO().DeltaTime;
+            if (_closingApp)
+            {
+                _appOpenT = MathF.Max(0f, _appOpenT - dtApp / 0.28f);
+                if (_appOpenT <= 0f)
+                {
+                    _closingApp = false;
+                    GoHome();
+                }
+            }
+            else if (_screen != Screen.Home && _appOpenT < 1f)
+                _appOpenT = MathF.Min(1f, _appOpenT + dtApp / 0.28f);
 
             var theme = AppTheme.Custom ?? (_screen == Screen.Folders || _screen == Screen.Mods || _screen == Screen.Detail
                 ? AppTheme.Penumbra
@@ -194,12 +210,17 @@ public sealed class TabletPanel : IUiPanel
             try
             {
                 TabletChrome.BeginScreen("tablet-screen", baseSize, out contentPos, out contentSize, wallpaperBg, navH, statusH, tile: _screen != Screen.Home);
+                // The screen's own content rect: BeginAppContent below rewrites contentPos/contentSize
+                // to the app's padded child area, so the shell (status bar, nav bar) must keep these.
+                (screenPos, screenSize) = (contentPos, contentSize);
 
                 // App window: a rounded card that zooms in from the home tile on open.
                 var hasAppWin = _screen != Screen.Home;
                 var appWinMin = default(Vector2);
                 var appWinMax = default(Vector2);
                 var appWinRadius = 0f;
+                var animMin = default(Vector2);
+                var animMax = default(Vector2);
                 if (hasAppWin)
                 {
                     var appDl = ImGui.GetWindowDrawList();
@@ -219,20 +240,46 @@ public sealed class TabletPanel : IUiPanel
                     var cy = from.Y + ((winMin.Y + winMax.Y) * 0.5f - from.Y) * easedOpen;
                     var w2 = (winMax.X - winMin.X) * 0.5f * s;
                     var h2 = (winMax.Y - winMin.Y) * 0.5f * s;
-                    var animMin = new Vector2(cx - w2, cy - h2);
-                    var animMax = new Vector2(cx + w2, cy + h2);
+                    var animMinT = new Vector2(cx - w2, cy - h2);
+                    var animMaxT = new Vector2(cx + w2, cy + h2);
+                    animMin = animMinT;
+                    animMax = animMaxT;
                     var radiusPx = (14f + (1f - easedOpen) * 10f) * scale;
                     // Shadow + window fill (the app's body colour) behind the content.
                     appDl.AddRectFilled(animMin + new Vector2(0f, 4f * scale), animMax + new Vector2(0f, 4f * scale), 0x66000000u, radiusPx);
                     appDl.AddRectFilled(animMin, animMax, ImGui.ColorConvertFloat4ToU32(TabletChrome.Body), radiusPx);
-                    // Clip the app content to the animated window while it is still small, and
-                    // never over the notification bar: the bar strip stays showing the wallpaper.
+                    // Clip the app content to the animated window while it is still small: the
+                    // child's own clip (BeginAppContent) uses this rect, so the app UI is cut to
+                    // the growing/shrinking card instead of staying full-size underneath it.
                     ImGui.PushClipRect(new Vector2(MathF.Max(winMin.X, animMin.X), MathF.Max(winMin.Y, animMin.Y)), new Vector2(MathF.Min(winMax.X, animMax.X), MathF.Min(winMax.Y, animMax.Y)), true);
                     appWinMin = winMin;
                     appWinMax = winMax;
                     appWinRadius = 14f * scale;
+
+                    // Clicking the tablet outside the app window (the strip around the card, below
+                    // the notification bar) closes the app with the same zoom-back as Home.
+                    if (!_closingApp && _appOpenT >= 1f && ImGui.IsMouseClicked(ImGuiMouseButton.Left))
+                    {
+                        var mouse = ImGui.GetIO().MousePos;
+                        var scrMin = tabletTop + new Vector2(TabletChrome.Bezel);
+                        var scrMax = tabletTop + baseSize - new Vector2(TabletChrome.Bezel);
+                        var inScreen = mouse.X >= scrMin.X && mouse.X <= scrMax.X && mouse.Y >= scrMin.Y && mouse.Y <= scrMax.Y;
+                        var inWindow = mouse.X >= winMin.X && mouse.X <= winMax.X && mouse.Y >= winMin.Y && mouse.Y <= winMax.Y;
+                        var onNav = mouse.Y >= scrMax.Y - navH;
+                        if (inScreen && !inWindow && !onNav)
+                            CloseApp();
+                    }
                 }
 
+                ImGui.PushClipRect(contentPos, contentPos + contentSize, true);
+                // Shared app-window template: all apps draw inside the same padded, scrollable area.
+                // The animation's closing state keeps the app code alive until the zoom-back finishes.
+                if (hasAppWin)
+                {
+                    var clipMin = new Vector2(MathF.Max(appWinMin.X, animMin.X), MathF.Max(appWinMin.Y, animMin.Y));
+                    var clipMax = new Vector2(MathF.Min(appWinMax.X, animMax.X), MathF.Min(appWinMax.Y, animMax.Y));
+                    TabletChrome.BeginAppContent("##app-content", contentPos, contentSize, scale, clipMin, clipMax, out contentPos, out contentSize);
+                }
                 ImGui.PushClipRect(contentPos, contentPos + contentSize, true);
                 ImGui.SetCursorScreenPos(contentPos);
                 switch (_screen)
@@ -245,6 +292,8 @@ public sealed class TabletPanel : IUiPanel
                     default: DrawModList(contentSize, scale); break;
                 }
                 ImGui.PopClipRect();
+                if (hasAppWin)
+                    TabletChrome.EndAppContent();
                 if (_screen != Screen.Home)
                     ImGui.PopClipRect();
                 TabletChrome.EndScreen();
@@ -256,7 +305,7 @@ public sealed class TabletPanel : IUiPanel
 
                 // Notification/status bar across the top of the screen (Pixel-style).
                 StatusBar.Use24Hour = _config.TabletClock24Hour;
-                _statusBar.Draw(new Vector2(contentPos.X, contentPos.Y - statusH), contentSize.X, scale,
+                _statusBar.Draw(new Vector2(screenPos.X, screenPos.Y - statusH), screenSize.X, scale,
                     tabletTop + new Vector2(TabletChrome.Bezel), tabletTop + baseSize - new Vector2(TabletChrome.Bezel));
             }
             finally
@@ -272,7 +321,7 @@ public sealed class TabletPanel : IUiPanel
             // It is always anchored to the bottom of the screen (same spot on every screen, home
             // or an app) regardless of how the screen content is inset.
             var screenBottom = tabletTop + baseSize - new Vector2(TabletChrome.Bezel);
-            DrawNavBar(new Vector2(contentPos.X, screenBottom.Y - navH), new Vector2(contentSize.X, navH), scale);
+            DrawNavBar(new Vector2(screenPos.X, screenBottom.Y - navH), new Vector2(screenSize.X, navH), scale);
 
             // Profile card: opens when a profile picture / author name is tapped in Kupo! or
             // AetherLens, drawn over everything else in the tablet.
@@ -381,7 +430,8 @@ public sealed class TabletPanel : IUiPanel
         {
             // Always play the jump animation, even when the home screen is already open.
             _navHomeT = 0f;
-            GoHome();
+            // Home closes the open app with the same zoom-back animation as clicking outside it.
+            CloseApp();
         }
     }
 
@@ -413,10 +463,22 @@ public sealed class TabletPanel : IUiPanel
     {
         CloseDrawer();
         _appOpenT = 1f;
+        _closingApp = false;
         _screen = Screen.Home;
         _search = string.Empty;
         _folderFilter = string.Empty;
         ResetColumns();
+    }
+
+    /// <summary>Dismisses the open app with the reverse of the open animation (it zooms back
+    /// into its home tile) and then shows the home screen.</summary>
+    private void CloseApp()
+    {
+        if (_screen == Screen.Home || _closingApp)
+            return;
+        _closingApp = true;
+        _appOpenT = 1f;
+        CloseDrawer();
     }
 
     /// <summary>The collapsed tablet: a small draggable pill with the Wardrobe name and an expand button.</summary>
@@ -1030,8 +1092,10 @@ public sealed class TabletPanel : IUiPanel
         var ver = typeof(Plugin).Assembly.GetName().Version?.ToString(3) ?? "?";
         var vs = ImGui.CalcTextSize(ver);
         dl.AddText(new Vector2(x + w - 24f * scale - vs.X, y + 4f * scale + (rowH - lh) * 0.5f), TabletChrome.GuiColor(TabletChrome.Muted), ver);
-        // Register the full content height with the scrolling screen child.
-        var contentH = localStartY + (y + aboutH - startY) + 16f * scale;
+        // Register the full content height with the scrolling screen child. `startY` has the
+        // scroll offset subtracted, so the drawn height includes GetScrollY; remove it again or
+        // the registered height grows every frame as the user scrolls (endless scroll).
+        var contentH = localStartY + (y + aboutH - startY) - scrollY + 16f * scale;
         ImGui.SetCursorPosY(contentH);
         ImGui.Dummy(new Vector2(1f, 1f));
     }

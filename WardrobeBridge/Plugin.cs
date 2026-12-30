@@ -49,7 +49,8 @@ public sealed class Plugin : IDalamudPlugin
             _configuration.TabletThemePrimary,
             _configuration.TabletThemeSecondary,
             _configuration.TabletThemeAccent,
-            _configuration.TabletThemeText);
+            _configuration.TabletThemeText,
+            _configuration.TabletThemeCardStyle);
         _configuration.Save(PluginInterface);
 
         _penumbra = new Penumbra(PluginInterface, Objects, Framework, Log);

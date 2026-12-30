@@ -258,7 +258,7 @@ internal sealed class NotificationsProvider : IStatusProvider
         yield return new StatusItem
         {
             Id = "notifications",
-            Glyph = "!",
+            Glyph = "",
             Label = _items.Count.ToString(),
             OnClick = () => BubbleOpen = !BubbleOpen,
         };

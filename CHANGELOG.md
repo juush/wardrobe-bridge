@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.48 — 2026-12-30
+
+### Tablet
+- **Glass & liquid cards** — the tablet mirrors the app's card style (elevated / flat / glass / liquid) for its profile card and panes.
+- **App windows** — all apps share one padded, scrollable content area; the open/close zoom animation now clips the app UI to the animating card, and clicking outside the window (or Home) closes it with the same zoom-back.
+- **Notifications** — the red dot is drawn without the stray "!" glyph.
+
 ## 0.1.47 — 2026-12-30
 
 ### New

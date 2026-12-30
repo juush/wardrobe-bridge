@@ -132,9 +132,34 @@ internal sealed class ProfileCard
             var radius = 16f * scale;
 
             // Shadow + card surface + secondary border (app: bg-primary, border-secondary/50, rounded-2xl).
+            // With the theme's glass card style the card becomes a translucent pane; the liquid
+            // style adds the refractive sheen + rim highlights from the app's CSS.
+            var theme = TabletChrome.Theme;
             wdl.AddRectFilled(cardMin + new Vector2(0f, 6f * scale), cardMax + new Vector2(0f, 6f * scale), 0x77000000u, radius);
-            wdl.AddRectFilled(cardMin, cardMax, ImGui.ColorConvertFloat4ToU32(TabletChrome.Surface), radius);
-            wdl.AddRect(cardMin, cardMax, ImGui.ColorConvertFloat4ToU32(new Vector4(TabletChrome.Track.X, TabletChrome.Track.Y, TabletChrome.Track.Z, 0.5f)), radius, ImDrawFlags.RoundCornersAll, 1f);
+            if (theme.IsLiquid)
+            {
+                var surf = theme.Surface;
+                wdl.AddRectFilled(cardMin, cardMax, ImGui.ColorConvertFloat4ToU32(new Vector4(surf.X, surf.Y, surf.Z, 0.46f)), radius);
+                // Subtle dark inner bottom edge and brightened refracting border (no top-left highlight).
+                wdl.AddRect(cardMin + new Vector2(1f, 1f), cardMax - new Vector2(1f, 1f), ImGui.ColorConvertFloat4ToU32(new Vector4(0f, 0f, 0f, 0.22f)), radius, ImDrawFlags.RoundCornersBottom, 1.5f * scale);
+                wdl.AddRect(cardMin, cardMax, ImGui.ColorConvertFloat4ToU32(new Vector4(1f, 1f, 1f, 0.18f)), radius, ImDrawFlags.RoundCornersAll, 1f);
+            }
+            else if (theme.IsGlass)
+            {
+                var surf = theme.Surface;
+                wdl.AddRectFilled(cardMin, cardMax, ImGui.ColorConvertFloat4ToU32(new Vector4(surf.X, surf.Y, surf.Z, 0.58f)), radius);
+                wdl.AddRectFilledMultiColor(cardMin, cardMax,
+                    ImGui.ColorConvertFloat4ToU32(new Vector4(1f, 1f, 1f, 0.12f)),
+                    ImGui.ColorConvertFloat4ToU32(new Vector4(1f, 1f, 1f, 0.06f)),
+                    ImGui.ColorConvertFloat4ToU32(new Vector4(1f, 1f, 1f, 0f)),
+                    ImGui.ColorConvertFloat4ToU32(new Vector4(1f, 1f, 1f, 0f)));
+                wdl.AddRect(cardMin, cardMax, ImGui.ColorConvertFloat4ToU32(new Vector4(TabletChrome.Track.X, TabletChrome.Track.Y, TabletChrome.Track.Z, 0.5f)), radius, ImDrawFlags.RoundCornersAll, 1f);
+            }
+            else
+            {
+                wdl.AddRectFilled(cardMin, cardMax, ImGui.ColorConvertFloat4ToU32(TabletChrome.Surface), radius);
+                wdl.AddRect(cardMin, cardMax, ImGui.ColorConvertFloat4ToU32(new Vector4(TabletChrome.Track.X, TabletChrome.Track.Y, TabletChrome.Track.Z, 0.5f)), radius, ImDrawFlags.RoundCornersAll, 1f);
+            }
 
             // Match the tablet's text scale.
             ImGui.SetWindowFontScale(1f);
@@ -331,6 +356,19 @@ internal sealed class ProfileCard
                         {
                             var sp = g * 1.5f * scale;
                             wdl.AddRect(tMin - new Vector2(sp), tMax + new Vector2(sp), ImGui.ColorConvertFloat4ToU32(new Vector4(0.96f, 0.45f, 0.71f, 0.09f * (5 - g))),
+                                11f * scale + sp, ImDrawFlags.RoundCornersAll, 1.5f * scale);
+                        }
+                    }
+                    else if (t == "staff")
+                    {
+                        // Blue with a soft glow (moderator staff tag).
+                        border = new Vector4(0.38f, 0.65f, 0.98f, 0.7f);
+                        fill = new Vector4(0.23f, 0.51f, 0.96f, 0.18f);
+                        text = new Vector4(0.94f, 0.97f, 1f, 1f);
+                        for (var g = 4; g >= 1; g--)
+                        {
+                            var sp = g * 1.5f * scale;
+                            wdl.AddRect(tMin - new Vector2(sp), tMax + new Vector2(sp), ImGui.ColorConvertFloat4ToU32(new Vector4(0.38f, 0.65f, 0.98f, 0.09f * (5 - g))),
                                 11f * scale + sp, ImDrawFlags.RoundCornersAll, 1.5f * scale);
                         }
                     }
