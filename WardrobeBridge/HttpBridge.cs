@@ -253,6 +253,8 @@ public sealed class HttpBridge : IDisposable
             return HandleCopyMod(req);
         if (req.Method == "POST" && req.Path == "/mods/add")
             return HandleAddMod(req);
+        if (req.Method == "POST" && req.Path == "/mods/reload")
+            return HandleReloadMod(req);
         if (req.Method == "POST" && req.Path == "/mods/install")
             return HandleInstallMod(req);
         if (req.Method == "POST" && req.Path == "/mods/trash")
@@ -773,6 +775,30 @@ public sealed class HttpBridge : IDisposable
                 return new(409, new { error = $"Penumbra returned {ec} while adding '{directory}'." });
 
             return new(200, new { added = directory.Trim(), mods = Mods(json.Value<string>("collection")) });
+        }
+        catch (ModFolders.BridgeException e) { return new(e.Status, new { error = e.Message }); }
+    }
+
+    private HttpResponse HandleReloadMod(HttpRequest req)
+    {
+        try
+        {
+            var json = ParseBody(req);
+            var directory = json.Value<string>("directory");
+            if (string.IsNullOrWhiteSpace(directory))
+                return new(400, new { error = "Expected { \"directory\": string }." });
+
+            var root = _penumbra.ModRoot();
+            if (string.IsNullOrWhiteSpace(root))
+                return new(409, new { error = "Penumbra mod directory not available." });
+            if (!Directory.Exists(Path.Combine(root, directory.Trim())))
+                return new(404, new { error = $"Mod directory '{directory}' is missing on disk." });
+
+            var ec = _penumbra.ReloadMod(directory.Trim());
+            if (ec != PenumbraApiEc.Success && ec != PenumbraApiEc.NothingChanged)
+                return new(409, new { error = $"Penumbra returned {ec} while reloading '{directory}'." });
+
+            return new(200, new { reloaded = directory.Trim() });
         }
         catch (ModFolders.BridgeException e) { return new(e.Status, new { error = e.Message }); }
     }
