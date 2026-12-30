@@ -83,8 +83,7 @@ public sealed class ModFolders
         var parts = raw.Split('/', StringSplitOptions.RemoveEmptyEntries);
         foreach (var part in parts)
         {
-            if (part is "." or ".." || part.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 || part.Contains(':') ||
-                part != part.Trim())
+            if (!WardrobeBridge.Security.BridgeGuard.IsValidFolderPart(part))
                 throw new BridgeException($"Invalid folder name '{part}'.", 400);
         }
         return string.Join('/', parts);

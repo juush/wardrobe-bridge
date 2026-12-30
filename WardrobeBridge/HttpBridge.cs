@@ -164,53 +164,13 @@ public sealed class HttpBridge : IDisposable
         var raw = ms.GetBuffer();
         var head = Encoding.ASCII.GetString(raw, 0, headerEnd);
 
-        var lines = head.Split("\r\n");
-        if (lines.Length == 0)
+        var parsed = WardrobeBridge.Security.BridgeGuard.ParseRequestHead(head);
+        if (parsed is null)
             return null;
-
-        var requestLine = lines[0].Split(' ');
-        if (requestLine.Length < 2)
-            return null;
-
-        var method = requestLine[0].ToUpperInvariant();
-        var rawTarget = requestLine[1];
-
-        // Strip query string from the routed path; stash decoded params in synthetic headers so
-        // handlers can read them without re-parsing.
-        var qIndex = rawTarget.IndexOf('?');
-        var path = rawTarget;
-        var query = string.Empty;
-        if (qIndex >= 0)
-        {
-            path = rawTarget[..qIndex];
-            query = rawTarget[(qIndex + 1)..];
-        }
-        path = path.TrimEnd('/');
-        if (path.Length == 0)
-            path = "/";
-
-        var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var pair in query.Split('&', StringSplitOptions.RemoveEmptyEntries))
-        {
-            var eq = pair.IndexOf('=');
-            var key = eq >= 0 ? pair[..eq] : pair;
-            var value = eq >= 0 ? pair[(eq + 1)..] : string.Empty;
-            headers["x-query-" + Uri.UnescapeDataString(key.Replace('+', ' '))] = value;
-        }
-        for (var i = 1; i < lines.Length; i++)
-        {
-            var line = lines[i];
-            if (line.Length == 0)
-                continue;
-            var colon = line.IndexOf(':');
-            if (colon <= 0)
-                continue;
-            headers[line[..colon].Trim()] = line[(colon + 1)..].Trim();
-        }
+        var (method, path, headers) = parsed.Value;
 
         headers.TryGetValue("Content-Length", out var lenStr);
-        _ = int.TryParse(lenStr, out var contentLength);
-        if (contentLength < 0 || contentLength > 1024 * 1024)
+        if (!WardrobeBridge.Security.BridgeGuard.IsAcceptableContentLength(lenStr, out var contentLength))
             return null;
 
         var bodyStart = headerEnd + 4;
@@ -511,6 +471,7 @@ public sealed class HttpBridge : IDisposable
                 _config.TabletThemeSecondary = null;
                 _config.TabletThemeAccent = null;
                 _config.TabletThemeText = null;
+                _config.TabletThemeCardStyle = null;
                 _config.Save(_pluginInterface);
                 LogRing.Info("Notify: tablet_theme=default");
             }
@@ -521,7 +482,8 @@ public sealed class HttpBridge : IDisposable
                 var secondary = themeObj["secondary"]?.ToString();
                 var accent = themeObj["accent"]?.ToString();
                 var text = themeObj["text"]?.ToString();
-                var custom = Ui.AppTheme.FromHex(bg, primary, secondary, accent, text);
+                var cardStyle = themeObj["cardStyle"]?.ToString();
+                var custom = Ui.AppTheme.FromHex(bg, primary, secondary, accent, text, cardStyle);
                 Ui.AppTheme.Custom = custom;
                 if (custom is not null)
                 {
@@ -530,6 +492,7 @@ public sealed class HttpBridge : IDisposable
                     _config.TabletThemeSecondary = secondary;
                     _config.TabletThemeAccent = accent;
                     _config.TabletThemeText = text;
+                    _config.TabletThemeCardStyle = cardStyle;
                     _config.Save(_pluginInterface);
                 }
                 LogRing.Info($"Notify: tablet_theme={(custom is null ? "invalid" : "custom")}");
@@ -918,7 +881,7 @@ public sealed class HttpBridge : IDisposable
     /// exact Host header so another device on the network or a DNS-rebinding page cannot
     /// reach the bridge.
     /// </summary>
-    private string ExpectedHost => $"127.0.0.1:{_config.Port}";
+    private string ExpectedHost => WardrobeBridge.Security.BridgeGuard.ExpectedHost(_config.Port);
 
     /// <summary>
     /// Only allow loopback callers: Host must be the exact loopback address and port the
@@ -926,15 +889,7 @@ public sealed class HttpBridge : IDisposable
     /// LAN access, DNS rebinding and drive-by web page requests.
     /// </summary>
     private bool IsAllowedRequest(HttpRequest req)
-    {
-        if (!req.Headers.TryGetValue("Host", out var host) || string.IsNullOrEmpty(host))
-            return false;
-        if (!string.Equals(host.Trim(), ExpectedHost, StringComparison.OrdinalIgnoreCase))
-            return false;
-
-        // Desktop clients send no Origin; browsers always do.
-        return !req.Headers.ContainsKey("Origin");
-    }
+        => WardrobeBridge.Security.BridgeGuard.IsAllowedRequest(req.Headers, _config.Port);
 
     private object Status(string? collection = null)
     {
@@ -1247,8 +1202,8 @@ public sealed class HttpBridge : IDisposable
         if (string.IsNullOrWhiteSpace(root))
             return new(404, new { error = "Mod root not found." });
         var rel = relImage.Replace('\\', '/').TrimStart('/');
-        if (rel.Split('/').Any(part => part == ".."))
-            return new(400, new { error = "Invalid image path." });
+        try { rel = WardrobeBridge.Security.BridgeGuard.SafeImageRelativePath(relImage); }
+        catch (ArgumentException) { return new(400, new { error = "Invalid image path." }); }
         var full = Path.Combine(root, id, rel.Replace('/', Path.DirectorySeparatorChar));
         if (!File.Exists(full))
             return new(404, new { error = "Image file not found." });
