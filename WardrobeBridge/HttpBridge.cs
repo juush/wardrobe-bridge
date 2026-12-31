@@ -46,6 +46,8 @@ public sealed class HttpBridge : IDisposable
     private int _modsVersion;
     private string? _modsFingerprint;
     private int _modsWatchErrorLogged;
+    /// <summary>Guards the synced outfit list (GET/POST /outfits read/write the same file).</summary>
+    private readonly object _outfitsLock = new();
     /// <summary>
     /// The mod list count from the watcher's latest successful tick, or -1 before the watcher
     /// has ever produced one (no watcher, Penumbra absent at startup, or every tick failed).
@@ -53,6 +55,9 @@ public sealed class HttpBridge : IDisposable
     /// to querying Penumbra directly so the endpoint still works when the watcher is off.
     /// </summary>
     private int _modsWatchCount = -1;
+    /// <summary>0 until the tablet's mod-list snapshot has been published once (forces a first
+    /// publish even when the fingerprint hasn't changed yet).</summary>
+    private int _modsSnapshotBuilt;
 
     public HttpBridge(Configuration config, Penumbra penumbra, Glamourer glamourer, JobTracker jobTracker, ModelCapture modelCapture, ModMeta meta, ModFolders folders, IPluginLog log, IDalamudPluginInterface pluginInterface, IDataManager dataManager)
     {
@@ -72,7 +77,7 @@ public sealed class HttpBridge : IDisposable
         _token = BridgeToken.LoadOrCreate(pluginInterface.ConfigDirectory.FullName);
         if (_token is null)
         {
-            _log.Warning("WardrobeBridge: could not persist the API token; authenticated routes are disabled until the config folder is writable");
+            _log.Warning("Atelier: could not persist the API token; authenticated routes are disabled until the config folder is writable");
             LogRing.Warn("Bridge token could not be persisted — restart the plugin from a writable config folder");
         }
         PublishTokenFile();
@@ -142,7 +147,7 @@ public sealed class HttpBridge : IDisposable
             catch (Exception) when (ct.IsCancellationRequested) { break; }
             catch (Exception e)
             {
-                _log.Warning(e, "WardrobeBridge: accept error");
+                _log.Warning(e, "Atelier: accept error");
                 continue;
             }
 
@@ -187,7 +192,7 @@ public sealed class HttpBridge : IDisposable
                 }
                 catch (Exception e)
                 {
-                    _log.Warning(e, "WardrobeBridge: handler failed");
+                    _log.Warning(e, "Atelier: handler failed");
                     LogRing.Warn($"Request failed: {e.Message}");
                     resp = new(500, new { error = e.Message });
                 }
@@ -199,7 +204,7 @@ public sealed class HttpBridge : IDisposable
             }
             catch (Exception e)
             {
-                _log.Warning(e, "WardrobeBridge: request failed");
+                _log.Warning(e, "Atelier: request failed");
             }
         }
     }
@@ -338,6 +343,8 @@ public sealed class HttpBridge : IDisposable
             return HandleModDetail(req);
         if (req.Method == "GET" && req.Path == "/mods/changed-items")
             return HandleModChangedItems(req);
+        if (req.Method == "GET" && req.Path == "/mods/resolve-items")
+            return HandleModResolveItems(req);
         if (req.Method == "GET" && req.Path == "/mods/image")
             return HandleModImage(req);
         if (req.Method == "GET" && req.Path == "/items/lookup")
@@ -421,6 +428,10 @@ public sealed class HttpBridge : IDisposable
             catch { /* ignore malformed body */ }
             return new(200, new { ok = true });
         }
+        if (req.Method == "GET" && req.Path == "/outfits")
+            return HandleOutfitsList();
+        if (req.Method == "POST" && req.Path == "/outfits")
+            return HandleOutfitsUpsert(req);
         if (req.Method == "GET" && req.Path == "/aetherlens/pending")
             return new(200, new { comments = Ui.AetherLensComments.Pending });
         if (req.Method == "POST" && req.Path == "/aetherlens/pending/ack")
@@ -800,10 +811,82 @@ public sealed class HttpBridge : IDisposable
         }
         catch (Exception e)
         {
-            _log.Warning(e, "WardrobeBridge: glamourer state failed");
+            _log.Warning(e, "Atelier: glamourer state failed");
             return new(200, new { available = true, character = _glamourer.StatusCache.Character, error = e.Message, state = (JObject?)null });
         }
     }
+
+    /// <summary>
+    /// GET /outfits -> the synced outfit list as a bare JSON array of Outfit objects (the desktop
+    /// app's localStorage shape: id, name, mods, design, job, autoApply, createdAt, updatedAt).
+    /// The desktop app owns outfits; this is its bridge-side mirror, persisted in the plugin config
+    /// directory so it survives a plugin reload.
+    /// </summary>
+    private HttpResponse HandleOutfitsList()
+    {
+        lock (_outfitsLock)
+        {
+            var list = OutfitStore.Load(ConfigDir);
+            // Written as pre-serialised JSON bytes: WriteResponseAsync passes byte[] through
+            // untouched, so the bare array reaches the client without a second encode.
+            return new(200, Encoding.UTF8.GetBytes(OutfitStore.ToJson(list)));
+        }
+    }
+
+    /// <summary>
+    /// POST /outfits -> upsert one outfit by id (body = one outfit object), or several (body = an
+    /// array). Returns the merged list as { outfits: [...] } so the caller sees what was kept.
+    /// Malformed payloads are rejected with 400 ({ error }) rather than silently dropped: an
+    /// outfit without a non-empty string id, or with wrong-typed fields, fails the request.
+    /// </summary>
+    private HttpResponse HandleOutfitsUpsert(HttpRequest req)
+    {
+        System.Text.Json.JsonDocument doc;
+        try { doc = System.Text.Json.JsonDocument.Parse(string.IsNullOrWhiteSpace(req.Body) ? "null" : req.Body); }
+        catch { return new(400, new { error = "Invalid JSON body." }); }
+        using (doc)
+        {
+            var root = doc.RootElement;
+            var incoming = new List<Security.OutfitStore.Outfit>();
+            if (root.ValueKind == System.Text.Json.JsonValueKind.Array)
+            {
+                foreach (var item in root.EnumerateArray())
+                {
+                    var parsed = OutfitStore.TryParse(item);
+                    if (parsed is null)
+                        return new(400, new { error = "Expected outfit objects with a non-empty string id." });
+                    incoming.Add(parsed);
+                }
+            }
+            else if (root.ValueKind == System.Text.Json.JsonValueKind.Object)
+            {
+                var parsed = OutfitStore.TryParse(root);
+                if (parsed is null)
+                    return new(400, new { error = "Expected outfit objects with a non-empty string id." });
+                incoming.Add(parsed);
+            }
+            else
+            {
+                return new(400, new { error = "Expected an outfit object or an array of outfit objects." });
+            }
+
+            lock (_outfitsLock)
+            {
+                var existing = OutfitStore.Load(ConfigDir);
+                var merged = OutfitStore.Merge(existing, incoming);
+                if (!OutfitStore.Save(ConfigDir, merged))
+                {
+                    _log.Warning("Atelier: could not save the synced outfit list");
+                    return new(500, new { error = "Could not save outfits." });
+                }
+                LogRing.Info($"Outfits: upserted {incoming.Count}, total {merged.Count}");
+                return new(200, Encoding.UTF8.GetBytes(OutfitStore.ToResponseJson(merged)));
+            }
+        }
+    }
+
+    /// <summary>The plugin config directory the synced outfit list lives in.</summary>
+    private string ConfigDir => _pluginInterface.ConfigDirectory.FullName;
 
     private object ConfigInfo() => new
     {
@@ -1150,7 +1233,7 @@ public sealed class HttpBridge : IDisposable
     /// </summary>
     private HttpResponse Unauthorized()
     {
-        _log.Warning("WardrobeBridge: request without a valid X-Wardrobe-Token header rejected");
+        _log.Warning("Atelier: request without a valid X-Wardrobe-Token header rejected");
         LogRing.Warn("Bridge request rejected: missing or invalid X-Wardrobe-Token (the app and plugin must come from the same install)");
         return new(401, new { error = "Missing or invalid X-Wardrobe-Token." });
     }
@@ -1318,7 +1401,7 @@ public sealed class HttpBridge : IDisposable
         }
         catch (Exception e)
         {
-            _log.Warning(e, $"WardrobeBridge: could not fingerprint {modDir}");
+            _log.Warning(e, $"Atelier: could not fingerprint {modDir}");
             return null;
         }
     }
@@ -1486,6 +1569,51 @@ public sealed class HttpBridge : IDisposable
             entries = entries.Select(e => new { name = e.Name, item_id = e.ItemId, slot = e.Slot }).ToArray(),
             slots,
         });
+    }
+
+    /// <summary>
+    /// GET /mods/resolve-items?ids=49403,49398 -> { items: { "49403": [{ id, name, dir }] } }:
+    /// the ENABLED Penumbra mods whose changed items include each requested vanilla item id.
+    /// The outfit builder asks this after a capture (one call, after the single
+    /// /glamourer/state call) so a mod replacing the worn item shows in the slot instead of the
+    /// vanilla item. Iterates the active collection's enabled mods and resolves each mod's
+    /// ChangedItems through the same Item sheet name->id rules as /mods/changed-items (see
+    /// <see cref="ItemModResolver"/>); ids with no matching mod are absent from the map. 400
+    /// when ids is missing or malformed (see <see cref="ItemLookup.ParseIds"/>). Authenticated
+    /// like every route except GET /status and GET /token.
+    /// </summary>
+    private HttpResponse HandleModResolveItems(HttpRequest req)
+    {
+        var parsed = WardrobeBridge.Security.ItemLookup.ParseIds(QueryParam(req, "ids"));
+        if (parsed is null)
+            return new(400, new
+            {
+                error = $"Expected ids=<comma-separated positive integers> with at most {WardrobeBridge.Security.ItemLookup.MaxIds} ids.",
+            });
+
+        // The active collection's enabled mods; their ChangedItems is the Penumbra IPC call.
+        var col = ResolveCollection(QueryParam(req, "collection"));
+        var states = col is { } c ? _penumbra.ModStates(c.Id) : new Dictionary<string, (bool Enabled, int Priority)>();
+        var list = _penumbra.ModList();
+        var lookup = new ExcelItemLookup(_dataManager, _log);
+
+        var mods = list
+            .Where(kv => states.TryGetValue(kv.Key, out var st) && st.Enabled)
+            .OrderBy(kv => kv.Value, StringComparer.OrdinalIgnoreCase)
+            .Select(kv => (Id: kv.Key, Name: kv.Value, Dir: kv.Key, ChangedItems: _penumbra.ChangedItems(kv.Key)));
+
+        var resolved = ItemModResolver.Resolve(parsed, mods, lookup);
+        var items = resolved.ToDictionary(
+            kv => kv.Key,
+            kv => kv.Value.Select(m => new
+            {
+                id = m.Id,
+                name = m.Name,
+                dir = m.Dir,
+                entries = m.Entries.Select(e => new { name = e.Name, item_id = e.ItemId, slot = e.Slot }).ToArray(),
+            }).ToArray(),
+            StringComparer.Ordinal);
+        return new(200, new { items });
     }
 
     /// <summary>
@@ -2036,7 +2164,7 @@ public sealed class HttpBridge : IDisposable
                 catch (OperationCanceledException) { break; }
                 catch (Exception e)
                 {
-                    _log.Warning(e, "WardrobeBridge: glamourer status refresh failed");
+                    _log.Warning(e, "Atelier: glamourer status refresh failed");
                 }
             }
         }
@@ -2061,6 +2189,14 @@ public sealed class HttpBridge : IDisposable
                     {
                         _modsFingerprint = fingerprint;
                         Interlocked.Add(ref _modsVersion, delta);
+                    }
+                    // Keep the tablet's mod-list snapshot fresh (the Mods screen draws from this
+                    // cache instead of calling Penumbra IPC while rendering). Only rebuilt when
+                    // something actually changed, so steady-state ticks stay cheap.
+                    if (delta != 0 || Volatile.Read(ref _modsSnapshotBuilt) == 0)
+                    {
+                        PublishTabletModSnapshot();
+                        Volatile.Write(ref _modsSnapshotBuilt, 1);
                     }
                     Interlocked.Exchange(ref _modsWatchErrorLogged, 0);
                 }
@@ -2090,6 +2226,34 @@ public sealed class HttpBridge : IDisposable
     }
 
     private IReadOnlyDictionary<string, string> ListForWatch() => _penumbra.ModList();
+
+    /// <summary>
+    /// Build the tablet's immutable mod-list snapshot (same rows the Mods screen draws) and
+    /// publish it to <see cref="Ui.TabletModCache"/>. Runs on the watcher's background thread;
+    /// metadata and folder lookups happen here, never in the tablet draw path.
+    /// </summary>
+    private void PublishTabletModSnapshot()
+    {
+        try
+        {
+            var col = ResolveCollection(null);
+            var states = col is { } c ? _penumbra.ModStates(c.Id) : new Dictionary<string, (bool, int)>();
+            var rows = new List<Ui.TabletModRow>();
+            foreach (var (dir, name) in _penumbra.ModList())
+            {
+                var state = states.TryGetValue(dir, out var s) ? s : default;
+                var meta = _meta.Get(dir);
+                rows.Add(new Ui.TabletModRow(dir, name, state.Item1, meta.Author, meta.Version, _folders.FolderOf(dir)));
+            }
+            rows.Sort((a, b) => string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase));
+            Ui.TabletModCache.Publish(rows.ToArray());
+        }
+        catch (Exception e)
+        {
+            // Non-fatal: the tablet keeps drawing the last snapshot (or its loading state).
+            LogRing.Warn($"Tablet mod snapshot: {e.Message}");
+        }
+    }
 
     /// <summary>GET /mods/version -> { version, mods }. Cheap: no metadata or image IO.</summary>
     private object ModsVersion()

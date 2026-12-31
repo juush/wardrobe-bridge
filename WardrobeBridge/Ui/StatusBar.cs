@@ -38,6 +38,9 @@ internal sealed class StatusBar
 {
     private readonly List<IStatusProvider> _providers = new();
 
+    /// <summary>Raised when the centred "minimize" pill is pressed: the tablet window minimises.</summary>
+    public event Action? MinimizeRequested;
+
     public StatusBar()
     {
         // Built-in modules. The clock is drawn directly on the left, so it is not a provider.
@@ -69,6 +72,25 @@ internal sealed class StatusBar
         dl.AddRectFilled(pillMin, pillMax, ImGui.ColorConvertFloat4ToU32(TabletChrome.Surface), pillH * 0.5f);
         dl.AddText(new Vector2(pillMin.X + pillPad, pillMin.Y + (pillH - ImGui.GetTextLineHeight()) * 0.5f),
             ImGui.ColorConvertFloat4ToU32(TabletChrome.Text), time);
+
+        // Centre: "minimize" pill — minimises the tablet/phone window (the same minimise the
+        // home tile uses: the window collapses to the draggable mini bar).
+        var miniLabel = "minimize";
+        var miniTw = ImGui.CalcTextSize(miniLabel).X;
+        var miniH = 20f * scale;
+        var miniW = miniTw + 14f * scale;
+        var miniMin = new Vector2(pos.X + (width - miniW) * 0.5f, pos.Y + (h - miniH) * 0.5f);
+        var miniMax = miniMin + new Vector2(miniW, miniH);
+        ImGui.SetCursorScreenPos(miniMin);
+        ImGui.InvisibleButton("##status-minimize", new Vector2(miniW, miniH));
+        var miniHovered = ImGui.IsItemHovered();
+        var miniPressed = ImGui.IsItemClicked(ImGuiMouseButton.Left);
+        dl.AddRectFilled(miniMin, miniMax, ImGui.ColorConvertFloat4ToU32(miniHovered ? TabletChrome.RowHover : TabletChrome.WithAlpha(TabletChrome.Surface, 0.72f)), miniH * 0.5f);
+        dl.AddRect(miniMin, miniMax, ImGui.ColorConvertFloat4ToU32(TabletChrome.OutlineFor().Stroke), miniH * 0.5f, ImDrawFlags.RoundCornersAll, 1f * scale);
+        dl.AddText(new Vector2(miniMin.X + (miniW - miniTw) * 0.5f, miniMin.Y + (miniH - ImGui.GetTextLineHeight()) * 0.5f),
+            ImGui.ColorConvertFloat4ToU32(TabletChrome.Text), miniLabel);
+        if (miniPressed)
+            MinimizeRequested?.Invoke();
 
         // Right: chips from providers, laid out right-to-left.
         var items = new List<StatusItem>();
@@ -251,6 +273,15 @@ internal sealed class NotificationsProvider : IStatusProvider
     {
         _items.Clear();
         _items.AddRange(items.Take(4));
+    }
+
+    /// <summary>Prepends one notification (newest first), keeping at most 4 — used by the tablet
+    /// messenger so a new-message popup doesn't wipe the app-pushed notifications.</summary>
+    public void Add(NotificationItem item)
+    {
+        _items.Insert(0, item);
+        while (_items.Count > 4)
+            _items.RemoveAt(_items.Count - 1);
     }
 
     public IEnumerable<StatusItem> GetItems()

@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.1.58 — 2026-12-31
+
+### Messages
+- **Plain-text tells** — messages you send from the Messages app now arrive as the words you typed. Anyone can read them normally, plugin or not — no more `‹│•WG1…` wire lines in the chat log. Long messages split into readable numbered parts ("(1/2) …") instead of encoded chunks.
+- **No notification noise from DMs** — an incoming message lights the unread badge in the Messages app list; it no longer pops into the tablet's notification feed.
+- **Messages arrive smoothly** — new messages auto-scroll into view and slide up into place with a soft fade, so a burst of messages reads as a gentle cascade.
+- **Uniform pills** — the "< Messages" and "Pop out" pills, and the "Messages"/"+" pills on the list screen, now share one size and style; the chat composer lifts clear of the window's bottom edge.
+- **Coming (in progress)** — plugin-to-plugin chats will switch back to encoded messages automatically whenever both sides run Wardrobe Atelier, keeping your tells scrambled to anyone else reading chat. Needs a "does the other side have Atelier?" handshake first; for now everything is sent plain so non-plugin friends always see readable text.
+
+### Kupo!
+- **Rebuilt from scratch** — cleaner top bar with sliding underline, non-uniform tab labels that never collide on the phone shape, a docked compose bar with a smaller + button pulled clear of the corner, and consistent spacing/colors throughout.
+
+### Tablet & phone
+- **"minimize" in the status bar** — one tap on the top bar now tucks the window away, same as the home-screen Minimize tile.
+- **Emoji that render** — emoji now come from two merged symbol faces (validated before use), so ♥ ★ ✨ ⚔ and friends draw correctly even when the desktop app isn't running. (Astral-tier emoji like 😄 are still placeholder boxes — a game font limitation.)
+
 ## 0.1.57 — 2026-12-31
 
 ### Security

@@ -105,8 +105,9 @@ public sealed class ModFolders
         foreach (var dir in _penumbra.ModList().Keys)
         {
             var folder = FolderOf(dir);
-            while (folder.Length > 0 && folders.Add(folder))
+            while (folder.Length > 0)
             {
+                folders.Add(folder);
                 counts[folder] = counts.GetValueOrDefault(folder) + 1;
                 var i = folder.LastIndexOf('/');
                 folder = i > 0 ? folder[..i] : string.Empty;
@@ -366,7 +367,7 @@ public sealed class ModFolders
         }
         catch (Exception e)
         {
-            _log.Warning(e, $"WardrobeBridge: could not read {file}");
+            _log.Warning(e, $"Atelier: could not read {file}");
             return null;
         }
     }
@@ -383,7 +384,7 @@ public sealed class ModFolders
         }
         catch (Exception e)
         {
-            _log.Warning(e, $"WardrobeBridge: could not write {file}");
+            _log.Warning(e, $"Atelier: could not write {file}");
         }
     }
 
@@ -413,7 +414,7 @@ public sealed class ModFolders
         }
         catch (Exception e)
         {
-            _log.Warning(e, $"WardrobeBridge: could not read {_organizationFile}");
+            _log.Warning(e, $"Atelier: could not read {_organizationFile}");
             return null;
         }
     }

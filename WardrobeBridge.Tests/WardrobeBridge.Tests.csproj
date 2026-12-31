@@ -17,10 +17,12 @@
 
   <!-- Test the pure helpers without pulling in Dalamud / the plugin SDK. -->
   <ItemGroup>
+    <Compile Include="../WardrobeBridge/Security/DeviceLayout.cs" Link="DeviceLayout.cs" />
     <Compile Include="../WardrobeBridge/Security/BridgeGuard.cs" Link="BridgeGuard.cs" />
     <Compile Include="../WardrobeBridge/Security/ModsWatch.cs" Link="ModsWatch.cs" />
     <Compile Include="../WardrobeBridge/Security/Jobs.cs" Link="Jobs.cs" />
     <Compile Include="../WardrobeBridge/Security/ChangedItemSlots.cs" Link="ChangedItemSlots.cs" />
+    <Compile Include="../WardrobeBridge/Security/ItemModResolver.cs" Link="ItemModResolver.cs" />
     <Compile Include="../WardrobeBridge/Security/ItemLookup.cs" Link="ItemLookup.cs" />
     <Compile Include="../WardrobeBridge/Security/CustomizeIcons.cs" Link="CustomizeIcons.cs" />
     <Compile Include="../WardrobeBridge/Security/ItemsBySlot.cs" Link="ItemsBySlot.cs" />
@@ -29,6 +31,14 @@
     <Compile Include="../WardrobeBridge/Security/UrlValidator.cs" Link="UrlValidator.cs" />
     <Compile Include="../WardrobeBridge/Security/RemoteFetch.cs" Link="RemoteFetch.cs" />
     <Compile Include="../WardrobeBridge/Security/GlamourerStatusCache.cs" Link="GlamourerStatusCache.cs" />
+    <Compile Include="../WardrobeBridge/Security/MessageCodec.cs" Link="MessageCodec.cs" />
+    <Compile Include="../WardrobeBridge/Security/ChunkAssembler.cs" Link="ChunkAssembler.cs" />
+    <Compile Include="../WardrobeBridge/Security/ConversationStore.cs" Link="ConversationStore.cs" />
+    <Compile Include="../WardrobeBridge/Security/GifDecoder.cs" Link="GifDecoder.cs" />
+    <Compile Include="../WardrobeBridge/Security/EmojiCatalog.cs" Link="EmojiCatalog.cs" />
+    <Compile Include="../WardrobeBridge/Security/SymbolFontCmap.cs" Link="SymbolFontCmap.cs" />
+    <Compile Include="../WardrobeBridge/Security/MessagePopout.cs" Link="MessagePopout.cs" />
+    <Compile Include="../WardrobeBridge/Security/OutfitStore.cs" Link="OutfitStore.cs" />
   </ItemGroup>
 
 </Project>

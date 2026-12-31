@@ -63,6 +63,7 @@ internal sealed class AetherLensScreen
     private readonly Dictionary<string, ISharedImmediateTexture?> _texturesByUrl = new(StringComparer.Ordinal);
     private readonly HashSet<string> _failed = new(StringComparer.Ordinal);
     private string? _openPostId;
+    private string? _hoverPostId;
     private string _commentDraft = string.Empty;
 
     public AetherLensScreen(ITextureProvider textures, IPluginLog log, Configuration config)
@@ -175,6 +176,23 @@ internal sealed class AetherLensScreen
         dl.PopClipRect();
     }
 
+    /// <summary>The visible rect of the feed list, recorded each frame by DrawFeed. Cards are
+    /// taller than the app (the feed scrolls), so ImGui's own item hover can be true for an item
+    /// clipped away above the header or below the app — the hit-tests AND this rect to keep the
+    /// card outline/hover and the open-on-click honest.</summary>
+    private static Vector2 _feedViewportMin, _feedViewportMax;
+
+    /// <summary>True when the point lies inside the visible feed list (not the header or below the app).</summary>
+    private static bool InsideFeed(Vector2 point)
+        => point.X >= _feedViewportMin.X && point.X <= _feedViewportMax.X && point.Y >= _feedViewportMin.Y && point.Y <= _feedViewportMax.Y;
+
+    /// <summary>Feed card media height, derived from the real content width handed to DrawFeed:
+    /// 62% of it (a 16:10-ish box on the default 700·scale column), clamped to 240–340·scale so
+    /// one card always fills most of the app's visible height on the 760×520 (1.46:1) tablet
+    /// without ever running past it. Grows with the tablet scale, never with the window alone.</summary>
+    private static float MediaHeight(float cardW, float scale)
+        => Math.Clamp(cardW * 0.62f, 240f * scale, 340f * scale);
+
     public void Draw(Vector2 contentPos, Vector2 contentSize, float scale)
     {
         if (AetherLensFeed.Posts.Length == 0 && (DateTime.UtcNow - _lastPull).TotalSeconds > 10)
@@ -202,14 +220,13 @@ internal sealed class AetherLensScreen
 
     private void DrawFeed(AetherLensPost[] posts, Vector2 contentPos, Vector2 contentSize, float scale)
     {
-        // Header: app title.
-        var titleH = 30f * scale;
-        ImGui.SetCursorScreenPos(new Vector2(contentPos.X + 4f * scale, contentPos.Y + 2f * scale));
-        ImGui.PushStyleColor(ImGuiCol.Text, TabletChrome.GuiColor(TabletChrome.Text));
-        ImGui.TextUnformatted("AetherLens");
-        ImGui.PopStyleColor();
+        // Header: app title, vertically centred in a frame-height row like the messenger header.
+        var titleH = ImGui.GetFrameHeight();
+        ImGui.GetWindowDrawList().AddText(new Vector2(contentPos.X + 4f * scale, contentPos.Y + (titleH - ImGui.GetTextLineHeight()) * 0.5f),
+            TabletChrome.GuiColor(TabletChrome.Text), "AetherLens");
 
         ImGui.SetCursorScreenPos(new Vector2(contentPos.X, contentPos.Y + titleH));
+        ImGui.PushStyleColor(ImGuiCol.ChildBg, new Vector4(0f, 0f, 0f, 0f));
         ImGui.BeginChild("##aetherlens-feed", new Vector2(contentSize.X, contentSize.Y - titleH), false, ImGuiWindowFlags.None);
 
         if (posts.Length == 0)
@@ -218,63 +235,107 @@ internal sealed class AetherLensScreen
             ImGui.TextWrapped("No AetherLens posts yet. New posts from the app will show up here.");
             ImGui.PopStyleColor();
             ImGui.EndChild();
+            ImGui.PopStyleColor();
             return;
         }
 
         var dl = ImGui.GetWindowDrawList();
         var cardW = contentSize.X - 8f * scale;
-        var cardH = 96f * scale;
+        var cardH = MediaHeight(cardW, scale);
+        var cardRadius = 12f * scale;
+        var rowH = 38f * scale;
+        var avatarS = 22f * scale;
+        var outline = TabletChrome.OutlineFor();
+        _hoverPostId = null;
+        // The visible list rect bounds the card hit-test: cards are taller than the app (the feed
+        // scrolls), and ImGui items that run past a child's clip would otherwise report hover from
+        // outside the pane.
+        _feedViewportMin = ImGui.GetCursorScreenPos();
+        _feedViewportMax = contentPos + contentSize;
 
         foreach (var p in posts)
         {
             var cardMin = ImGui.GetCursorScreenPos();
             var cardMax = cardMin + new Vector2(cardW, cardH);
-            dl.AddRectFilled(cardMin, cardMax, TabletChrome.GuiColor(TabletChrome.Surface), 12f * scale);
 
-            // Avatar + author line (real profile picture when the app sent one).
-            var av = cardMin + new Vector2(20f * scale, 22f * scale);
+            // Instagram-style image card: the media IS the card. It bleeds to the rounded card
+            // edge (cropped cover, never squished), with the author row overlaid on top and the
+            // caption overlaid at the bottom on a scrim so text never fights a bright image.
+            var hovered = _hoverPostId == p.Id;
+            dl.PushClipRect(cardMin, cardMax, true);
+            DrawImageCover(dl, ImageFor(p.ImageUrl), cardMin, cardMax, cardRadius);
+            // Top scrim: a short fade behind the author row so the name stays readable on a
+            // bright image header; the media itself is untouched everywhere else.
+            dl.AddRectFilled(cardMin, new Vector2(cardMax.X, cardMin.Y + rowH), 0x4D000000u, cardRadius, ImDrawFlags.RoundCornersTop);
+            dl.PopClipRect();
+
+            // Glass ring in the messenger language (same as Kupo): lifted Track outline with an
+            // outer dark hairline so the card reads on dark and bright backdrops, brightening to
+            // Accent on hover. The Hovered fill adds a faint accent wash so the whole card reads
+            // as one tap target.
+            dl.AddRect(cardMin, cardMax, TabletChrome.GuiColor(outline.Hairline), cardRadius, ImDrawFlags.RoundCornersAll, 3f * scale);
+            dl.AddRect(cardMin, cardMax, TabletChrome.GuiColor(hovered ? TabletChrome.Accent : outline.Stroke), cardRadius, ImDrawFlags.RoundCornersAll, 1.5f * scale);
+            if (hovered)
+                dl.AddRectFilled(cardMin, cardMax, TabletChrome.GuiColor(TabletChrome.WithAlpha(TabletChrome.Text, 0.06f)), cardRadius);
+
+            // Author row overlaid at the top: avatar (real profile picture when the app sent one,
+            // accent dot otherwise), name, age on the right.
+            var ap = new Vector2(cardMin.X + 10f * scale, cardMin.Y + (rowH - avatarS) * 0.5f);
             var avTex = ImageFor(p.AvatarUrl)?.GetWrapOrDefault();
             if (avTex is not null && avTex.Width > 0 && avTex.Height > 0)
             {
-                DrawImageCover(dl, ImageFor(p.AvatarUrl), av - new Vector2(12f * scale, 12f * scale), av + new Vector2(12f * scale, 12f * scale), 12f * scale);
+                DrawImageCover(dl, ImageFor(p.AvatarUrl), ap, ap + new Vector2(avatarS, avatarS), avatarS * 0.5f);
             }
             else
             {
-                dl.AddCircleFilled(av, 12f * scale, TabletChrome.GuiColor(TabletChrome.Accent));
+                dl.AddCircleFilled(ap + new Vector2(avatarS, avatarS) * 0.5f, avatarS * 0.5f, TabletChrome.GuiColor(TabletChrome.Accent));
             }
+            var lineH = ImGui.GetTextLineHeight();
             var author = AuthorOf(p);
-            dl.AddText(new Vector2(av.X + 20f * scale, cardMin.Y + 12f * scale), TabletChrome.GuiColor(TabletChrome.Text), author);
+            var authorNameW = ImGui.CalcTextSize(author).X;
+            dl.AddText(new Vector2(ap.X + avatarS + 8f * scale, cardMin.Y + (rowH - lineH) * 0.5f), TabletChrome.GuiColor(TabletChrome.Text), author);
             var date = p.CreatedAt.ToLocalTime().ToString("MMM d");
             var dw = ImGui.CalcTextSize(date).X;
-            dl.AddText(new Vector2(cardMax.X - 14f * scale - dw, cardMin.Y + 12f * scale), TabletChrome.GuiColor(TabletChrome.Muted), date);
+            dl.AddText(new Vector2(cardMax.X - 12f * scale - dw, cardMin.Y + (rowH - lineH) * 0.5f), TabletChrome.GuiColor(TabletChrome.Text), date);
 
-            var cap = p.Body;
-            if (cap.Length > 46) cap = cap[..46] + "...";
-            dl.AddText(new Vector2(cardMin.X + 14f * scale, cardMin.Y + 44f * scale), TabletChrome.GuiColor(TabletChrome.Muted), cap);
-
-            // Thumbnail square on the right.
-            var thumb = 60f * scale;
-            var tMin = new Vector2(cardMax.X - thumb - 12f * scale, cardMin.Y + (cardH - thumb) * 0.5f);
-            DrawImageCover(dl, ImageFor(p.ImageUrl), tMin, tMin + new Vector2(thumb, thumb), 8f * scale);
+            // Caption overlaid at the bottom: one line, wrapped-then-ellipsised to the card width
+            // (WrapText does the greedy measuring in the same face ImGui draws with), sitting on a
+            // scrim so it stays readable over a bright image and never leaves the card.
+            var capX = cardMin.X + 12f * scale;
+            var capW = cardW - 24f * scale;
+            var capText = p.Body.Replace('\n', ' ').Replace("\r", "").Trim();
+            var allLines = WrapText(capText, capW).Split('\n');
+            var capLine = allLines[0];
+            if (allLines.Length > 1)
+                capLine = (capLine.Length > 1 ? capLine[..^1] : capLine) + "...";
+            var capY = cardMax.Y - 8f * scale - lineH;
+            dl.AddRectFilled(new Vector2(cardMin.X, capY - 6f * scale), cardMax, 0x8C000000u, cardRadius, ImDrawFlags.RoundCornersBottom);
+            dl.AddText(new Vector2(capX, capY), TabletChrome.GuiColor(TabletChrome.Text), capLine);
 
             // Profile picture / author tap: ask the desktop app to open its always-on-top profile
             // popup. Registered BEFORE the open-card button below — ImGui gives the click to the
             // first overlapping item, so the open button would otherwise swallow it.
-            var authorNameW = ImGui.CalcTextSize(AuthorOf(p)).X;
-            ImGui.SetCursorScreenPos(cardMin + new Vector2(8f * scale, 10f * scale));
-            if (ImGui.InvisibleButton($"##aetherlens-pfp-{p.Id}", new Vector2(24f * scale + 20f * scale + authorNameW, 24f * scale)))
+            ImGui.SetCursorScreenPos(new Vector2(cardMin.X, cardMin.Y));
+            if (ImGui.InvisibleButton($"##aetherlens-pfp-{p.Id}", new Vector2(rowH + avatarS + 8f * scale + authorNameW, rowH)))
                 ProfileStore.Open(p.AuthorId);
-            if (ImGui.IsItemHovered())
+            if (ImGui.IsItemHovered() && InsideFeed(ImGui.GetIO().MousePos))
                 ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
 
+            // Whole card opens the post detail; the card reports hover for the outline/wash.
+            ImGui.SetCursorScreenPos(cardMin);
             ImGui.InvisibleButton($"##aetherlens-post-{p.Id}", new Vector2(cardW, cardH));
-            if (ImGui.IsItemClicked())
+            var cardHovered = ImGui.IsItemHovered() && InsideFeed(ImGui.GetIO().MousePos);
+            if (ImGui.IsItemClicked() && InsideFeed(ImGui.GetIO().MousePos))
                 _openPostId = p.Id;
+            if (cardHovered)
+                _hoverPostId = p.Id;
 
-            ImGui.Dummy(new Vector2(0f, 10f * scale));
+            // 14px rhythm between cards (scaled).
+            ImGui.SetCursorScreenPos(new Vector2(cardMin.X, cardMin.Y + cardH + 14f * scale));
         }
 
         ImGui.EndChild();
+        ImGui.PopStyleColor();
     }
 
     private void DrawPost(AetherLensPost post, Vector2 contentPos, Vector2 contentSize, float scale)
@@ -283,56 +344,86 @@ internal sealed class AetherLensScreen
 
         var dl = ImGui.GetWindowDrawList();
 
-        // Back row + author.
-        ImGui.SetCursorScreenPos(new Vector2(contentPos.X + 4f * scale, contentPos.Y + 2f * scale));
-        if (ImGui.InvisibleButton("##aetherlens-back", new Vector2(64f * scale, 22f * scale)))
+        // Back row: "< back" pill (frame-height, same pill treatment as the messenger controls)
+        // with the author name to its right, vertically centred.
+        var backH = ImGui.GetFrameHeight();
+        var backLabel = "< back";
+        var backW = ImGui.CalcTextSize(backLabel).X + 20f * scale;
+        var backP = new Vector2(contentPos.X + 2f * scale, contentPos.Y);
+        ImGui.SetCursorScreenPos(backP);
+        if (ImGui.InvisibleButton("##aetherlens-back", new Vector2(backW, backH)))
         {
             ClosePost();
             return;
         }
         var backHovered = ImGui.IsItemHovered();
-        dl.AddText(new Vector2(contentPos.X + 4f * scale, contentPos.Y + 2f * scale), TabletChrome.GuiColor(backHovered ? TabletChrome.Text : TabletChrome.Accent), "< back");
-        dl.AddText(new Vector2(contentPos.X + 76f * scale, contentPos.Y + 2f * scale), TabletChrome.GuiColor(TabletChrome.Text), AuthorOf(post));
+        dl.AddRectFilled(backP, backP + new Vector2(backW, backH),
+            TabletChrome.GuiColor(backHovered ? TabletChrome.RowHover : TabletChrome.WithAlpha(TabletChrome.Surface, 0.72f)), 8f * scale);
+        dl.AddRect(backP, backP + new Vector2(backW, backH),
+            TabletChrome.GuiColor(backHovered ? TabletChrome.Accent : TabletChrome.OutlineFor().Stroke), 8f * scale, ImDrawFlags.RoundCornersAll, 1f * scale);
+        dl.AddText(new Vector2(backP.X + (backW - ImGui.CalcTextSize(backLabel).X) * 0.5f, backP.Y + (backH - ImGui.GetTextLineHeight()) * 0.5f),
+            TabletChrome.GuiColor(TabletChrome.Text), backLabel);
+        dl.AddText(new Vector2(backP.X + backW + 10f * scale, backP.Y + (backH - ImGui.GetTextLineHeight()) * 0.5f), TabletChrome.GuiColor(TabletChrome.Text), AuthorOf(post));
 
-        var top = contentPos.Y + 30f * scale;
-        var bodyH = contentSize.Y - 30f * scale;
+        var top = contentPos.Y + backH + 4f * scale;
+        var bodyH = contentSize.Y - (top - contentPos.Y);
         var gap = 10f * scale;
         var leftW = MathF.Max(contentSize.X * 0.55f, contentSize.X - 300f * scale);
         leftW = MathF.Min(leftW, contentSize.X - 160f * scale);
         var rightW = contentSize.X - leftW - gap;
 
-        // Left: image fills the column; caption + timestamp pinned at the bottom under it.
+        // The two panes are glass panels in the messenger language: translucent Surface,
+        // lifted Track outline + outer dark hairline (no opaque fill, no drop shadow).
+        var outline = TabletChrome.OutlineFor();
+        var paneRadius = 12f * scale;
+        void GlassPane(Vector2 min, Vector2 max)
+        {
+            dl.AddRectFilled(min, max, TabletChrome.GuiColor(TabletChrome.WithAlpha(TabletChrome.Surface, 0.72f)), paneRadius);
+            dl.AddRect(min, max, TabletChrome.GuiColor(outline.Hairline), paneRadius, ImDrawFlags.RoundCornersAll, 3f * scale);
+            dl.AddRect(min, max, TabletChrome.GuiColor(outline.Stroke), paneRadius, ImDrawFlags.RoundCornersAll, 1.5f * scale);
+        }
+        var panePad = 10f * scale;
+
+        // Left: image fills the column; caption pinned at the bottom under it.
+        var leftPane = new Vector2(leftW, bodyH);
+        GlassPane(new Vector2(contentPos.X, top), new Vector2(contentPos.X, top) + leftPane);
         ImGui.SetCursorScreenPos(new Vector2(contentPos.X, top));
-        ImGui.BeginChild("##aetherlens-post-left", new Vector2(leftW, bodyH), false, ImGuiWindowFlags.None);
+        ImGui.PushStyleColor(ImGuiCol.ChildBg, new Vector4(0f, 0f, 0f, 0f));
+        ImGui.BeginChild("##aetherlens-post-left", leftPane, false, ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse);
         var ldl = ImGui.GetWindowDrawList();
-        var imgW = leftW - 8f * scale;
+        var imgW = leftW - panePad * 2f;
         var capH = 46f * scale;
-        var imgH = MathF.Max(40f, bodyH - capH);
-        var leftX = contentPos.X;
-        var imgMin = new Vector2(leftX, top);
+        var imgH = MathF.Max(40f, bodyH - panePad - capH - panePad);
+        var leftX = contentPos.X + panePad;
+        var imgMin = new Vector2(leftX, top + panePad);
         var imgMax = imgMin + new Vector2(imgW, imgH);
         DrawImageCover(ldl, ImageFor(post.ImageUrl), imgMin, imgMax, 12f * scale);
         ImGui.Dummy(new Vector2(imgW, imgH));
 
-        ImGui.SetCursorScreenPos(new Vector2(leftX, top + imgH + 4f * scale));
+        ImGui.SetCursorScreenPos(new Vector2(leftX, top + panePad + imgH + 4f * scale));
         ImGui.PushStyleColor(ImGuiCol.Text, TabletChrome.GuiColor(TabletChrome.Text));
         ImGui.TextWrapped(post.Body);
         ImGui.PopStyleColor();
         ImGui.EndChild();
+        ImGui.PopStyleColor();
 
         // Right: comments list (scrolling) + comment box at the bottom.
         var rx = contentPos.X + leftW + gap;
+        GlassPane(new Vector2(rx, top), new Vector2(rx, top) + new Vector2(rightW, bodyH));
         ImGui.SetCursorScreenPos(new Vector2(rx, top));
+        ImGui.PushStyleColor(ImGuiCol.ChildBg, new Vector4(0f, 0f, 0f, 0f));
         ImGui.BeginChild("##aetherlens-comments", new Vector2(rightW, bodyH), false, ImGuiWindowFlags.None);
         var rdl = ImGui.GetWindowDrawList();
         var comments = AetherLensComments.For(post.Id);
         var headerH = 22f * scale;
-        rdl.AddText(new Vector2(ImGui.GetCursorScreenPos().X, ImGui.GetCursorScreenPos().Y), TabletChrome.GuiColor(TabletChrome.Muted), $"Comments ({comments.Length})");
+        var cursor = ImGui.GetCursorScreenPos();
+        rdl.AddText(new Vector2(cursor.X + 4f * scale, cursor.Y), TabletChrome.GuiColor(TabletChrome.Text), $"Comments ({comments.Length})");
         ImGui.Dummy(new Vector2(0f, headerH));
 
         var boxH = ImGui.GetFrameHeight() + 6f * scale;
         var listH = MathF.Max(20f, bodyH - headerH - boxH);
-        ImGui.BeginChild("##aetherlens-comment-list", new Vector2(rightW, listH), false, ImGuiWindowFlags.NoScrollbar);
+        ImGui.PushStyleColor(ImGuiCol.ChildBg, new Vector4(0f, 0f, 0f, 0f));
+        ImGui.BeginChild("##aetherlens-comment-list", new Vector2(rightW - panePad * 2f, listH), false, ImGuiWindowFlags.NoScrollbar);
         var cdl = ImGui.GetWindowDrawList();
         if (comments.Length == 0)
         {
@@ -350,21 +441,25 @@ internal sealed class AetherLensScreen
             var cardH = 12f * scale + lineH + wrapped.Length * lineH + 8f * scale;
             var cardMax = cardMin + new Vector2(cardW, cardH);
             ImGui.Dummy(new Vector2(cardW, cardH));
-            cdl.AddRectFilled(cardMin, cardMax, TabletChrome.GuiColor(TabletChrome.Surface), 10f * scale);
+            // Comment card in the pane: translucent Surface with the same readable outline.
+            cdl.AddRectFilled(cardMin, cardMax, TabletChrome.GuiColor(TabletChrome.WithAlpha(TabletChrome.Surface, 0.72f)), 10f * scale);
+            cdl.AddRect(cardMin, cardMax, TabletChrome.GuiColor(TabletChrome.WithAlpha(outline.Stroke, 0.70f)), 10f * scale, ImDrawFlags.RoundCornersAll, 1f * scale);
             cdl.AddText(cardMin + new Vector2(8f * scale, 5f * scale), TabletChrome.GuiColor(TabletChrome.Accent), c.Author);
             cdl.AddText(cardMin + new Vector2(8f * scale, 5f * scale + lineH), TabletChrome.GuiColor(TabletChrome.Text), wrapped);
         }
         ImGui.EndChild();
+        ImGui.PopStyleColor();
 
-        // Comment box pinned under the list.
-        ImGui.SetCursorScreenPos(new Vector2(rx, top + bodyH - ImGui.GetFrameHeight() - 4f * scale));
-        var inputW = rightW - 62f * scale;
+        // Comment box pinned under the list: frame-height input + Send pill (Accent when
+        // sendable, Track when idle, RowHover on hover; label centred).
+        var boxY = top + bodyH - ImGui.GetFrameHeight() - 4f * scale;
+        var inputW = rightW - 62f * scale - panePad;
+        ImGui.SetCursorScreenPos(new Vector2(rx + panePad, boxY));
         ImGui.SetNextItemWidth(inputW);
         ImGui.InputTextWithHint("##aetherlens-comment-input", "Write a comment...", ref _commentDraft, 500);
-        ImGui.SameLine(0f, 4f * scale);
         var canSend = !string.IsNullOrWhiteSpace(_commentDraft);
-        var sendW = rightW - inputW - 8f * scale;
-        ImGui.SetCursorScreenPos(new Vector2(rx + inputW + 6f * scale, top + bodyH - ImGui.GetFrameHeight() - 4f * scale));
+        var sendW = 46f * scale;
+        ImGui.SetCursorScreenPos(new Vector2(rx + panePad + inputW + 6f * scale, boxY));
         if (ImGui.InvisibleButton("##aetherlens-send", new Vector2(sendW, ImGui.GetFrameHeight())) && canSend)
         {
             var body = _commentDraft.Trim();
@@ -378,9 +473,11 @@ internal sealed class AetherLensScreen
         var sdl = ImGui.GetWindowDrawList();
         sdl.AddRectFilled(sendMin, sendMax, TabletChrome.GuiColor(canSend ? (sendHover ? TabletChrome.Accent : TabletChrome.AccentDim) : TabletChrome.Track), 8f * scale);
         var sw = ImGui.CalcTextSize("Send").X;
-        sdl.AddText(new Vector2(sendMin.X + (sendMax.X - sendMin.X - sw) * 0.5f, sendMin.Y + 2f * scale), TabletChrome.GuiColor(TabletChrome.Text), "Send");
+        sdl.AddText(new Vector2(sendMin.X + (sendMax.X - sendMin.X - sw) * 0.5f, sendMin.Y + (sendMax.Y - sendMin.Y - ImGui.GetTextLineHeight()) * 0.5f),
+            TabletChrome.GuiColor(canSend ? TabletChrome.Text : TabletChrome.Muted), "Send");
 
         ImGui.EndChild();
+        ImGui.PopStyleColor();
     }
 
     private void EnsureCommentsRequested(string postId)

@@ -3,6 +3,14 @@ using Dalamud.Plugin;
 
 namespace WardrobeBridge;
 
+/// <summary>Physical shape of the Wardrobe tablet UI. Tablet = the original landscape device;
+/// Phone = a narrow portrait device with phone-style stacked layouts.</summary>
+public enum DeviceShape
+{
+    Tablet = 0,
+    Phone = 1,
+}
+
 [Serializable]
 public sealed class Configuration : IPluginConfiguration
 {
@@ -55,6 +63,10 @@ public sealed class Configuration : IPluginConfiguration
     public int KupoTileCol { get; set; } = -1;
     public int KupoTileRow { get; set; } = -1;
 
+    /// <summary>Grid cell of the Messages app tile; -1 = not placed yet.</summary>
+    public int MessagesTileCol { get; set; } = -1;
+    public int MessagesTileRow { get; set; } = -1;
+
     /// <summary>Saved tablet window position; X &lt; 0 means "not set yet" (centered on first open).</summary>
     public float TabletPosX { get; set; } = -1f;
     public float TabletPosY { get; set; } = -1f;
@@ -85,6 +97,11 @@ public sealed class Configuration : IPluginConfiguration
 
     /// <summary>Show the tablet clock in 24-hour format (off = 12-hour with AM/PM).</summary>
     public bool TabletClock24Hour { get; set; } = true;
+
+    /// <summary>Device shape of the tablet UI: Tablet (landscape 760×520 base, side nav) or
+    /// Phone (portrait 380×680 base, narrow-screen layouts). Persists so the chosen shape
+    /// survives reloads; the Size slider scales whichever shape is active.</summary>
+    public DeviceShape Shape { get; set; } = DeviceShape.Tablet;
 
     /// <summary>Tablet size (0.78–1.625, default 1.3 = 100%). Drives the whole tablet: window
     /// size, text, padding and icons all scale with it — independent of the game's UI scale.

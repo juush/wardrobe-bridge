@@ -104,11 +104,11 @@ public sealed unsafe class ModelCapture
                     var added = result.GetRange(before, result.Count - before);
                     AttachTextures(mdlPath, resolved, materials, added, liveMaterials);
                     var textured = added.Count(m => m.TextureRgba is not null);
-                    _log.Info($"WardrobeBridge: slot {slot} model '{mdlPath}' materials={materials.Count} meshes={added.Count} textured={textured}");
+                    _log.Info($"Atelier: slot {slot} model '{mdlPath}' materials={materials.Count} meshes={added.Count} textured={textured}");
                     if (liveMaterials is not null)
                     {
                         for (var lm = 0; lm < liveMaterials.Count; lm++)
-                            _log.Info($"WardrobeBridge: slot {slot} live material[{lm}] tint={liveMaterials[lm].Tint ?? "-"} textures=[{string.Join(", ", liveMaterials[lm].Textures.Select(x => $"0x{x.Id:X8}:{x.Path}"))}]");
+                            _log.Info($"Atelier: slot {slot} live material[{lm}] tint={liveMaterials[lm].Tint ?? "-"} textures=[{string.Join(", ", liveMaterials[lm].Textures.Select(x => $"0x{x.Id:X8}:{x.Path}"))}]");
                     }
                 }
             }
@@ -119,7 +119,7 @@ public sealed unsafe class ModelCapture
         }
         catch (Exception e)
         {
-            _log.Warning(e, "WardrobeBridge: model capture failed");
+            _log.Warning(e, "Atelier: model capture failed");
             return ($"Model capture failed: {e.Message}", new List<CapturedMesh>());
         }
     }
@@ -143,13 +143,13 @@ public sealed unsafe class ModelCapture
         for (var slot = 0; slot < slotCount; slot++)
         {
             var model = cb->Models[slot];
-            if (model is null) { _log.Info($"WardrobeBridge: slot {slot} has no model"); continue; }
+            if (model is null) { _log.Info($"Atelier: slot {slot} has no model"); continue; }
 
             var handle = model->ModelResourceHandle;
-            if (handle is null) { _log.Info($"WardrobeBridge: slot {slot} has no resource handle"); continue; }
+            if (handle is null) { _log.Info($"Atelier: slot {slot} has no resource handle"); continue; }
 
             var mdlPath = ResolveMdlPath(handle, slot);
-            if (mdlPath is null) { _log.Info($"WardrobeBridge: slot {slot} has no path"); continue; }
+            if (mdlPath is null) { _log.Info($"Atelier: slot {slot} has no path"); continue; }
 
             // The model's live materials already know which textures the game actually loaded
             // (including Penumbra swaps), and their colour sets hold the real dyed colours.
@@ -227,7 +227,7 @@ public sealed unsafe class ModelCapture
         }
         catch (Exception e)
         {
-            _log.Debug($"WardrobeBridge: ResolvePlayerPath failed for {gamePath}: {e.Message}");
+            _log.Debug($"Atelier: ResolvePlayerPath failed for {gamePath}: {e.Message}");
         }
         return null;
     }
@@ -295,10 +295,10 @@ public sealed unsafe class ModelCapture
                 byte[]? mtrlBytes = null;
                 for (var v = 1; v <= 8 && mtrlBytes is null; v++)
                     mtrlBytes = ReadGameFile($"{baseFolder}/material/v{v:0000}/{fname}");
-                if (mtrlBytes is null) { _log.Info($"WardrobeBridge: material file missing: {baseFolder}/material/v*/{fname}"); continue; }
+                if (mtrlBytes is null) { _log.Info($"Atelier: material file missing: {baseFolder}/material/v*/{fname}"); continue; }
 
                 texPath = FindDiffuseTexture(mtrlBytes);
-                if (texPath is null) { _log.Info($"WardrobeBridge: no diffuse texture in {mtrlName} (mesh material {mesh.MaterialIndex})"); continue; }
+                if (texPath is null) { _log.Info($"Atelier: no diffuse texture in {mtrlName} (mesh material {mesh.MaterialIndex})"); continue; }
             }
 
             if (!_textureCache.TryGetValue(texPath, out var tex))
@@ -455,11 +455,11 @@ public sealed unsafe class ModelCapture
         try
         {
             var bytes = ReadGameFile(gamePath);
-            if (bytes is null) { _log.Info($"WardrobeBridge: texture missing: {gamePath}"); return null; }
+            if (bytes is null) { _log.Info($"Atelier: texture missing: {gamePath}"); return null; }
             // Decode the .tex with Lumina: it handles every texture format the game uses
             // (uncompressed BGRA, BC1/BC3/BC5/BC7 DXT blocks) and yields B8G8R8A8 pixels.
             var tex = LoadTexFromBytes(bytes);
-            if (tex is null) { _log.Info($"WardrobeBridge: texture load failed: {gamePath}"); return null; }
+            if (tex is null) { _log.Info($"Atelier: texture load failed: {gamePath}"); return null; }
             var w = (int)tex.Header.Width;
             var h = (int)tex.Header.Height;
             if (w <= 0 || h <= 0) return null;
@@ -495,7 +495,7 @@ public sealed unsafe class ModelCapture
         }
         catch (Exception e)
         {
-            _log.Debug($"WardrobeBridge: texture decode failed for {gamePath}: {e.Message}");
+            _log.Debug($"Atelier: texture decode failed for {gamePath}: {e.Message}");
             return null;
         }
     }

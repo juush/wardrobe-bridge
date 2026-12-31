@@ -72,7 +72,7 @@ public sealed class Glamourer : IDisposable
         }
         catch (TimeoutException)
         {
-            _log.Warning("WardrobeBridge: framework hop timed out (game thread busy?)");
+            _log.Warning("Atelier: framework hop timed out (game thread busy?)");
             return (false, default);
         }
         catch (OperationCanceledException)
@@ -133,7 +133,7 @@ public sealed class Glamourer : IDisposable
         }
         catch (Exception e)
         {
-            _log.Warning(e, "WardrobeBridge: Glamourer availability probe failed");
+            _log.Warning(e, "Atelier: Glamourer availability probe failed");
             hop = (false, ((bool Available, string? Character))default);
         }
 
@@ -227,7 +227,7 @@ public sealed class Glamourer : IDisposable
         }
         catch (Exception e)
         {
-            _log.Warning(e, "WardrobeBridge: Glamourer GetState failed");
+            _log.Warning(e, "Atelier: Glamourer GetState failed");
             return (true, StatusCache.Character, $"Glamourer GetState failed: {e.Message}", null);
         }
     }
@@ -303,7 +303,7 @@ public sealed class Glamourer : IDisposable
         }
         catch (Exception e)
         {
-            _log.Warning(e, "WardrobeBridge: Glamourer ApplyState failed");
+            _log.Warning(e, "Atelier: Glamourer ApplyState failed");
             return ($"Glamourer ApplyState failed: {e.Message}", false, true);
         }
     }
@@ -340,7 +340,7 @@ public sealed class Glamourer : IDisposable
         }
         catch (Exception e)
         {
-            _log.Warning(e, "WardrobeBridge: Glamourer RevertState failed");
+            _log.Warning(e, "Atelier: Glamourer RevertState failed");
             return ($"Glamourer RevertState failed: {e.Message}", false, true);
         }
     }

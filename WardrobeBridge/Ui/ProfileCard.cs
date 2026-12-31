@@ -124,10 +124,12 @@ internal sealed class ProfileCard
         ImGui.PushStyleColor(ImGuiCol.Border, new Vector4(0f, 0f, 0f, 0f));
         ImGui.PushStyleColor(ImGuiCol.ScrollbarBg, new Vector4(0f, 0f, 0f, 0f));
         ImGui.PushStyleColor(ImGuiCol.ScrollbarGrab, ImGui.ColorConvertFloat4ToU32(TabletChrome.Track));
-        ImGui.Begin("##profile-card", ImGuiWindowFlags.NoDecoration | ImGuiWindowFlags.NoBackground | ImGuiWindowFlags.NoSavedSettings
-                                     | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse);
+        var (baseColors, baseVars) = TabletChrome.StyleDepth();
+        var cardOpen = false;
         try
         {
+            cardOpen = ImGui.Begin("##profile-card", ImGuiWindowFlags.NoDecoration | ImGuiWindowFlags.NoBackground | ImGuiWindowFlags.NoSavedSettings
+                                     | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse);
             var wdl = ImGui.GetWindowDrawList();
             var cardMax = cardMin + new Vector2(cardW, cardH);
             var radius = 16f * scale;
@@ -422,7 +424,7 @@ internal sealed class ProfileCard
             var footerH = 46f * scale;
             var bodyH = MathF.Max(20f, cardMax.Y - footerH - bodyTop);
             ImGui.SetCursorScreenPos(new Vector2(contentX, bodyTop));
-            ImGui.BeginChild("##profile-card-body", new Vector2(contentW, bodyH), false, ImGuiWindowFlags.None);
+            var bodyOpen = ImGui.BeginChild("##profile-card-body", new Vector2(contentW, bodyH), false, ImGuiWindowFlags.None);
             try
             {
                 ImGui.SetWindowFontScale(baseFs);
@@ -490,7 +492,8 @@ internal sealed class ProfileCard
             }
             finally
             {
-                ImGui.EndChild();
+                if (bodyOpen)
+                    ImGui.EndChild();
             }
 
             // ---------------- Footer (border-t + centred Close button) ----------------
@@ -513,10 +516,12 @@ internal sealed class ProfileCard
         }
         finally
         {
-            ImGui.End();
+            if (cardOpen)
+                ImGui.End();
             ImGui.PopStyleColor(5);
             ImGui.PopStyleVar();
         }
+        TabletChrome.RestoreStyleDepth(baseColors, baseVars, "ProfileCard");
     }
 
     /// <summary>The card's built-in layout, used as a fallback when an older app doesn't send

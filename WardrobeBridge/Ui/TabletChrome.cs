@@ -35,22 +35,71 @@ internal static class TabletChrome
     /// <summary>Switches the palette used by everything drawn under the tablet (widgets, toggles, rows).</summary>
     public static void SetTheme(AppTheme theme) => Theme = theme;
 
-    /// <summary>Push the tablet's ImGui style (rounding, colors, spacing). Pair with PopStyle().</summary>
+    /// <summary>Push the tablet's ImGui style (rounding, colors, spacing). Pair with PopStyle().
+    /// The pushed table is remembered so the matching PopStyle() pops exactly what was pushed,
+    /// even if the theme changes between the push and the pop.</summary>
     public static void PushStyle()
     {
         PushVars();
-        foreach (var c in StyleColors(Theme))
+        var table = StyleColors(Theme);
+        _styleColorDepth.Push(table.Length);
+        foreach (var c in table)
             ImGui.PushStyleColor(c.Item1, GuiColor(c.Item2));
     }
 
     /// <summary>Re-pushes the style colors for the current theme (call after SetTheme mid-frame).</summary>
     public static void PushColors()
     {
-        foreach (var c in StyleColors(Theme))
+        var table = StyleColors(Theme);
+        _colorDepth.Push(table.Length);
+        foreach (var c in table)
             ImGui.PushStyleColor(c.Item1, GuiColor(c.Item2));
     }
 
-    public static void PopColors() => ImGui.PopStyleColor(StyleColors(Theme).Length);
+    // Facts of the matching pop's count, recorded at push time: popping with the *current*
+    // Theme's length would pop the wrong number of entries when the theme changes mid-frame.
+    private static readonly Stack<int> _colorDepth = new();
+    private static readonly Stack<int> _styleColorDepth = new();
+
+    /// <summary>Current depth of ImGui's global font stack (ImGuiContext FontStack size).</summary>
+    public static unsafe int FontStackDepth()
+    {
+        var ctx = ImGui.GetCurrentContext();
+        return ctx.IsNull ? 0 : ctx.FontStack.Size;
+    }
+
+    /// <summary>Undoes any style pushes above a known baseline: warns (naming the caller) and
+    /// pops the residue so a stray PushStyleColor/PushStyleVar can never restyle every later
+    /// window in the game. Cheap: two counter reads + two comparisons in the normal case.</summary>
+    public static void RestoreStyleDepth(int baseColors, int baseVars, string owner)
+    {
+        var (colors, vars) = StyleDepth();
+        var extraColors = colors - baseColors;
+        var extraVars = vars - baseVars;
+        if (extraColors <= 0 && extraVars <= 0)
+            return;
+        Plugin.Log.Warning($"Atelier: unbalanced ImGui style pushes after {owner}: {extraColors} colour(s), {extraVars} var(s) — popped");
+        if (extraColors > 0)
+            ImGui.PopStyleColor(extraColors);
+        if (extraVars > 0)
+            ImGui.PopStyleVar(extraVars);
+    }
+
+    /// <summary>Current depth of ImGui's global style stacks (the ImGuiContext ColorStack /
+    /// StyleVarStack sizes — there is no public count getter in the bindings).</summary>
+    public static unsafe (int Colors, int Vars) StyleDepth()
+    {
+        var ctx = ImGui.GetCurrentContext();
+        if (ctx.IsNull)
+            return (0, 0);
+        return (ctx.ColorStack.Size, ctx.StyleVarStack.Size);
+    }
+
+    public static void PopColors()
+    {
+        var n = _colorDepth.Count > 0 ? _colorDepth.Pop() : StyleColors(Theme).Length;
+        ImGui.PopStyleColor(n);
+    }
 
     private static void PushVars()
     {
@@ -71,7 +120,8 @@ internal static class TabletChrome
 
     public static void PopStyle()
     {
-        ImGui.PopStyleColor(StyleColors(Theme).Length);
+        var n = _styleColorDepth.Count > 0 ? _styleColorDepth.Pop() : StyleColors(Theme).Length;
+        ImGui.PopStyleColor(n);
         ImGui.PopStyleVar(13);
     }
 
@@ -135,6 +185,29 @@ internal static class TabletChrome
     }
 
     public static uint GuiColor(System.Numerics.Vector4 c) => ImGui.ColorConvertFloat4ToU32(c);
+
+    /// <summary>A copy of <paramref name="c"/> with its alpha replaced. Used by the messenger
+    /// glass surfaces (which derive their translucency locally, never from the shared theme).</summary>
+    public static System.Numerics.Vector4 WithAlpha(System.Numerics.Vector4 c, float alpha)
+        => new(c.X, c.Y, c.Z, System.Math.Clamp(alpha, 0f, 1f));
+
+    /// <summary>A readable card outline: the theme's Track lifted halfway toward Text. Shared by
+    /// the floating chat panel and the Kupo! app windows so both hold up over dark and bright
+    /// backdrops. Derives the colour at the call site — TabletChrome's own palette is untouched.
+    /// Returns the outer dark hairline that keeps the edge visible against bright backdrops.</summary>
+    public static (System.Numerics.Vector4 Stroke, System.Numerics.Vector4 Hairline) OutlineFor()
+        => OutlineFor(Theme.Track, Theme.Text);
+
+    public static (System.Numerics.Vector4 Stroke, System.Numerics.Vector4 Hairline) OutlineFor(System.Numerics.Vector4 track, System.Numerics.Vector4 text)
+    {
+        var stroke = new System.Numerics.Vector4(
+            track.X + (text.X - track.X) * 0.5f,
+            track.Y + (text.Y - track.Y) * 0.5f,
+            track.Z + (text.Z - track.Z) * 0.5f,
+            0.90f);
+        var hairline = new System.Numerics.Vector4(0f, 0f, 0f, 0.40f);
+        return (stroke, hairline);
+    }
 
     /// <summary>
     /// Draws the tablet body (bezel + screen background + rounded clip) and starts a child for the

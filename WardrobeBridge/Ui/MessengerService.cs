@@ -1,0 +1,401 @@
+using Dalamud.Game.Text;
+using Dalamud.Game.Text.SeStringHandling.Payloads;
+using Dalamud.Plugin.Services;
+using FFXIVClientStructs.FFXIV.Client.System.String;
+using FFXIVClientStructs.FFXIV.Client.UI;
+using System.Linq;
+using WardrobeBridge.Security;
+
+namespace WardrobeBridge.Ui;
+
+/// <summary>
+/// The tablet messenger's in-game side. Hooks the game's chat messages, routes the marker-encoded
+/// tells into conversations, stores history locally (JSON per peer under the plugin config
+/// directory) and sends messages by submitting a "/tell Name@World text" chat-box entry.
+///
+/// Sending goes through the game's UI module (UIModule.ProcessChatBoxEntry): the same call the
+/// game's chat box makes when the player presses Enter, and the same thing ECommons'
+/// Chat.SendMessage does. (ICommandManager.ProcessCommand only queues into the chat-log
+/// processor and never actually sends.) One entry is dispatched at a time, paced, so a
+/// multi-chunk message doesn't trip the game's tell throttle.
+/// </summary>
+internal sealed class MessengerService
+{
+    private readonly IPluginLog _log;
+    private readonly ConversationStore _store;
+    private readonly ChunkAssembler _assembler = new();
+    private readonly Dictionary<string, Conversation> _conversations = new(StringComparer.Ordinal);
+    private readonly object _gate = new();
+    private readonly object _saveGate = new();
+
+    /// <summary>Outgoing wire chunks waiting to be typed into the chat box, in order.</summary>
+    private readonly Queue<(string Peer, string Wire)> _outbox = new();
+
+    /// <summary>Earliest time the next command may be sent (pacing for the game's tell throttle).</summary>
+    private DateTime _nextSendAllowed = DateTime.MinValue;
+
+    /// <summary>The peer whose chat is open in the tablet, or null. Inbound messages from any
+    /// other peer bump the unread count.</summary>
+    public string? ActivePeer { get; set; }
+
+    /// <summary>Set by the tablet: returns true when the given peer's chat is actually on screen
+    /// (tablet open, not minimized, Messages screen showing, that conversation selected). When
+    /// false for an inbound message, a new-message popup is raised.</summary>
+    public Func<string, bool>? IsPeerVisible { get; set; }
+
+    /// <summary>Raised when a new inbound message lands (for the status-bar popup).</summary>
+    public event Action<Conversation, ChatMessage>? Inbound;
+
+    /// <summary>Raised when conversations change, so the screen can refresh ordering.</summary>
+    public event Action? Changed;
+
+    public MessengerService(IPluginLog log)
+    {
+        _log = log;
+        var root = Path.Combine(Plugin.PluginInterface.ConfigDirectory.FullName, "messages");
+        _store = new ConversationStore(root);
+        try { _store.Init(root); } catch (Exception e) { _log.Warning(e, "Atelier: could not create messaging directory"); }
+        LoadAllIntoMemory();
+
+        Plugin.ChatGui.ChatMessage += OnChatMessage;
+        Plugin.Framework.Update += OnFrameworkUpdate;
+    }
+
+    private void LoadAllIntoMemory()
+    {
+        foreach (var conv in _store.LoadAll())
+        {
+            if (string.IsNullOrEmpty(conv.Peer)) continue;
+            conv.Unread = 0; // unread is a per-session concept (nobody wants yesterday's badge on login)
+            _conversations[conv.Peer] = conv;
+        }
+    }
+
+    public IEnumerable<Conversation> Conversations
+    {
+        get
+        {
+            lock (_gate)
+                return _conversations.Values
+                    .OrderByDescending(c => c.Messages.Count == 0 ? DateTime.MinValue : c.Messages[^1].AtUtc)
+                    .ToList();
+        }
+    }
+
+    public int TotalUnread
+    {
+        get
+        {
+            lock (_gate) return _conversations.Values.Sum(c => c.Unread);
+        }
+    }
+
+    public Conversation? Get(string peer)
+    {
+        lock (_gate)
+            return _conversations.TryGetValue(peer, out var c) ? c : null;
+    }
+
+    /// <summary>Gets or creates the conversation for a peer key ("Name@World").</summary>
+    public Conversation GetOrCreate(string peer, string? displayName = null)
+    {
+        lock (_gate)
+        {
+            if (_conversations.TryGetValue(peer, out var existing))
+            {
+                if (!string.IsNullOrWhiteSpace(displayName))
+                    existing.Name = displayName!;
+                return existing;
+            }
+            var conv = new Conversation { Peer = peer, Name = displayName ?? NameOnly(peer) };
+            _conversations[peer] = conv;
+            return conv;
+        }
+    }
+
+    /// <summary>Short one-line preview for a notification (first 60 chars, newlines flattened).</summary>
+    public static string TruncatePreview(string? body)
+    {
+        var t = (body ?? string.Empty).Replace('\n', ' ').Replace('\r', ' ').Trim();
+        return t.Length <= 60 ? t : t[..60] + "…";
+    }
+
+    public static string NameOnly(string peer)
+    {
+        var at = peer.IndexOf('@');
+        return at > 0 ? peer[..at] : peer;
+    }
+
+    /// <summary>Marks everything in a conversation read (called when it's opened).</summary>
+    public void MarkRead(string peer)
+    {
+        lock (_gate)
+            if (_conversations.TryGetValue(peer, out var conv))
+                conv.Unread = 0;
+    }
+
+    /// <summary>Appends a line to a conversation, persists it, and signals the UI/popup.</summary>
+    public ChatMessage AddMessage(string peer, string? displayName, bool outgoing, string body, bool system = false)
+    {
+        ChatMessage message;
+        Conversation conv;
+        lock (_gate)
+        {
+            conv = GetOrCreate(peer, displayName);
+            message = new ChatMessage
+            {
+                Id = Guid.NewGuid().ToString("n")[..12],
+                Outgoing = outgoing,
+                Body = body,
+                AtUtc = DateTime.UtcNow,
+                System = system,
+            };
+            conv.Messages.Add(message);
+            _store.Trim(conv);
+            if (!outgoing && !system
+                && !string.Equals(ActivePeer, peer, StringComparison.Ordinal)
+                && IsPeerVisible?.Invoke(peer) != true)
+                conv.Unread++;
+        }
+        lock (_saveGate)
+            _store.Save(conv);
+        Changed?.Invoke();
+        if (!outgoing && !system)
+        {
+            Inbound?.Invoke(conv, message);
+            // DMs deliberately do NOT raise status-bar notifications (user request): a message
+            // shows as an unread badge in the Messages app only, never as a notification chip.
+        }
+        return message;
+    }
+
+    /// <summary>
+    /// Queues an outgoing message for a peer. The text is emoji-substituted, encoded to wire
+    /// chunks (marker + base64/deflate, split to the chat length budget) and each chunk is
+    /// sent as a /tell on the next framework ticks, paced. Returns false if it could not be
+    /// encoded (empty/too long) or when not logged in.
+    /// </summary>
+    public bool Send(string peer, string? displayName, string text)
+    {
+        if (Plugin.Objects.LocalPlayer is null)
+            return false;
+        // Plain text (default): the text travels verbatim as the tell body, so a player without
+        // the plugin reads "T-T" as "T-T" — no marker, no base64 (user request).
+        var glyphs = EmojiCatalog.Substitute(text);
+
+        // Encoding is TODO (user-pinned backlog): when BOTH sides run the plugin, wire-encoding
+        // messages would be worth restoring — it obfuscates the content from other chat readers
+        // (security) and carries emoji/length beyond one plain tell. Until a capability probe
+        // ("does the peer have Atelier?") exists, everything is sent plain.
+        var chunks = PlainChunks(glyphs);
+        if (chunks.Count == 0)
+            return false;
+        lock (_gate)
+        {
+            foreach (var c in chunks)
+                _outbox.Enqueue((peer, c));
+        }
+        AddMessage(peer, displayName, outgoing: true, body: glyphs);
+        return true;
+    }
+
+    /// <summary>
+    /// Splits a plain-text message into single-line tell-sized chunks: one chunk when it fits
+    /// (the common case — sent verbatim), otherwise numbered continuations ("(1/2) …") so the
+    /// recipient always sees readable text, never wire gibberish. Empty/whitespace-only text
+    /// yields no chunks. Guarded by MaxMessageChars/MaxChunks from the codec's limits.
+    /// </summary>
+    private static IReadOnlyList<string> PlainChunks(string text)
+    {
+        var t = text.Trim();
+        if (t.Length == 0)
+            return Array.Empty<string>();
+        // Tell budget: /tell "Name@World " eats some of the game's ~180-char line, so keep the
+        // body comfortably under it; minus room for a "(12/12) " continuation prefix.
+        const int maxBody = 150;
+        var single = t.Replace("\n", " ").Replace("\r", " ").Trim();
+        if (single.Length <= maxBody)
+            return new[] { single };
+        // Multi-line or long: chunk on whitespace so words are never cut in half.
+        var words = single.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        var chunks = new List<string>();
+        var cur = string.Empty;
+        foreach (var w in words)
+        {
+            var attempt = cur.Length == 0 ? w : cur + " " + w;
+            if (attempt.Length <= maxBody)
+                cur = attempt;
+            else
+            {
+                if (cur.Length > 0) chunks.Add(cur);
+                cur = w.Length > maxBody ? w[..maxBody] : w; // pathological unbroken word
+            }
+        }
+        if (cur.Length > 0) chunks.Add(cur);
+        if (chunks.Count > MessageCodec.MaxChunks)
+            return Array.Empty<string>();
+        if (chunks.Count == 1)
+            return chunks;
+        var result = new List<string>(chunks.Count);
+        for (var i = 0; i < chunks.Count; i++)
+            result.Add($"({i + 1}/{chunks.Count}) {chunks[i]}");
+        return result;
+    }
+
+    /// <summary>Frees the messenger (plugin unload): unhooks events and flushes history.</summary>
+    public void Dispose()
+    {
+        Plugin.ChatGui.ChatMessage -= OnChatMessage;
+        Plugin.Framework.Update -= OnFrameworkUpdate;
+        foreach (var conv in _conversations.Values)
+            _store.Save(conv);
+    }
+
+    // ---- inbound: chat hook -------------------------------------------------------------
+
+    /// <summary>
+    /// Every game chat message passes here. Tells are inspected: marker-encoded ones become
+    /// messenger items, ordinary ones become plain conversation lines (the fallback a player
+    /// without the plugin uses). Non-tells are ignored.
+    /// </summary>
+    private void OnChatMessage(Dalamud.Game.Chat.IHandleableChatMessage cm)
+    {
+        try
+        {
+            if (cm.LogKind != XivChatType.TellIncoming && cm.LogKind != XivChatType.TellOutgoing)
+                return;
+            var outgoing = cm.LogKind == XivChatType.TellOutgoing;
+            // The sender payload is a PlayerPayload for tells (name + world). Fall back to the
+            // text sender when a message carries none.
+            var payload = cm.Sender.Payloads.OfType<PlayerPayload>().FirstOrDefault();
+            string peer;
+            string name;
+            if (payload is not null)
+            {
+                name = payload.PlayerName;
+                var world = payload.World.Value.Name.ToString();
+                peer = string.IsNullOrEmpty(world) ? name : $"{name}@{world}";
+            }
+            else
+            {
+                name = cm.Sender.TextValue;
+                peer = name;
+            }
+            if (string.IsNullOrWhiteSpace(peer))
+                return;
+
+            var text = cm.Message.TextValue;
+            if (string.IsNullOrEmpty(text))
+                return;
+
+            // Our own tells come back as TellOutgoing echoes. Encoded chunks (legacy send path):
+            // the outgoing line is already in the conversation, so skip it. Plain tells: the
+            // local AddMessage at send time already recorded the exact text, so an outgoing
+            // plain echo that matches the conversation's latest outgoing body is skipped too.
+            if (outgoing && MessageCodec.LooksEncoded(text))
+                return;
+            if (outgoing && IsRecentOutgoingEcho(peer, text))
+                return;
+
+            if (MessageCodec.LooksEncoded(text))
+            {
+                // Marker packet: feed the assembler; only a complete message becomes a chat line.
+                var decoded = _assembler.Feed(peer, text);
+                if (decoded is not null)
+                    AddMessage(peer, name, outgoing, decoded);
+                return;
+            }
+
+            // Ordinary tell: display as a normal message (the non-plugin fallback path).
+            AddMessage(peer, name, outgoing, text);
+        }
+        catch (Exception e)
+        {
+            _log.Warning(e, "Atelier: messenger chat hook failed");
+        }
+    }
+
+    /// <summary>
+    /// True when `text` equals the newest outgoing message body of this conversation AND that
+    /// message was added in the last few seconds — i.e. the game's echo of a tell we ourselves
+    /// just sent (queued locally in Send, then reflected back as TellOutgoing). Matching only
+    /// the newest + recent keeps a genuine repeat tell from being dropped: an INCOMING message
+    /// is never an echo candidate, and an outgoing echo only dedupes against our own last
+    /// transmission.
+    /// </summary>
+    private bool IsRecentOutgoingEcho(string peer, string text)
+    {
+        lock (_gate)
+        {
+            if (!_conversations.TryGetValue(peer, out var conv) || conv.Messages.Count == 0)
+                return false;
+            for (var i = conv.Messages.Count - 1; i >= 0 && i >= conv.Messages.Count - 3; i--)
+            {
+                var m = conv.Messages[i];
+                if (!m.Outgoing || m.System) continue;
+                return m.Body == text && (DateTime.UtcNow - m.AtUtc).TotalSeconds < 10;
+            }
+            return false;
+        }
+    }
+
+    // ---- outbound: paced /tell command dispatch -----------------------------------------
+
+    /// <summary>Runs on the framework thread; drains the outbox one tell per tick when the
+    /// pacing allows, and sends it with /tell.</summary>
+    private void OnFrameworkUpdate(IFramework framework)
+    {
+        try
+        {
+            if (_outbox.Count == 0)
+                return;
+            var now = DateTime.UtcNow;
+            if (now < _nextSendAllowed)
+                return;
+            (string Peer, string Wire) item;
+            lock (_gate)
+            {
+                if (!_outbox.TryDequeue(out item))
+                    return;
+            }
+            _nextSendAllowed = now + TimeSpan.FromMilliseconds(600 + item.Wire.Length * 4);
+            SendTellCommand(item.Peer, item.Wire);
+        }
+        catch (Exception e)
+        {
+            _log.Warning(e, "Atelier: messenger send failed");
+        }
+    }
+
+    /// <summary>The literal command the game sends: /tell Name@World &lt;wire&gt;. Submitted the
+    /// way the game's own chat box submits an entry (UIModule.ProcessChatBoxEntry, the same call
+    /// ECommons' Chat.SendMessage makes) — ICommandManager.ProcessCommand only queues into the
+    /// chat-log processor and never actually sends the tell.</summary>
+    private unsafe void SendTellCommand(string peer, string wire)
+    {
+        // Escape newlines: a wire chunk is always single-line ASCII, but be defensive.
+        var line = "/tell " + peer + " " + wire.Replace("\n", "").Replace("\r", "");
+        try
+        {
+            var uiModule = UIModule.Instance();
+            if (uiModule == null)
+                throw new InvalidOperationException("game UI is not ready");
+            var message = Utf8String.FromString(line);
+            if (message == null)
+                throw new InvalidOperationException("could not encode the tell");
+            try
+            {
+                uiModule->ProcessChatBoxEntry(message, 0, false);
+            }
+            finally
+            {
+                message->Dtor(true);
+            }
+        }
+        catch (Exception e)
+        {
+            _log.Warning(e, "Atelier: could not send tell");
+            AddMessage(peer, null, outgoing: true, body: "(tell not sent: " + e.Message + ")", system: true);
+        }
+    }
+}

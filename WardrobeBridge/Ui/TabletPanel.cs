@@ -3,6 +3,8 @@ using Dalamud.Interface.ImGuiFileDialog;
 using Dalamud.Interface.Textures;
 using Dalamud.Plugin.Services;
 using System.Numerics;
+using WardrobeBridge.Security;
+using DeviceLayout = WardrobeBridge.Security.DeviceLayout;
 using PenumbraGroupType = Penumbra.Api.Enums.GroupType;
 
 namespace WardrobeBridge.Ui;
@@ -19,6 +21,7 @@ public sealed class TabletPanel : IUiPanel
     private readonly Configuration _config;
     private readonly IPluginLog _log;
     private readonly ITextureProvider _textures;
+    private readonly MessengerService? _messenger;
     private readonly FileDialogManager _fileDialog = new();
     private ISharedImmediateTexture? _wallpaper;
     private string? _wallpaperPath;
@@ -27,11 +30,14 @@ public sealed class TabletPanel : IUiPanel
 
     private ModEntry[]? _mods;
     private DateTime _fetchedAt = DateTime.MinValue;
+    /// <summary>The snapshot instance already imported into _mods (identity check avoids
+    /// rebuilding the array every frame the cache holds the same snapshot).</summary>
+    private TabletModRow[]? _modsSnapshotSeen;
     private string _search = string.Empty;
     /// <summary>When on, the mod list only shows mods that have an update.</summary>
     private bool _onlyUpdates;
 
-    private enum Screen { Home, Mods, Detail, Folders, Settings, AetherLens, Kupo }
+    private enum Screen { Home, Mods, Detail, Folders, Settings, AetherLens, Kupo, Messages }
     private Screen _screen = Screen.Home;
     /// <summary>Folder the mod list is filtered to ("" = all folders).</summary>
     private string _folderFilter = string.Empty;
@@ -45,18 +51,23 @@ public sealed class TabletPanel : IUiPanel
     private float _navHover; // 0..1 hover fade for the whole gesture bar
     /// <summary>The tablet scale that is shown as 100% (the tablet's design size).</summary>
     private const float TabletBaseSize = 1.3f;
-    private bool _resizeDragging;
-    private Vector2 _resizeAnchor;
+    // (Size slider removed: no drag state needed anymore.)
     private Vector2 _lastTabletTop;
     /// <summary>Open-animation progress for an app window: 0 = at the home tile, 1 = fully open.</summary>
     private float _appOpenT = 1f;
     /// <summary>True while an open app is zooming back into its home tile (reverse of opening).</summary>
     private bool _closingApp;
     private Vector2 _appOpenFrom;
-    private readonly StatusBar _statusBar = new();
-    private readonly AetherLensScreen _aetherLens;
+    private readonly StatusBar _statusBar = new();    private readonly AetherLensScreen _aetherLens;
     private readonly KupoScreen _kupo;
+    private readonly MessagesScreen _messages;
     private readonly ProfileCard _profileCard;
+    /// <summary>The conversations popped out into their own floating windows (one per peer).</summary>
+    private readonly MessagePopout _popout = new();
+
+    internal Configuration Config => _config;
+    internal MessagesScreen Messages => _messages;
+    internal MessengerService? Messenger => _messenger;
     private List<HomeApp>? _apps;
     private bool _miniDragging;
     private Vector2 _miniDragOffset;
@@ -77,7 +88,12 @@ public sealed class TabletPanel : IUiPanel
 
     public string Id => "wardrobe-tablet";
 
-    public TabletPanel(Penumbra penumbra, ModFolders folders, ModMeta meta, Configuration config, IPluginLog log, ITextureProvider textures)
+    /// <summary>True when the active device shape (Tablet/Phone) wants narrow stacked layouts:
+    /// full-screen list/chat switching in Messages, phone nav. Set every frame from the config
+    /// so screens can read it without a config dependency.</summary>
+    internal static bool NarrowLayout { get; private set; }
+
+    internal TabletPanel(Penumbra penumbra, ModFolders folders, ModMeta meta, Configuration config, IPluginLog log, ITextureProvider textures, MessengerService? messenger = null)
     {
         _penumbra = penumbra;
         _folders = folders;
@@ -85,9 +101,47 @@ public sealed class TabletPanel : IUiPanel
         _config = config;
         _log = log;
         _textures = textures;
+        _messenger = messenger;
         _aetherLens = new AetherLensScreen(textures, log, config);
         _kupo = new KupoScreen(textures, log, config);
+        _messages = new MessagesScreen(textures, log, config, messenger);
+        _messages.IsPoppedOut = peer => _popout.Shows(peer);
+        _messages.PopOutRequested = PopOut;
+        _messages.PopInRequested = PopIn;
+        _statusBar.MinimizeRequested += () =>
+        {
+            _config.TabletMinimized = true;
+            _config.Save(Plugin.PluginInterface);
+        };
+        if (messenger is not null)
+            messenger.IsPeerVisible = peer => _popout.IsVisible(peer, SelectedPeer);
         _profileCard = new ProfileCard(textures, log);
+    }
+
+    /// <summary>The peers floating in their own windows, in the order they were popped out.</summary>
+    public IReadOnlyList<string> PoppedPeers => _popout.Peers;
+
+    /// <summary>True when the given peer's chat is floating in its own window.</summary>
+    public bool IsPoppedOut(string peer) => _popout.Shows(peer);
+
+    /// <summary>Pops a conversation out into its own floating window (no-op when it already
+    /// floats): deselects it in the tablet so it is never shown twice.</summary>
+    public void PopOut(string peer)
+    {
+        if (_popout.PopOut(peer) is null)
+            return;
+        if (string.Equals(_messages.SelectedPeer, peer, StringComparison.Ordinal))
+            _messages.Deselect();
+    }
+
+    /// <summary>Pops a floating conversation back into the tablet: drops its float and shows it
+    /// in the tablet's chat pane. Does nothing when the peer isn't floating. This is the only
+    /// dismiss path for a float (its header has no close control).</summary>
+    public void PopIn(string peer)
+    {
+        if (_popout.PopIn(peer) is null)
+            return;
+        OpenConversation(peer);
     }
 
     public void Toggle()
@@ -107,22 +161,40 @@ public sealed class TabletPanel : IUiPanel
         }
     }
 
+    /// <summary>The peer whose conversation is open in the messenger (null = none/other screen).</summary>
+    public string? SelectedPeer
+        => _config.TabletOpen && !_config.TabletMinimized && _screen == Screen.Messages ? _messages.SelectedPeer : null;
+
+    /// <summary>Opens the tablet straight into a conversation (used by the floating popups).</summary>
+    public void OpenConversation(string peer)
+    {
+        _config.TabletOpen = true;
+        _config.TabletMinimized = false;
+        _screen = Screen.Messages;
+        _messages.OpenConversation(peer);
+    }
+
     public void Draw()
     {
         if (!_config.TabletOpen)
             return;
 
-        // The tablet's own size drives everything on it (text, padding, icons) — never the
-        // user's game UI scale, which would make the tablet text oversized. `TabletSize`
-        // (0.75–1.5, default 1). The window is anchored by its top-left corner, so resizing
-        // grows/shrinks downward and the top edge stays stationary.
-        var scale = Math.Clamp(_config.TabletSize, TabletBaseSize * 0.6f, TabletBaseSize * 1.25f);
+        // The tablet draws at its shape's fixed design size — no user scaling. The free-size
+        // slider is gone: uniform scaling shrank text without re-flowing the layout, which is
+        // what made the UI look off at non-design sizes. Tablet and Phone each render at the
+        // size every layout constant was tuned for; users pick a shape in Settings instead.
+        var scale = TabletBaseSize;
         if (_config.TabletMinimized)
         {
             DrawMinimizedBar(scale);
             return;
         }
-        var baseSize = new Vector2(TabletChrome.BaseWidth * scale, TabletChrome.BaseHeight * scale);
+        // Publish the layout mode for the screens (Messages reads it for stacked list/chat).
+        NarrowLayout = _config.Shape == DeviceShape.Phone;
+        // Device shape: Tablet keeps its landscape 760×520 base; Phone switches to a portrait
+        // 380×680 base (roughly a 9:16 phone). The scale slider works the same for both.
+        var shape = DeviceLayout.Of((int)_config.Shape);
+        var baseSize = DeviceLayout.BaseSize(shape, scale);
         var drawerH = 300f * scale;
 
         // Slide the sheet: open when a mod is selected, close when none is. The tablet itself keeps
@@ -154,13 +226,23 @@ public sealed class TabletPanel : IUiPanel
             var center = ImGui.GetMainViewport().GetCenter();
             ImGui.SetNextWindowPos(center, ImGuiCond.Always, new Vector2(0.5f, 0.5f));
         }
-        if (ImGui.Begin("Wardrobe Tablet", flags))
+        // Snapshot the global style stacks BEFORE any push of our own (the first one in the
+        // frame is the truth): if a previous panel/frame left pushes behind, the guard below
+        // would otherwise leave them on top for the rest of the game.
+        var (baseColorDepth, baseVarDepth) = TabletChrome.StyleDepth();
+        var windowOpen = false;
+        try
         {
-            ImGui.PopStyleColor();
-            ImGui.PopStyleVar(2);
-
+        windowOpen = ImGui.Begin("Wardrobe Atelier", flags);
+        if (windowOpen)
+        {
+            var stylePushed = false;
+            IDisposable? fontPush = null;
+            try
+            {
             TabletChrome.PushStyle();
-            var fontPush = TabletFont.Push();
+            stylePushed = true;
+            fontPush = TabletFont.Push();
             // Text on the tablet is 18px at the 100% design size and scales only with the tablet.
             // Normalise against the font actually in use (the synced app font or Dalamud's default)
             // so the text is the same pixel size whichever font is active: reset the window scale
@@ -169,8 +251,6 @@ public sealed class TabletPanel : IUiPanel
             var activeFontPx = MathF.Max(1f, ImGui.GetFontSize());
             var fontScale = scale / TabletBaseSize;
             ImGui.SetWindowFontScale((20f * fontScale) / activeFontPx);
-            try
-            {
             _dragRects.Clear();
             var tabletTop = ImGui.GetCursorScreenPos();
             _lastTabletTop = tabletTop;
@@ -245,9 +325,12 @@ public sealed class TabletPanel : IUiPanel
                     animMin = animMinT;
                     animMax = animMaxT;
                     var radiusPx = (14f + (1f - easedOpen) * 10f) * scale;
-                    // Shadow + window fill (the app's body colour) behind the content.
+                    // Shadow + window fill (the app's body colour) behind the content. Every app
+                    // now draws over a glass veil — the same Body-at-VeilAlpha card the pop-out
+                    // chat windows use (alpha derived locally; the shared theme stays opaque) —
+                    // instead of the old opaque Body fill (Messages was fully transparent).
                     appDl.AddRectFilled(animMin + new Vector2(0f, 4f * scale), animMax + new Vector2(0f, 4f * scale), 0x66000000u, radiusPx);
-                    appDl.AddRectFilled(animMin, animMax, ImGui.ColorConvertFloat4ToU32(TabletChrome.Body), radiusPx);
+                    appDl.AddRectFilled(animMin, animMax, ImGui.ColorConvertFloat4ToU32(TabletChrome.WithAlpha(TabletChrome.Body, FloatingChatPanel.VeilAlpha)), radiusPx);
                     // Clip the app content to the animated window while it is still small: the
                     // child's own clip (BeginAppContent) uses this rect, so the app UI is cut to
                     // the growing/shrinking card instead of staying full-size underneath it.
@@ -288,6 +371,7 @@ public sealed class TabletPanel : IUiPanel
                     case Screen.Settings: DrawSettings(contentSize, scale); break;
                     case Screen.AetherLens: _aetherLens.Draw(contentPos, contentSize, scale); break;
                     case Screen.Kupo: _kupo.Draw(contentPos, contentSize, scale); break;
+                    case Screen.Messages: _messages.Draw(contentPos, contentSize, scale); break;
                     case Screen.Folders: DrawFolders(contentSize, scale); break;
                     default: DrawModList(contentSize, scale); break;
                 }
@@ -358,20 +442,31 @@ public sealed class TabletPanel : IUiPanel
             }
             HandleDrag();
             _fileDialog.Draw();
-
-            TabletChrome.PopStyle();
             }
             finally
             {
                 fontPush?.Dispose();
+                // Always pop the tablet style, even when a screen's draw threw: the ImGui style
+                // stack is global, and a leftover push would restyle every later window in the
+                // game (other plugins included) with the tablet's colours/rounding.
+                if (stylePushed)
+                    TabletChrome.PopStyle();
             }
         }
-        else
+        }
+        finally
         {
+            // The window style vars/color are popped on EVERY path (Begin false included) and
+            // only after the window body ran: with ImGui a style push outlives Begin's push of
+            // the window's own style (that nested copy is popped at End), so popping before the
+            // body would have dropped the WindowBg transparency while the window was open.
             ImGui.PopStyleColor();
             ImGui.PopStyleVar(2);
+            if (windowOpen)
+                ImGui.End();
         }
-        ImGui.End();
+        // Belt and suspenders: never let a stray push from anything we drew stay behind.
+        TabletChrome.RestoreStyleDepth(baseColorDepth, baseVarDepth, "TabletPanel");
     }
 
     /// <summary>
@@ -498,11 +593,13 @@ public sealed class TabletPanel : IUiPanel
             var vp = ImGui.GetMainViewport();
             ImGui.SetNextWindowPos(new Vector2(vp.Pos.X + 24f, vp.Pos.Y + vp.Size.Y - h - 24f), ImGuiCond.Always);
         }
-        if (ImGui.Begin("Wardrobe Tablet Mini", flags))
+        var (miniColorDepth, miniVarDepth) = TabletChrome.StyleDepth();
+        var miniOpen = false;
+        try
         {
-            ImGui.PopStyleColor();
-            ImGui.PopStyleVar(2);
-
+        miniOpen = ImGui.Begin("Wardrobe Atelier Mini", flags);
+        if (miniOpen)
+        {
             var dl = ImGui.GetWindowDrawList();
             var p = ImGui.GetWindowPos();
             dl.AddRectFilled(p, p + new Vector2(w, h), ImGui.ColorConvertFloat4ToU32(TabletChrome.BezelColor), h * 0.5f);
@@ -552,12 +649,15 @@ public sealed class TabletPanel : IUiPanel
                 dl.AddRectFilled(ep, ep + new Vector2(expandW, eh), ImGui.ColorConvertFloat4ToU32(TabletChrome.RowHover), eh * 0.5f);
             dl.AddText(ep + new Vector2((expandW - ImGui.CalcTextSize("^").X) * 0.5f, (eh - lineH) * 0.5f), ImGui.ColorConvertFloat4ToU32(TabletChrome.Text), "^");
         }
-        else
+        }
+        finally
         {
             ImGui.PopStyleColor();
             ImGui.PopStyleVar(2);
+            if (miniOpen)
+                ImGui.End();
         }
-        ImGui.End();
+        TabletChrome.RestoreStyleDepth(miniColorDepth, miniVarDepth, "TabletPanel.Minimized");
     }
 
     private void DrawHeader(string title, bool back, float scale, bool registerDrag = true)
@@ -621,30 +721,27 @@ public sealed class TabletPanel : IUiPanel
         ImGui.SetCursorScreenPos(new Vector2(p.X, p.Y + h + 8f * scale));
     }
 
+    /// <summary>
+    /// Swap in the latest published mod snapshot from the bridge's watcher cache. Zero IPC in
+    /// the draw path: the watcher (background thread, ~2s ticks) reads Penumbra and metadata for
+    /// us, so the tablet never lags the game on list refresh. Rows are immutable records; toggle
+    /// handlers below still patch the local array optimistically (row with { Enabled = ... }).
+    /// </summary>
     private void RefreshIfStale()
     {
-        if (_mods is not null && (DateTime.UtcNow - _fetchedAt) < TimeSpan.FromSeconds(30))
+        var snapshot = TabletModCache.Latest;
+        if (snapshot is null)
+        {
+            // No snapshot yet (watcher hasn't ticked since Penumbra came up): keep drawing the
+            // previous list, or the Loading state — no synchronous IPC fallback, which is what
+            // used to stall the game.
             return;
-
-        try
-        {
-            var collection = _penumbra.ActiveCollection(_config.Collection);
-            var states = collection is { } c ? _penumbra.ModStates(c.Id) : new Dictionary<string, (bool, int)>();
-            var list = new List<ModEntry>();
-            foreach (var kv in _penumbra.ModList())
-            {
-                var dir = kv.Key;
-                var enabled = states.TryGetValue(dir, out var s) && s.Item1;
-                var meta = _meta.Get(dir);
-                list.Add(new ModEntry(dir, kv.Value, enabled, meta.Author, meta.Version, _folders.FolderOf(dir)));
-            }
-            list.Sort((a, b) => string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase));
-            _mods = list.ToArray();
-            _fetchedAt = DateTime.UtcNow;
         }
-        catch (Exception e)
+        if (!ReferenceEquals(snapshot, _modsSnapshotSeen))
         {
-            _log.Warning(e, "WardrobeBridge: tablet refresh failed");
+            _modsSnapshotSeen = snapshot;
+            _mods = snapshot.Select(r => new ModEntry(r.Directory, r.Name, r.Enabled, r.Author, r.Version, r.Folder)).ToArray();
+            _fetchedAt = DateTime.UtcNow;
         }
     }
 
@@ -708,7 +805,7 @@ public sealed class TabletPanel : IUiPanel
         }
         catch (Exception e)
         {
-            _log.Warning(e, "WardrobeBridge: could not load tablet wallpaper");
+            _log.Warning(e, "Atelier: could not load tablet wallpaper");
         }
     }
 
@@ -731,11 +828,16 @@ public sealed class TabletPanel : IUiPanel
     private void DrawHome(Vector2 contentSize, float scale)
     {
         var dl = ImGui.GetWindowDrawList();
-        var tileW = 84f * scale;
-        var tileH = 96f * scale;
-        var gap = 14f * scale;
-        var cols = Math.Max(1, (int)((contentSize.X + gap) / (tileW + gap)));
-        var rows = Math.Max(1, (int)((contentSize.Y + gap) / (tileH + gap)));
+        // Tile size/gap and grid caps come from the device shape (Phone: bigger tiles relative to
+        // the narrow screen, capped rows) — see DeviceLayout. The drag/snap math below is
+        // shape-agnostic and derives everything from these numbers.
+        var shape = DeviceLayout.Of((int)_config.Shape);
+        var tileSize = DeviceLayout.TileSize(shape, scale);
+        var tileW = tileSize.X;
+        var tileH = tileSize.Y;
+        var gap = DeviceLayout.TileGap(shape, scale);
+        var cols = DeviceLayout.GridCols(shape, scale, contentSize.X);
+        var rows = DeviceLayout.GridRows(shape, scale, contentSize.Y);
         var gridX = ImGui.GetCursorScreenPos().X + (contentSize.X - (cols * tileW + (cols - 1) * gap)) * 0.5f;
         var gridY = ImGui.GetCursorScreenPos().Y + 14f * scale;
 
@@ -755,7 +857,7 @@ public sealed class TabletPanel : IUiPanel
             }
         }
 
-        var iconS = 46f * scale;
+        var iconS = DeviceLayout.IconSize(shape, scale);
         var mouse = ImGui.GetIO().MousePos;
 
         foreach (var app in _apps!)
@@ -826,6 +928,7 @@ public sealed class TabletPanel : IUiPanel
             new() { Id = "settings", Label = "Settings", Glyph = "S", IconColor = TabletChrome.Surface, DefaultCol = 0, DefaultRow = 0, Col = _config.SettingsTileCol, Row = _config.SettingsTileRow },
             new() { Id = "aetherlens", Label = "AetherLens", Glyph = "A", IconColor = new Vector4(0.55f, 0.36f, 0.78f, 1f), DefaultCol = 1, DefaultRow = 0, Col = _config.AetherLensTileCol, Row = _config.AetherLensTileRow },
             new() { Id = "kupo", Label = "Kupo!", Glyph = "K", IconColor = new Vector4(0.30f, 0.55f, 0.36f, 1f), DefaultCol = 2, DefaultRow = 0, Col = _config.KupoTileCol, Row = _config.KupoTileRow },
+            new() { Id = "messages", Label = "Messages", Glyph = "M", IconColor = new Vector4(0.24f, 0.50f, 0.56f, 1f), DefaultCol = 0, DefaultRow = 1, Col = _config.MessagesTileCol, Row = _config.MessagesTileRow },
             new() { Id = "minimize", Label = "Minimize", Glyph = "-", IconColor = new Vector4(0.35f, 0.35f, 0.40f, 1f), DefaultCol = 3, DefaultRow = 0 },
         };
     }
@@ -854,6 +957,11 @@ public sealed class TabletPanel : IUiPanel
                 _config.KupoTileCol = app.Col;
                 _config.KupoTileRow = app.Row;
             }
+            else if (app.Id == "messages")
+            {
+                _config.MessagesTileCol = app.Col;
+                _config.MessagesTileRow = app.Row;
+            }
         }
         _config.Save(Plugin.PluginInterface);
     }
@@ -880,6 +988,10 @@ public sealed class TabletPanel : IUiPanel
         else if (id == "kupo")
         {
             _screen = Screen.Kupo;
+        }
+        else if (id == "messages")
+        {
+            _screen = Screen.Messages;
         }
         else if (id == "minimize")
         {
@@ -969,6 +1081,54 @@ public sealed class TabletPanel : IUiPanel
         }
         y = cardTop + cardH + 26f * scale;
 
+        // --- Section: Atelier ---
+        // The product name for the companion device (Wardrobe Atelier). Two rows, radio-style:
+        // the shape decides the base geometry (landscape tablet vs portrait phone) and the
+        // narrow-screen layouts that come with it.
+        y = DrawSettingsSection(dl, "Atelier", x, y, w, scale);
+        var shapeRows = new (string Title, string Sub, DeviceShape Shape)[] {
+            ("Tablet", "Landscape — the classic layout", DeviceShape.Tablet),
+            ("Phone", "Portrait — narrow phone-style screens", DeviceShape.Phone),
+        };
+        var shapeCardH = shapeRows.Length * rowH + 8f * scale;
+        dl.AddRectFilled(new Vector2(x, y), new Vector2(x + w, y + shapeCardH), TabletChrome.GuiColor(TabletChrome.Surface), 16f * scale);
+        for (var i = 0; i < shapeRows.Length; i++)
+        {
+            var ry = y + 4f * scale + i * rowH;
+            ImGui.SetCursorScreenPos(new Vector2(x + 8f * scale, ry));
+            var hit = ImGui.InvisibleButton($"##settings-shape-{i}", new Vector2(w - 16f * scale, rowH));
+            if (ImGui.IsItemHovered())
+                dl.AddRectFilled(new Vector2(x + 8f * scale, ry), new Vector2(x + w - 8f * scale, ry + rowH), TabletChrome.GuiColor(TabletChrome.RowHover), 12f * scale);
+            var selected = _config.Shape == shapeRows[i].Shape;
+            dl.AddText(new Vector2(x + 24f * scale, ry + 9f * scale), TabletChrome.GuiColor(TabletChrome.Text), shapeRows[i].Title);
+            // Same ellipsis rule as the Appearance rows: at the phone width the subtitle has to
+            // fit between the text's left inset and the radio dot on the right.
+            var shapeSub = shapeRows[i].Sub;
+            var shapeSubMaxW = w - 24f * scale - 44f * scale;
+            while (shapeSub.Length > 4 && ImGui.CalcTextSize(shapeSub).X > shapeSubMaxW)
+                shapeSub = shapeSub[..^4] + "...";
+            dl.AddText(new Vector2(x + 24f * scale, ry + 32f * scale), TabletChrome.GuiColor(TabletChrome.Muted), shapeSub);
+            // Radio dot on the right: filled ring when selected, hollow circle otherwise.
+            var dotC = new Vector2(x + w - 32f * scale, ry + rowH * 0.5f);
+            if (selected)
+            {
+                dl.AddCircleFilled(dotC, 8f * scale, TabletChrome.GuiColor(TabletChrome.Accent));
+                dl.AddCircle(dotC, 8f * scale, ImGui.ColorConvertFloat4ToU32(TabletChrome.Surface), 0, 2f * scale);
+            }
+            else
+            {
+                dl.AddCircle(dotC, 8f * scale, TabletChrome.GuiColor(TabletChrome.Track), 0, 2f * scale);
+            }
+            if (i < shapeRows.Length - 1)
+                dl.AddLine(new Vector2(x + 24f * scale, ry + rowH), new Vector2(x + w - 24f * scale, ry + rowH), TabletChrome.GuiColor(TabletChrome.Track), 1f);
+            if (hit && !selected)
+            {
+                _config.Shape = shapeRows[i].Shape;
+                _config.Save(Plugin.PluginInterface);
+            }
+        }
+        y += shapeCardH + 26f * scale;
+
         // --- Section: Mod settings ---
         y = DrawSettingsSection(dl, "Mod settings", x, y, w, scale);
         var modRowH = 56f * scale;
@@ -1022,73 +1182,19 @@ public sealed class TabletPanel : IUiPanel
         y += clockCardH + 26f * scale;
 
         // --- Section: Size ---
-        // The slider lives inline in the settings menu now (no pop-out). It is anchored to a
-        // fixed screen position while dragging so it doesn't jump when the tablet resizes under
-        // the cursor.
-        y = DrawSettingsSection(dl, "Size", x, y, w, scale);
-        var sizeCardH = 92f * scale;
-        var sizeMin = TabletBaseSize * 0.6f;
-        var sizeMax = TabletBaseSize * 1.25f;
-        // While dragging, keep the card at the screen position where the drag began so it does
-        // not jump around as the tablet (and its scale) changes underneath the cursor.
-        var sMin = _resizeDragging && _resizeAnchor.X > 0f ? _resizeAnchor : new Vector2(x, y);
-        var sMax = sMin + new Vector2(w, sizeCardH);
-        dl.AddRectFilled(sMin, sMax, TabletChrome.GuiColor(TabletChrome.Surface), 16f * scale);
-        dl.AddText(new Vector2(sMin.X + 24f * scale, sMin.Y + 10f * scale), TabletChrome.GuiColor(TabletChrome.Text), "Tablet size");
-        var sizePctText = $"{MathF.Round(_config.TabletSize / TabletBaseSize * 100f)}%";
-        var sizePctW = ImGui.CalcTextSize(sizePctText).X;
-        dl.AddText(new Vector2(sMax.X - 24f * scale - sizePctW, sMin.Y + 10f * scale), TabletChrome.GuiColor(TabletChrome.Muted), sizePctText);
-
-        var sTrackX0 = sMin.X + 24f * scale;
-        var sTrackX1 = sMax.X - 24f * scale;
-        var sTrackY = sMin.Y + 56f * scale;
-        var sAccent = ImGui.ColorConvertFloat4ToU32(TabletChrome.Accent);
-        var sTrack = ImGui.ColorConvertFloat4ToU32(TabletChrome.Track);
-        dl.AddRectFilled(new Vector2(sTrackX0, sTrackY - 2f * scale), new Vector2(sTrackX1, sTrackY + 2f * scale), sTrack, 2f * scale);
-        var sT = Math.Clamp((_config.TabletSize - sizeMin) / (sizeMax - sizeMin), 0f, 1f);
-        var sKnobX = sTrackX0 + (sTrackX1 - sTrackX0) * sT;
-        dl.AddRectFilled(new Vector2(sTrackX0, sTrackY - 2f * scale), new Vector2(sKnobX, sTrackY + 2f * scale), sAccent, 2f * scale);
-        dl.AddCircleFilled(new Vector2(sKnobX, sTrackY), 8f * scale, sAccent);
-        dl.AddCircle(new Vector2(sKnobX, sTrackY), 8f * scale, ImGui.ColorConvertFloat4ToU32(TabletChrome.Surface), 0, 2f * scale);
-
-        // Hit-test the track in screen space (the card stays where the drag began, even as the
-        // tablet resizes around it).
-        var sMouse = ImGui.GetIO().MousePos;
-        var overTRack = sMouse.X >= sTrackX0 - 8f * scale && sMouse.X <= sTrackX1 + 8f * scale &&
-                        sMouse.Y >= sTrackY - 14f * scale && sMouse.Y <= sTrackY + 14f * scale;
-        if (overTRack && ImGui.IsMouseClicked(ImGuiMouseButton.Left))
-        {
-            _resizeDragging = true;
-            _resizeAnchor = sMin;
-        }
-        if (!ImGui.IsMouseDown(ImGuiMouseButton.Left))
-        {
-            _resizeDragging = false;
-            _resizeAnchor = default;
-        }
-        if (_resizeDragging)
-        {
-            var mx = Math.Clamp(sMouse.X, sTrackX0, sTrackX1);
-            var nt = (mx - sTrackX0) / (sTrackX1 - sTrackX0);
-            var nextSize = Math.Clamp(sizeMin + nt * (sizeMax - sizeMin), sizeMin, sizeMax);
-            if (MathF.Abs(nextSize - _config.TabletSize) > 0.0001f)
-            {
-                // Keep the top-left of the tablet where it is: resizing grows/shrinks downward
-                // and rightward from the anchored top-left corner.
-                if (_config.TabletPosX < 0f) _config.TabletPosX = _lastTabletTop.X;
-                if (_config.TabletPosY < 0f) _config.TabletPosY = _lastTabletTop.Y;
-                _config.TabletSize = nextSize;
-                _config.Save(Plugin.PluginInterface);
-            }
-        }
-        y += sizeCardH + 26f * scale;
+        // REMOVED: the free size slider. Scaling the whole UI down shrank text without
+        // re-laying-out anything, so at smaller sizes the UI looked cramped and the font stopped
+        // matching the layout. Size is now purely the shape choice (Tablet/Phone), each drawn at
+        // its fixed design size where every constant was tuned. `TabletSize` remains in the
+        // config for save compatibility but is no longer user-adjustable.
+        y += 26f * scale;
 
         // --- Section: About ---
         y = DrawSettingsSection(dl, "About", x, y, w, scale);
         var aboutH = rowH + 8f * scale;
         dl.AddRectFilled(new Vector2(x, y), new Vector2(x + w, y + aboutH), TabletChrome.GuiColor(TabletChrome.Surface), 16f * scale);
         var lh = ImGui.GetTextLineHeight();
-        dl.AddText(new Vector2(x + 24f * scale, y + 4f * scale + (rowH - lh) * 0.5f), TabletChrome.GuiColor(TabletChrome.Text), "Wardrobe Bridge");
+        dl.AddText(new Vector2(x + 24f * scale, y + 4f * scale + (rowH - lh) * 0.5f), TabletChrome.GuiColor(TabletChrome.Text), "Wardrobe Atelier");
         var ver = typeof(Plugin).Assembly.GetName().Version?.ToString(3) ?? "?";
         var vs = ImGui.CalcTextSize(ver);
         dl.AddText(new Vector2(x + w - 24f * scale - vs.X, y + 4f * scale + (rowH - lh) * 0.5f), TabletChrome.GuiColor(TabletChrome.Muted), ver);
@@ -1444,6 +1550,7 @@ public sealed class TabletPanel : IUiPanel
         ImGui.SetNextWindowSize(new Vector2(fullW, MathF.Max(1f, height + 4f)), ImGuiCond.Always);
         var drawerFlags = ImGuiWindowFlags.NoDecoration | ImGuiWindowFlags.NoBackground | ImGuiWindowFlags.NoSavedSettings
                           | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse;
+        var (drawerColorDepth, drawerVarDepth) = TabletChrome.StyleDepth();
         ImGui.Begin("##drawer-sheet", drawerFlags);
         try
         {
@@ -1493,6 +1600,10 @@ public sealed class TabletPanel : IUiPanel
             if (!active)
             {
                 ImGui.EndChild();
+                // Unwind the pushes above before returning (the drawer window is left open for
+                // the finally below to End + pop its WindowPadding).
+                ImGui.PopStyleColor();
+                ImGui.PopClipRect();
                 return;
             }
 
@@ -1582,6 +1693,7 @@ public sealed class TabletPanel : IUiPanel
             ImGui.End();
             ImGui.PopStyleVar();
         }
+        TabletChrome.RestoreStyleDepth(drawerColorDepth, drawerVarDepth, "TabletPanel.Drawer");
     }
 
     /// <summary>

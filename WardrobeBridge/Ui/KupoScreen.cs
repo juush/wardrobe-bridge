@@ -137,14 +137,80 @@ internal static class KupoActions
 }
 
 /// <summary>
-/// The Kupo! app: text posts in three tabs (Following, Community, Trending), long rounded cards in a
-/// scrolling list with the author's profile picture, a relative age ("5m", "3h", "2d") and like /
-/// comment buttons. Commenting opens the bottom compose bar; the Post button sits bottom-left and
-/// fades in/out when there is something to send. A newly posted item expands at the top of the
-/// list, pushing the older cards down.
+/// The Kupo! app: a flat feed of text posts in three tabs (Following / Community / Trending).
+/// One design system drives everything below (see the constants block): a 4-px grid at the
+/// tablet scale, one type scale, one radius scale, one easing family.
+///
+/// Composition, top to bottom: a single top bar with the "Kupo!" wordmark on the left and the
+/// three tabs right-of-centre (sliding accent underline measured to the label), one full-width
+/// hairline, the scrolling feed (avatar column + indented text column, quiet glyph+count
+/// actions), and the compose layer: a rounded input bar docked to the bottom of the content
+/// area that slides up when the round FAB is toggled. Tapping a row opens the post modal
+/// (centred card, right-half expanded variant) with its comment input docked at the bottom.
+///
+/// Interaction rule: every clickable is an InvisibleButton placed with SetCursorScreenPos, all
+/// overlays live in their own transparent child windows created after the feed child (ImGui
+/// draws a parent's draw list before its children's, so the overlays paint on top and own the
+/// mouse over their rects), and every style push is unwound through a try/finally plus the
+/// StyleDepth restore guard.
 /// </summary>
 internal sealed class KupoScreen
 {
+    // =====================================================================================
+    // DESIGN SYSTEM — the only numbers the renderer is allowed to use.
+    // =====================================================================================
+
+    // Grid: one unit = 4 px at scale. Margins are 2 units, row gaps 1 unit, section padding 2.
+    private const float UnitPx = 4f;
+    private const float MarginUnits = 2f;      // page side/bottom margin
+    private const float GapUnits = 1f;         // gap between stacked pieces
+    private const float SectionPadUnits = 2f;  // padding inside panels / cards
+
+    // Type scale: line-height factors on the scaled font's line height. Author line and titles
+    // are full (1.0); post bodies and comments read at 0.95; meta (ages, counts, hints) at 0.65.
+    private const float TitleLine = 1.0f;
+    private const float BodyLine = 0.95f;
+    private const float MetaLine = 0.65f;
+    private const float BodyAdvance = 1.18f;    // wrapped body line advance relative to BodyLine
+    private const float MetaAlpha = 0.60f;      // muted-role alpha for meta text
+
+    // Radii: panels 12, controls 9, pills = height/2.
+    private const float PanelRadiusPx = 12f;
+    private const float ControlRadiusPx = 9f;
+    private const float PillFactor = 0.5f;
+
+    // Chrome heights.
+    private const float BarHeightPx = 40f;     // top bar (wordmark + tabs in one row, hairline under)
+    private const float RowMinHeightPx = 64f;  // feed row minimum
+    private const float UnderlinePx = 2.5f;    // active tab underline thickness
+    private const float ComposeBarHeightPx = 36f;
+    private const float ComposeFabPx = 38f;
+    private const float AvatarPx = 30f;
+    private const float ActionHitPx = 26f;     // clickable height of the quiet glyph+count actions
+    private const float HeartPx = 15f;
+    private const float ClosePx = 26f;
+    private const float ExpandPx = 26f;
+
+    // Hairline thickness (rules, dividers, control outlines).
+    private const float HairlinePx = 1f;
+
+    // Animation family: t² only. Durations in seconds.
+    private const float MicroSeconds = 0.15f;   // underline, label lift, hover wash
+    private const float StandardSeconds = 0.30f; // tab slide, compose bar, hover fades, modal
+    private const float SlowSeconds = 0.45f;    // newly posted row glide
+    private const float LikePulseCap = 0.2f;    // heart pop scale (1 + cap)
+
+    // Fill alphas (derived locally from theme colours; the shared palette stays untouched).
+    private const float GlassAlpha = 0.85f;     // compose bar / modal card surface
+    private const float HairlineAlpha = 0.50f;  // faint Track rule
+    private const float RowHoverAlpha = 0.55f;  // row hover wash
+    private const float BackdropAlpha = 0.69f;  // modal dim (0xB0)
+    private const float EmptyIconAlpha = 0.22f;
+
+    // =====================================================================================
+    // State
+    // =====================================================================================
+
     private readonly ITextureProvider _textures;
     private readonly IPluginLog _log;
     private readonly System.Net.Http.HttpClient _http = WardrobeBridge.Security.RemoteFetch.NewClient(TimeSpan.FromSeconds(15));
@@ -154,24 +220,97 @@ internal sealed class KupoScreen
     private ISharedImmediateTexture? _likeIcon;
     private bool _likeIconTried;
 
+    // Per-post presentation state, keyed by post Id and pruned whenever the post leaves the feed.
+    private readonly Dictionary<string, float> _rowHoverT = new(StringComparer.Ordinal);   // hover wash 0..1
+    private readonly Dictionary<string, float> _likePulseT = new(StringComparer.Ordinal);  // heart pulse 0..1
+
     private int _tab; // 0 = Following, 1 = Community, 2 = Trending
+    private float _underlineT; // underline position in tab-index units (0..2), eased for display
+    private bool _underlineInit;
+    private readonly float[] _tabFade = { 0f, 0f, 0f }; // per-tab label activation fade 0..1
     private string _draft = string.Empty;
     private string? _replyPostId;
     private string? _replyAuthor;
     private bool _composeOpen;
     private float _composeT;
+    private float _sendT; // send pill disabled->enabled crossfade 0..1
     private string? _openPostId;
     private bool _postModalExpanded;
+    private float _modalT; // post modal entrance 0..1
+    private float _fabPressT; // FAB pressed scale 0..1
+    private string? _hoverPostId;
     private string? _glideId;
     private float _glideT;
     private float _scrollToTop;
     private DateTime _lastPull = DateTime.MinValue;
+
+    // Tab labels live in one place so the layout and the hit targets measure the same strings.
+    private static readonly string[] TabNames = { "Following", "Community", "Trending" };
+    private const string Wordmark = "Kupo!";
+    private const string EmptyTitle = "No posts from people you follow yet.";
 
     public KupoScreen(ITextureProvider textures, IPluginLog log, Configuration config)
     {
         _textures = textures;
         _log = log;
         _config = config;
+    }
+
+    // =====================================================================================
+    // Scale helpers — every measurement below comes from the constants above.
+    // =====================================================================================
+
+    /// <summary>One grid unit at the tablet scale.</summary>
+    private static float U(float scale) => UnitPx * scale;
+    private static float Margin(float scale) => MarginUnits * U(scale);
+    private static float Gap(float scale) => GapUnits * U(scale);
+    private static float SectionPad(float scale) => SectionPadUnits * U(scale);
+    private static float PanelRadius(float scale) => PanelRadiusPx * scale;
+    private static float ControlRadius(float scale) => ControlRadiusPx * scale;
+    private static float PillRadius(float height) => height * PillFactor;
+
+    /// <summary>Line height of a type-scale row: factor × the current font's text line height.</summary>
+    private static float LineH(float factor) => ImGui.GetTextLineHeight() * factor;
+
+    /// <summary>Truthy blend of two colours (alpha included) — used for the muted↔text lifts and
+    /// the send pill's disabled→enabled crossfade.</summary>
+    private static Vector4 Blend(Vector4 a, Vector4 b, float t)
+    {
+        t = Math.Clamp(t, 0f, 1f);
+        return new(a.X + (b.X - a.X) * t, a.Y + (b.Y - a.Y) * t, a.Z + (b.Z - a.Z) * t, a.W + (b.W - a.W) * t);
+    }
+
+    /// <summary>Meta-role colour: the theme's Text at the meta alpha, or the palette's own Muted
+    /// when a theme supplies one below that (meets the lower alpha so meta text never reads loud).</summary>
+    private static Vector4 MetaColor()
+    {
+        var m = TabletChrome.Muted;
+        var t = TabletChrome.Text;
+        return m.W < MetaAlpha ? new Vector4(t.X, t.Y, t.Z, MetaAlpha) : m;
+    }
+
+    private static Vector4 TextColor() => TabletChrome.Text;
+    private static Vector4 AccentColor() => TabletChrome.Accent;
+    private static Vector4 TrackColor() => TabletChrome.Track;
+    private static Vector4 SurfaceColor() => TabletChrome.Surface;
+    private static Vector4 RowHoverColor() => TabletChrome.RowHover;
+
+    private static uint Col(Vector4 c) => TabletChrome.GuiColor(c);
+    private static uint ACol(Vector4 c, float alpha) => TabletChrome.GuiColor(TabletChrome.WithAlpha(c, alpha));
+
+    /// <summary>Advances a 0..1 timer toward its target, linear in time (the caller applies t²).</summary>
+    private static float Approach(float t, float target, float dt, float duration)
+    {
+        if (t < target) return MathF.Min(target, t + dt / duration);
+        if (t > target) return MathF.Max(target, t - dt / duration);
+        return t;
+    }
+
+    /// <summary>The animation family's easing: t² on the way in (the only curve in this app).</summary>
+    private static float EaseIn(float t)
+    {
+        t = Math.Clamp(t, 0f, 1f);
+        return t * t;
     }
 
     private static string AuthorOf(KupoPost p)
@@ -191,11 +330,32 @@ internal sealed class KupoScreen
         return $"{(int)ago.TotalDays}d";
     }
 
-    /// <summary>Draws the Like heart (the desktop app's 24x24 heart path, scaled to size): filled
-    /// when liked, an outline otherwise.</summary>
-    private static void DrawHeart(ImDrawListPtr dl, Vector2 min, float size, uint col, bool filled)
+    /// <summary>Drops the per-post animation state for posts that are no longer in any feed tab
+    /// (keeps the dictionaries bounded as the app pushes fresh feeds).</summary>
+    private void PruneFeedState(KupoPost[] following, KupoPost[] community, KupoPost[] trending)
     {
-        // Heart path from the app (lucide Heart, 24x24 viewBox), scaled into min..min+size.
+        var live = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var list in new[] { following, community, trending })
+            foreach (var p in list) live.Add(p.Id);
+        if (live.Count == 0) return;
+        var gone = new List<string>();
+        foreach (var id in _rowHoverT.Keys) if (!live.Contains(id)) gone.Add(id);
+        foreach (var id in _likePulseT.Keys) if (!live.Contains(id)) gone.Add(id);
+        foreach (var id in gone)
+        {
+            _rowHoverT.Remove(id);
+            _likePulseT.Remove(id);
+        }
+    }
+
+    // =====================================================================================
+    // Glyph + asset helpers
+    // =====================================================================================
+
+    /// <summary>Draws the Like heart (the desktop app's 24x24 heart path, scaled to size): filled
+    /// when liked, an outline otherwise. `pop` scales the glyph around its centre (1 = normal).</summary>
+    private static void DrawHeart(ImDrawListPtr dl, Vector2 min, float size, uint col, bool filled, float pop = 1f)
+    {
         ReadOnlySpan<(float X, float Y)> pts = stackalloc (float, float)[]
         {
             (19f, 14f), (20.49f, 12.54f), (22f, 10.79f), (22f, 8.5f),
@@ -206,29 +366,61 @@ internal sealed class KupoScreen
             (2f, 10.79f), (3.51f, 12.54f), (5f, 14f),
             (12f, 21f),
         };
-        var sc = size / 24f;
+        var popSc = size * pop / 24f;
+        var anchor = min + new Vector2(size * 0.5f, size * 0.6f);
+        Vector2 Pt(float x, float y) => anchor + new Vector2((x - 12f) * popSc, (y - 14.4f) * popSc);
         if (filled)
         {
-            // Filled: two lobe circles + a convex body polygon (the path is concave at the top
-            // notch, and this build of ImGui has no concave fill).
-            var r = 5.5f * sc;
-            dl.AddCircleFilled(min + new Vector2(7.5f * sc, 8.5f * sc), r, col, 20);
-            dl.AddCircleFilled(min + new Vector2(16.5f * sc, 8.5f * sc), r, col, 20);
+            // Filled: two lobe circles + a convex body polygon (this build of ImGui has no
+            // concave fill, and the path is concave at the top notch).
+            var r = 5.5f * popSc;
+            dl.AddCircleFilled(Pt(7.5f, 8.5f), r, col, 20);
+            dl.AddCircleFilled(Pt(16.5f, 8.5f), r, col, 20);
             var body = new Vector2[]
             {
-                min + new Vector2(7.5f * sc, 8.5f * sc),
-                min + new Vector2(16.5f * sc, 8.5f * sc),
-                min + new Vector2(19f * sc, 14f * sc),
-                min + new Vector2(12f * sc, 21f * sc),
-                min + new Vector2(5f * sc, 14f * sc),
+                Pt(7.5f, 8.5f),
+                Pt(16.5f, 8.5f),
+                Pt(19f, 14f),
+                Pt(12f, 21f),
+                Pt(5f, 14f),
             };
             dl.AddConvexPolyFilled(ref body[0], body.Length, col);
             return;
         }
         var path = new Vector2[pts.Length];
         for (var i = 0; i < pts.Length; i++)
-            path[i] = min + new Vector2(pts[i].X * sc, pts[i].Y * sc);
-        dl.AddPolyline(ref path[0], path.Length, col, ImDrawFlags.Closed, MathF.Max(1.5f, 2f * sc));
+            path[i] = Pt(pts[i].X, pts[i].Y);
+        dl.AddPolyline(ref path[0], path.Length, col, ImDrawFlags.Closed, MathF.Max(1.5f, 2f * popSc));
+    }
+
+    /// <summary>An X glyph drawn from two lines inside the box at min + size (the close control).</summary>
+    private static void DrawX(ImDrawListPtr dl, Vector2 min, float size, uint col, float thickness)
+    {
+        var half = size * 0.5f;
+        var c = min + new Vector2(half, half);
+        var r = size * 0.19f;
+        dl.AddLine(new Vector2(c.X - r, c.Y - r), new Vector2(c.X + r, c.Y + r), col, thickness);
+        dl.AddLine(new Vector2(c.X - r, c.Y + r), new Vector2(c.X + r, c.Y - r), col, thickness);
+    }
+
+    /// <summary>Round avatar disc: cover-cropped image with a hairline ring for definition over
+    /// busy wallpapers, or a Track disc with the author's initial when there is no image.</summary>
+    private void DrawAvatar(ImDrawListPtr dl, KupoPost post, string author, Vector2 ap, float avatarS, float scale)
+    {
+        var tex = AvatarFor(post.AvatarUrl)?.GetWrapOrDefault();
+        if (tex is not null && tex.Width > 0 && tex.Height > 0)
+        {
+            var uv = CoverUv(tex.Width, tex.Height);
+            dl.AddImageRounded(tex.Handle, ap, ap + new Vector2(avatarS, avatarS), uv.Item1, uv.Item2, 0xFFFFFFFFu, avatarS * 0.5f);
+        }
+        else
+        {
+            dl.AddCircleFilled(ap + new Vector2(avatarS, avatarS) * 0.5f, avatarS * 0.5f, Col(TrackColor()));
+            var initial = string.IsNullOrEmpty(author) ? "?" : author.Substring(0, 1).ToUpperInvariant();
+            var iw = ImGui.CalcTextSize(initial).X;
+            dl.AddText(ap + new Vector2((avatarS - iw) * 0.5f, (avatarS - ImGui.GetTextLineHeight()) * 0.5f), Col(TextColor()), initial);
+        }
+        dl.AddCircle(ap + new Vector2(avatarS, avatarS) * 0.5f, avatarS * 0.5f, ACol(TrackColor(), 0.9f), 32, HairlinePx * scale);
     }
 
     /// <summary>The Kupo! icon (cat with a red balloon): bundled as an embedded resource
@@ -305,6 +497,114 @@ internal sealed class KupoScreen
         }
     }
 
+    // =====================================================================================
+    // Geometry: the layout is computed once per frame from the content rect, then painted.
+    // =====================================================================================
+
+    /// <summary>The tab cells: label widths measured once, padded by one unit on each side so the
+    /// underline spans the label plus its padding exactly. Tabs sit right-of-centre in the bar.</summary>
+    private readonly struct TabGeometry
+    {
+        public readonly int Count;
+        public readonly float[] CellX;   // absolute x of each cell's left edge
+        public readonly float[] LabelW;  // text width of each label
+        public readonly float Pad;       // horizontal padding inside a cell
+        public readonly float BarY;
+        public readonly float BarH;
+        public readonly float UnderlineY;
+
+        public TabGeometry(float[] cellX, float[] labelW, float pad, float barY, float barH, float underlineY)
+        {
+            Count = cellX.Length;
+            CellX = cellX;
+            LabelW = labelW;
+            Pad = pad;
+            BarY = barY;
+            BarH = barH;
+            UnderlineY = underlineY;
+        }
+
+        /// <summary>Non-uniform cells: each cell is its own label plus one pad per side.</summary>
+        public float CellWidth(int i) => LabelW[i] + Pad * 2f;
+
+        /// <summary>The underline rect for a fractional tab position (0..count-1): x slides and
+        /// the width morphs between the two neighbouring labels' measured widths.</summary>
+        public (float X, float W) UnderlineAt(float pos)
+        {
+            pos = Math.Clamp(pos, 0f, Count - 1f);
+            var from = (int)MathF.Floor(pos);
+            var to = Math.Min(Count - 1, from + 1);
+            var frac = pos - from;
+            var x0 = CellX[from] + Pad;
+            var x1 = CellX[to] + Pad;
+            var w0 = LabelW[from];
+            var w1 = LabelW[to];
+            return (x0 + (x1 - x0) * frac, w0 + (w1 - w0) * frac);
+        }
+    }
+
+    private static TabGeometry MeasureTabs(Vector2 contentPos, float contentWidth, float scale)
+    {
+        var barY = contentPos.Y;
+        var barH = BarHeightPx * scale;
+        var labelW = new float[TabNames.Length];
+        for (var i = 0; i < TabNames.Length; i++)
+            labelW[i] = ImGui.CalcTextSize(TabNames[i]).X;
+        var pad = U(scale);                          // label + one unit of padding each side
+        var gap = Gap(scale) * 2f;                   // two units between cells: labels must not crowd
+        // Non-uniform cells: each cell fits its own label (no averaging — averaging is what made
+        // "Community" and "Trending" collide on the narrow phone width).
+        var total = labelW.Sum() + pad * 2f * TabNames.Length + gap * (TabNames.Length - 1);
+        // Tabs start at the left margin and spread across the whole bar.
+        var brandEnd = contentPos.X + Margin(scale);
+        var availStart = brandEnd;
+        var availEnd = contentPos.X + contentWidth - Margin(scale);
+        // If the labels can't fit even edge-to-edge, shrink the inter-cell padding first, then
+        // the per-cell padding, so labels never overlap at the narrowest width.
+        var shrinkSteps = 0;
+        while (total > availEnd - availStart && shrinkSteps < 3)
+        {
+            if (gap > 0f) { gap = MathF.Max(0f, gap - U(scale)); shrinkSteps++; continue; }
+            if (pad > 0f) { pad = MathF.Max(0f, pad - U(scale) * 0.5f); shrinkSteps++; continue; }
+            break;
+        }
+        var cursor = availStart;
+        var cellX = new float[TabNames.Length];
+        for (var i = 0; i < TabNames.Length; i++)
+        {
+            cellX[i] = cursor;
+            cursor += labelW[i] + pad * 2f + gap;
+        }
+        // Underline sits on the bar hairline: the bar's bottom edge is at barY + barH, the rule
+        // is drawn just inside it and the 2.5px accent bar is centred on the row's baseline.
+        var underlineY = barY + barH - UnderlinePx * scale;
+        return new TabGeometry(cellX, labelW, pad, barY, barH, underlineY);
+    }
+
+    /// <summary>The feed row column geometry shared by the row painter and the empty state.</summary>
+    private readonly struct FeedColumns
+    {
+        public readonly float RowPadX, RowPadY, AvatarS, AvatarGap, TextX, TextW, ActionH;
+        public readonly float ItemMinX, ItemMaxX;
+
+        public FeedColumns(float contentPosX, float contentWidth, float scale)
+        {
+            RowPadX = Margin(scale);
+            RowPadY = SectionPad(scale);
+            AvatarS = AvatarPx * scale;
+            AvatarGap = Gap(scale);
+            TextX = RowPadX + AvatarS + AvatarGap;
+            TextW = MathF.Max(U(scale) * 10f, contentWidth - TextX - RowPadX);
+            ActionH = ActionHitPx * scale;
+            ItemMinX = contentPosX;
+            ItemMaxX = contentPosX + contentWidth;
+        }
+    }
+
+    // =====================================================================================
+    // Draw — the frame
+    // =====================================================================================
+
     public void Draw(Vector2 contentPos, Vector2 contentSize, float scale)
     {
         if (KupoFeed.Get(0).Length == 0 && KupoFeed.Get(1).Length == 0 && (DateTime.UtcNow - _lastPull).TotalSeconds > 10)
@@ -312,377 +612,658 @@ internal sealed class KupoScreen
             _lastPull = DateTime.UtcNow;
             PullFeedFromBridge();
         }
+        PruneFeedState(KupoFeed.Get(0), KupoFeed.Get(1), KupoFeed.Get(2));
 
         var dl = ImGui.GetWindowDrawList();
-        var tabsH = 30f * scale;
-        var x = contentPos.X;
-        var y = contentPos.Y;
         var dt = ImGui.GetIO().DeltaTime;
         var bottomY = contentPos.Y + contentSize.Y;
+        var rightX = contentPos.X + contentSize.X;
 
-        // Tabs: Following / Community / Trending, centred across the app width, with the "Kupo!"
-        // compose button (text label) at the top-left. Tapping it reveals the compose bar, which
-        // fades in (same t² curve as the notification bubble) from the bottom edge.
-        var btnH = 26f * scale;
-        var postLabel = "Kupo!";
-        var btnW = ImGui.CalcTextSize(postLabel).X + 16f * scale;
-        var btnP = new Vector2(x + 2f * scale, y + 2f * scale);
-        ImGui.SetCursorScreenPos(btnP);
-        if (ImGui.InvisibleButton("##kupo-post-toggle", new Vector2(btnW, btnH)))
-        {
-            _composeOpen = !_composeOpen;
-            if (!_composeOpen)
-            {
-                _replyPostId = null;
-                _replyAuthor = null;
-            }
-        }
-        var btnHover = ImGui.IsItemHovered();
-        dl.AddRectFilled(btnP, btnP + new Vector2(btnW, btnH), ImGui.ColorConvertFloat4ToU32(btnHover ? TabletChrome.Accent : TabletChrome.AccentDim), 8f * scale);
-        var plW = ImGui.CalcTextSize(postLabel).X;
-        dl.AddText(new Vector2(btnP.X + (btnW - plW) * 0.5f, btnP.Y + (btnH - ImGui.GetTextLineHeight()) * 0.5f), ImGui.ColorConvertFloat4ToU32(TabletChrome.Text), postLabel);
+        // ---- Top bar: wordmark left, tabs right-of-centre, one hairline beneath -------------
+        var tabs = MeasureTabs(contentPos, contentSize.X, scale);
+        DrawTopBar(dl, tabs, contentPos, contentSize, scale, dt);
 
-        // Compose bubble fade animation (t² curve, same duration as the notification bubble).
+        // ---- Compose layer geometry (docked bar + FAB), computed before the list so the list can
+        // reserve the bottom inset it needs while the bar is open.
         var composeTarget = _composeOpen ? 1f : 0f;
-        if (_composeT < composeTarget) _composeT = MathF.Min(composeTarget, _composeT + dt / 0.38f);
-        else if (_composeT > composeTarget) _composeT = MathF.Max(composeTarget, _composeT - dt / 0.38f);
+        _composeT = Approach(_composeT, composeTarget, dt, StandardSeconds);
+        var fabD = ComposeFabPx * scale;
+        var barH = ComposeBarHeightPx * scale;
+        var barMargin = Margin(scale);
+        var barGap = Gap(scale);
+        var fabInset = MathF.Max(barMargin, U(scale) * 3f); // FAB sits clear of the corner so its full rim shows
+        var barW = contentSize.X - barMargin * 2f;
+        var barP = ComputeComposeBarPos(contentPos, contentSize, scale);
+        var fabOpen = new Vector2(rightX - fabD - fabInset, bottomY - fabInset - barMargin - barH - barGap - fabD);
+        var fabClosed = new Vector2(rightX - fabD - fabInset, bottomY - fabD - fabInset);
+        var fabP = Vector2.Lerp(fabClosed, fabOpen, EaseIn(_composeT));
 
-        // Tab strip: Following / Community / Trending, centred across the app width.
-        string[] names = { "Following", "Community", "Trending" };
-        var tabGap = 6f * scale;
-        var totalW = 0f;
-        for (var i = 0; i < names.Length; i++)
-            totalW += ImGui.CalcTextSize(names[i]).X + 20f * scale;
-        totalW += tabGap * (names.Length - 1);
-        var tx = x + MathF.Max(0f, (contentSize.X - totalW) * 0.5f);
-        for (var i = 0; i < names.Length; i++)
-        {
-            var tw = ImGui.CalcTextSize(names[i]).X + 20f * scale;
-            var tp = new Vector2(tx, y + 2f * scale);
-            ImGui.SetCursorScreenPos(tp);
-            if (ImGui.InvisibleButton($"##kupo-tab-{i}", new Vector2(tw, tabsH - 4f * scale)))
-                _tab = i;
-            var hovered = ImGui.IsItemHovered();
-            var active = _tab == i;
-            dl.AddRectFilled(tp, tp + new Vector2(tw, tabsH - 4f * scale),
-                ImGui.ColorConvertFloat4ToU32(active ? TabletChrome.Accent : hovered ? TabletChrome.RowHover : TabletChrome.Surface), 8f * scale);
-            dl.AddText(new Vector2(tp.X + 10f * scale, tp.Y + (tabsH - 4f * scale - ImGui.GetTextLineHeight()) * 0.5f),
-                ImGui.ColorConvertFloat4ToU32(active ? TabletChrome.Body : TabletChrome.Text), names[i]);
-            tx += tw + tabGap;
-        }
+        // ---- The open post + modal geometry: the modal owns the interaction when it is up.
+        var posts = KupoFeed.Get(_tab);
+        var modalPost = _openPostId is not null ? posts.FirstOrDefault(p => p.Id == _openPostId) : null;
 
-        // Card list (scrollable), below the tabs, down to the bottom of the app.
-        var listY = y + tabsH + 4f * scale;
-        var listH = MathF.Max(20f, bottomY - listY - 4f * scale);
-        ImGui.SetCursorScreenPos(new Vector2(x, listY));
+        // ---- Feed list (own scrolling child, transparent background)
+        var listY = contentPos.Y + tabs.BarH + Gap(scale);
+        var listBottomPad = barMargin + barH + barMargin; // keep the last row clear of the docked bar
+        var listH = MathF.Max(U(scale) * 3f, bottomY - listY - Gap(scale));
+        ImGui.SetCursorScreenPos(new Vector2(contentPos.X, listY));
         ImGui.PushStyleColor(ImGuiCol.ChildBg, new Vector4(0f, 0f, 0f, 0f));
         ImGui.BeginChild("##kupo-list", new Vector2(contentSize.X, listH), false, ImGuiWindowFlags.None);
-        if (_scrollToTop > 0.5f)
         {
-            ImGui.SetScrollY(0f);
-            _scrollToTop = 0f;
+            if (_scrollToTop > 0.5f)
+            {
+                ImGui.SetScrollY(0f);
+                _scrollToTop = 0f;
+            }
+            var listDl = ImGui.GetWindowDrawList();
+            var cols = new FeedColumns(contentPos.X, contentSize.X, scale);
+            if (posts.Length == 0)
+            {
+                DrawEmptyState(listDl, contentPos, contentSize.X, listY, listH, scale);
+            }
+            else
+            {
+                DrawFeed(listDl, posts, cols, contentPos.X, listY, scale, dt, listBottomPad);
+            }
         }
-        var listDl = ImGui.GetWindowDrawList();
-        var posts = KupoFeed.Get(_tab);
-        if (posts.Length == 0)
-        {
-            ImGui.PushStyleColor(ImGuiCol.Text, ImGui.ColorConvertFloat4ToU32(TabletChrome.Muted));
-            ImGui.TextUnformatted(_tab == 0 ? "No posts from people you follow yet." : "No posts yet.");
-            ImGui.PopStyleColor();
-        }
-        var cardW = contentSize.X - 8f * scale;
-        var pad = 10f * scale;
-        var avatarS = 22f * scale;
-        var lineH = ImGui.GetTextLineHeight();
+        ImGui.EndChild();
+        ImGui.PopStyleColor();
 
-        // Detailed post modal: shown over the list after everything else is drawn.
-        var modalPost = _openPostId is not null ? posts.FirstOrDefault(p => p.Id == _openPostId) : null;
+        // ---- Overlays (own transparent child windows, created AFTER the list so they paint on
+        // top and claim the mouse over their rects). The bar is created before the FAB so the
+        // FAB's host stays the topmost hit target where the open bar passes under it.
+        DrawComposeBar(barP, barW, scale, dt);
+        DrawFab(fabP, fabD, scale, dt);
+
         if (modalPost is not null)
         {
             var modalPostId = modalPost.Id;
-            ImGui.EndChild();
-            ImGui.PopStyleColor();
-            DrawComposeOverlay(dl, btnP, btnW, btnH, _composeT, scale);
-            DrawPostModal(contentPos, contentSize, modalPost, scale);
             if (_openPostId is not null)
                 AetherLensComments.Request(modalPostId);
-            return;
+            DrawPostModal(contentPos, contentSize, modalPost, scale, dt);
         }
-
-        foreach (var post in posts)
+        else
         {
-            var wrapped = WrapText(post.Body, cardW - pad * 2f);
+            // Modal closed: restart the entrance animation next time it opens.
+            _modalT = 0f;
+        }
+    }
+
+    // =====================================================================================
+    // Top bar
+    // =====================================================================================
+
+    private void DrawTopBar(ImDrawListPtr dl, TabGeometry tabs, Vector2 contentPos, Vector2 contentSize, float scale, float dt)
+    {
+        var lineH = ImGui.GetTextLineHeight();
+        var margin = Margin(scale);
+
+        // The "Kupo!" wordmark is gone (user request): the tabs now own the full bar. The
+        // Wordmark const stays referenced only by layout history; no text is drawn.
+        var wordmarkW = 0f;
+        var _ = wordmarkW;
+
+        // Underline slide (standard, t²) and per-tab label lift (micro, t²) + its track.
+        if (!_underlineInit)
+        {
+            _underlineT = _tab;
+            _tabFade[_tab] = 1f;
+            _underlineInit = true;
+        }
+        _underlineT = Approach(_underlineT, _tab, dt, StandardSeconds);
+        var slideE = EaseIn(_underlineT);
+
+        // Hairline rule under the bar, full width.
+        var ruleY = tabs.BarY + tabs.BarH;
+        dl.AddLine(new Vector2(contentPos.X, ruleY), new Vector2(contentPos.X + contentSize.X, ruleY), ACol(TrackColor(), HairlineAlpha), HairlinePx * scale);
+
+        // Underline indicator: Accent, 2.5px, spans the active label's measured width. Drawn
+        // below the labels but clipped horizontally to the bar so it can never paint elsewhere.
+        var (ux, uw) = tabs.UnderlineAt(slideE);
+        dl.PushClipRect(new Vector2(contentPos.X, tabs.BarY), new Vector2(contentPos.X + contentSize.X, ruleY + HairlinePx * scale), true);
+        dl.AddRectFilled(new Vector2(ux, tabs.UnderlineY), new Vector2(ux + uw, tabs.UnderlineY + UnderlinePx * scale), Col(AccentColor()), UnderlinePx * scale * 0.5f);
+        dl.PopClipRect();
+
+        // Tabs: full-cell hit targets; labels lift muted→text over the micro fade.
+        for (var i = 0; i < tabs.Count; i++)
+        {
+            var cellMin = new Vector2(tabs.CellX[i], tabs.BarY);
+            ImGui.SetCursorScreenPos(cellMin);
+            ImGui.InvisibleButton($"##kupo-tab-{i}", new Vector2(tabs.CellWidth(i), tabs.BarH));
+            var hovered = ImGui.IsItemHovered();
+            if (hovered)
+                ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
+            if (ImGui.IsItemClicked())
+                SelectTab(i);
+            _tabFade[i] = Approach(_tabFade[i], _tab == i ? 1f : 0f, dt, MicroSeconds);
+            var lift = EaseIn(_tabFade[i]);
+            var labelCol = hovered ? TextColor() : Blend(MetaColor(), TextColor(), lift);
+            dl.AddText(new Vector2(cellMin.X + tabs.Pad, cellMin.Y + (tabs.BarH - lineH) * 0.5f), Col(labelCol), TabNames[i]);
+        }
+    }
+
+    private void SelectTab(int tab)
+    {
+        if (tab == _tab) return;
+        _tab = tab;
+        _scrollToTop = 1f;
+    }
+
+    // =====================================================================================
+    // Empty state
+    // =====================================================================================
+
+    private void DrawEmptyState(ImDrawListPtr listDl, Vector2 contentPos, float contentWidth, float listY, float listH, float scale)
+    {
+        var title = _tab == 0 ? EmptyTitle : "No posts yet.";
+        var hint = _tab == 0
+            ? "Posts from people you follow will appear here."
+            : _tab == 1
+                ? "Posts from the community will appear here."
+                : "What's getting love right now will appear here.";
+        var lineH = ImGui.GetTextLineHeight();
+        var iconS = 48f * scale;
+        var gapT = SectionPad(scale);
+        var gapH = Gap(scale);
+        var titleW = ImGui.CalcTextSize(title).X;
+        var hintW = ImGui.CalcTextSize(hint).X;
+        var blockH = iconS + gapT + lineH + gapH + lineH;
+        var cx = contentPos.X + contentWidth * 0.5f;
+        var top = listY + MathF.Max(Gap(scale), (listH - blockH) * 0.5f);
+        var icon = LikeIcon()?.GetWrapOrDefault();
+        if (icon is not null && icon.Width > 0 && icon.Height > 0)
+            listDl.AddImage(icon.Handle, new Vector2(cx - iconS * 0.5f, top), new Vector2(cx + iconS * 0.5f, top + iconS),
+                new Vector2(0f, 0f), new Vector2(1f, 1f), ACol(new Vector4(1f, 1f, 1f, 1f), EmptyIconAlpha));
+        var titleY = top + iconS + gapT;
+        listDl.AddText(new Vector2(cx - titleW * 0.5f, titleY), Col(TextColor()), title);
+        listDl.AddText(new Vector2(cx - hintW * 0.5f, titleY + lineH + gapH), Col(MetaColor()), hint);
+    }
+
+    // =====================================================================================
+    // Feed
+    // =====================================================================================
+
+    private void DrawFeed(ImDrawListPtr listDl, KupoPost[] posts, FeedColumns cols, float contentX, float listY, float scale, float dt, float bottomPad)
+    {
+        // Hovered-row state is only valid for the frame the open-row hit target reported it; it is
+        // refreshed by the open-row button below (which is always the last hit target of a row, so
+        // action buttons stay on top of it and win the click where they overlap).
+        var hoverThisFrame = _hoverPostId;
+        _hoverPostId = null;
+
+        var lineH = LineH(TitleLine);
+        var bodyLineH = LineH(BodyLine);
+        var bodyAdvance = bodyLineH * BodyAdvance;
+        var rowPadY = cols.RowPadY;
+        var rowPadX = cols.RowPadX;
+
+        for (var postIndex = 0; postIndex < posts.Length; postIndex++)
+        {
+            var post = posts[postIndex];
+            var author = AuthorOf(post);
+            var age = FormatAge(post.CreatedAt);
+            var nameRowH = MathF.Max(cols.AvatarS, lineH);
+
+            // Body: wrapped to the text column, at most 4 lines, ellipsised without breaking a word.
+            var wrapped = WrapText(post.Body, cols.TextW);
             var lines = wrapped.Split('\n');
-            var maxLines = 3;
+            var maxLines = 4;
             var truncated = lines.Length > maxLines;
             var shownLines = truncated ? lines.Take(maxLines).ToArray() : lines;
             if (truncated)
             {
                 var last = shownLines[maxLines - 1];
-                shownLines[maxLines - 1] = last.Length > 1 ? last[..^1] + "…" : last + "…";
+                while (last.Length > 1 && ImGui.CalcTextSize(last + "…").X > cols.TextW)
+                    last = last[..^1];
+                shownLines[maxLines - 1] = last.TrimEnd() + "…";
             }
-            var bodyText = string.Join("\n", shownLines);
-            var cardH = pad + avatarS + 4f * scale + shownLines.Length * lineH + pad + 18f * scale;
+            var bodyGap = Gap(scale);            // author row -> body
+            var actionGap = SectionPad(scale);   // body -> action row
+            var naturalH = rowPadY + nameRowH + bodyGap + (shownLines.Length - 1) * bodyAdvance + bodyLineH + actionGap + cols.ActionH + rowPadY;
+            var rowH = MathF.Max(RowMinHeightPx * scale, naturalH);
+            var dividerX = contentX + cols.TextX;
 
-            // Expand animation for the just-posted card: its height grows from 0 so the older cards
-            // below glide down to make room.
+            // Expand animation for the just-posted post: its height grows from 0 so the older
+            // posts below glide down to make room (slow, t²). Clip the row to its animated height.
             var animT = 1f;
             if (post.Id == _glideId)
             {
-                _glideT = MathF.Min(1f, _glideT + dt / 0.45f);
-                animT = 1f - (1f - _glideT) * (1f - _glideT);
+                _glideT = MathF.Min(1f, _glideT + dt / SlowSeconds);
+                animT = EaseIn(_glideT);
                 if (_glideT >= 1f) _glideId = null;
             }
-            var shownH = cardH * animT;
-            var cardMin = ImGui.GetCursorScreenPos();
-            var cardMax = cardMin + new Vector2(cardW, shownH);
-            ImGui.Dummy(new Vector2(cardW, shownH + 10f * scale));
+            var shownH = rowH * animT;
+            var rowMin = ImGui.GetCursorScreenPos();
+            var rowMax = rowMin + new Vector2(cols.ItemMaxX - cols.ItemMinX, shownH);
+            ImGui.Dummy(new Vector2(cols.ItemMaxX - cols.ItemMinX, shownH));
             if (animT <= 0.01f) continue;
 
-            listDl.PushClipRect(cardMin, cardMax, true);
-            var cardRect = new Vector2(cardW, cardH);
-            var cardRadius = 12f * scale;
-            // AetherLens-style card: flat Surface fill, 12px rounded corners, no border/shadow.
-            listDl.AddRectFilled(cardMin, cardMin + cardRect, TabletChrome.GuiColor(TabletChrome.Surface), cardRadius);
+            listDl.PushClipRect(rowMin, rowMax, true);
+            var rowHovered = hoverThisFrame == post.Id;
+            var hasHover = _rowHoverT.TryGetValue(post.Id, out var ht);
+            var hoverT = hasHover || rowHovered
+                ? Approach(hasHover ? ht : 0f, rowHovered ? 1f : 0f, dt, StandardSeconds)
+                : 0f;
+            if (hoverT > 0.001f) _rowHoverT[post.Id] = hoverT;
+            else if (hasHover) _rowHoverT.Remove(post.Id);
+            var hoverE = EaseIn(hoverT);
+            if (hoverE > 0.001f)
+                listDl.AddRectFilled(rowMin, rowMin + new Vector2(cols.ItemMaxX - cols.ItemMinX, rowH), ACol(RowHoverColor(), RowHoverAlpha * hoverE), 0f);
 
-            // Profile picture thumbnail (cropped to fill the square, preserving aspect ratio).
-            var ap = cardMin + new Vector2(pad, pad);
-            var tex = AvatarFor(post.AvatarUrl)?.GetWrapOrDefault();
-            if (tex is not null && tex.Width > 0 && tex.Height > 0)
-            {
-                var uv = CoverUv(tex.Width, tex.Height);
-                listDl.AddImageRounded(tex.Handle, ap, ap + new Vector2(avatarS, avatarS), uv.Item1, uv.Item2, 0xFFFFFFFFu, avatarS * 0.5f);
-            }
-            else
-            {
-                listDl.AddCircleFilled(ap + new Vector2(avatarS, avatarS) * 0.5f, avatarS * 0.5f, TabletChrome.GuiColor(TabletChrome.Track));
-                var initial = AuthorOf(post).Substring(0, 1).ToUpperInvariant();
-                var iw = ImGui.CalcTextSize(initial).X;
-                listDl.AddText(ap + new Vector2((avatarS - iw) * 0.5f, (avatarS - lineH) * 0.5f), TabletChrome.GuiColor(TabletChrome.Text), initial);
-            }
+            // Avatar: round, top-left of the text column's row.
+            var ap = rowMin + new Vector2(rowPadX, rowPadY);
+            DrawAvatar(listDl, post, author, ap, cols.AvatarS, scale);
 
-            // Author + age.
-            var nameX = ap.X + avatarS + 6f * scale;
-            var authorNameW = ImGui.CalcTextSize(AuthorOf(post)).X;
-            listDl.AddText(new Vector2(nameX, ap.Y + (avatarS - lineH) * 0.5f), TabletChrome.GuiColor(TabletChrome.Text), AuthorOf(post));
-            var age = FormatAge(post.CreatedAt);
-            listDl.AddText(new Vector2(nameX + authorNameW + 8f * scale, ap.Y + (avatarS - lineH) * 0.5f), TabletChrome.GuiColor(TabletChrome.Muted), age);
+            // Author line: name (full Text) then the age (Meta) right-aligned at the row's edge
+            // when there is room, else immediately after the name (clamped inside the row).
+            var nameX = rowMin.X + cols.TextX;
+            var nameY = ap.Y + (nameRowH - lineH) * 0.5f;
+            var authorNameW = ImGui.CalcTextSize(author).X;
+            listDl.AddText(new Vector2(nameX, nameY), Col(TextColor()), author);
+            var ageText = "· " + age;
+            var ageW = ImGui.CalcTextSize(ageText).X;
+            var ageRightX = cols.ItemMaxX - rowPadX - ageW;
+            var ageX = ageRightX >= contentX + cols.TextX + authorNameW + Gap(scale)
+                ? ageRightX
+                : contentX + cols.TextX + authorNameW + Gap(scale);
+            ageX = MathF.Min(ageX, MathF.Max(rowPadX, cols.ItemMaxX - rowPadX - ageW));
+            listDl.AddText(new Vector2(contentX + ageX, nameY), Col(MetaColor()), ageText);
 
-            // Body text (clipped to 3 lines with an ellipsis; tap the card to open the detail card).
-            var bodyY = ap.Y + avatarS + 4f * scale;
-            listDl.AddText(new Vector2(cardMin.X + pad, bodyY), TabletChrome.GuiColor(TabletChrome.Text), bodyText);
+            // Body: the wrapped lines, below the author row, indented to the text column.
+            var bodyY = ap.Y + nameRowH + bodyGap;
+            for (var li = 0; li < shownLines.Length; li++)
+                listDl.AddText(new Vector2(nameX, bodyY + li * bodyAdvance), Col(TextColor()), shownLines[li]);
 
-            // Like / comment buttons (app card style).
-            var actionsY = cardMin.Y + cardH - pad - 14f * scale;
-            var ax = cardMin.X + pad;
-            // Like: the cat-with-balloon icon + count.
-            var likeCountText = post.LikeCount.ToString();
-            var iconS = 16f * scale;
-            var likeW = iconS + 4f * scale + ImGui.CalcTextSize(likeCountText).X + 14f * scale;
-            ImGui.SetCursorScreenPos(new Vector2(ax, actionsY));
-            if (ImGui.InvisibleButton($"##kupo-like-{post.Id}", new Vector2(likeW, iconS)))
-            {
-                post.LikedByMe = !post.LikedByMe;
-                post.LikeCount += post.LikedByMe ? 1 : -1;
-                KupoFeed.SetLike(post.Id, post.LikedByMe, post.LikeCount);
-                if (!post.IsLocal && !post.Id.StartsWith("local-", StringComparison.Ordinal))
-                    KupoActions.AddLike(post.Id);
-            }
-            var likeHover = ImGui.IsItemHovered();
-            // Heart, matching the desktop app's post heart (filled when liked, outline otherwise).
-            DrawHeart(listDl, new Vector2(ax, actionsY), iconS,
-                post.LikedByMe ? ImGui.ColorConvertFloat4ToU32(TabletChrome.Accent) : ImGui.ColorConvertFloat4ToU32(likeHover ? TabletChrome.Text : TabletChrome.Muted), post.LikedByMe);
-            listDl.AddText(new Vector2(ax + iconS + 4f * scale, actionsY + (iconS - lineH) * 0.5f),
-                ImGui.ColorConvertFloat4ToU32(post.LikedByMe || likeHover ? TabletChrome.Accent : TabletChrome.Muted), likeCountText);
-            ax += likeW + 10f * scale;
-
-            // Comment
-            var commentText = "Comment " + post.CommentCount;
-            var commentW = ImGui.CalcTextSize(commentText).X + 14f * scale;
-            ImGui.SetCursorScreenPos(new Vector2(ax, actionsY));
-            if (ImGui.InvisibleButton($"##kupo-comment-{post.Id}", new Vector2(commentW, 16f * scale)))
-            {
-                _composeOpen = true;
-                _replyPostId = post.Id;
-                _replyAuthor = AuthorOf(post);
-                _draft = string.Empty;
-            }
-            var commentHover = ImGui.IsItemHovered();
-            listDl.AddText(new Vector2(ax + 4f * scale, actionsY + (16f * scale - lineH) * 0.5f),
-                ImGui.ColorConvertFloat4ToU32(_replyPostId == post.Id || commentHover ? TabletChrome.Accent : TabletChrome.Muted), commentText);
-
-            // Profile picture / author name tap: ask the desktop app to open its always-on-top
-            // profile popup. Drawn BEFORE the open-card button below — ImGui gives the click to
-            // the first overlapping item, so the open button would otherwise swallow it.
+            // Author tap (avatar + name) = profile popup. Drawn BEFORE the open-row button.
             ImGui.SetCursorScreenPos(ap);
-            if (ImGui.InvisibleButton($"##kupo-pfp-{post.Id}", new Vector2(avatarS + 6f * scale + authorNameW, avatarS)))
+            if (ImGui.InvisibleButton($"##kupo-pfp-av-{post.Id}", new Vector2(cols.AvatarS, cols.AvatarS)))
+                ProfileStore.Open(post.AuthorId);
+            if (ImGui.IsItemHovered())
+                ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
+            var nameHitW = MathF.Min(MathF.Max(authorNameW, ageX - Gap(scale) - cols.TextX), MathF.Max(0f, contentX + cols.TextW - nameX));
+            ImGui.SetCursorScreenPos(new Vector2(nameX, nameY));
+            if (ImGui.InvisibleButton($"##kupo-pfp-name-{post.Id}", new Vector2(nameHitW, lineH)))
                 ProfileStore.Open(post.AuthorId);
             if (ImGui.IsItemHovered())
                 ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
 
-            // Open the detailed card when the card itself is clicked (not the buttons above).
-            ImGui.SetCursorScreenPos(cardMin);
-            if (ImGui.InvisibleButton($"##kupo-open-{post.Id}", new Vector2(cardW, cardH - 26f * scale)))
+            // Quiet action row: heart+count first, then a plain "Comments N" text button. No
+            // pills or backgrounds — glyph+count only; counts turn Accent when liked/hovered.
+            var actionsY = rowMin.Y + rowH - rowPadY - cols.ActionH;
+            var ax = nameX;
+            var likeCountText = post.LikeCount.ToString();
+            var likeIconS = HeartPx * scale;
+            var likeW = likeIconS + Gap(scale) + ImGui.CalcTextSize(likeCountText).X + Gap(scale) * 3f;
+            ImGui.SetCursorScreenPos(new Vector2(ax, actionsY));
+            if (ImGui.InvisibleButton($"##kupo-like-{post.Id}", new Vector2(likeW, cols.ActionH)))
+                ToggleLike(post);
+            var likeHover = ImGui.IsItemHovered();
+            if (likeHover)
+                ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
+            var likePop = LikePopFor(post.Id, dt);
+            var likeCol = post.LikedByMe ? AccentColor() : likeHover ? TextColor() : MetaColor();
+            DrawHeart(listDl, new Vector2(ax, actionsY + (cols.ActionH - likeIconS) * 0.5f), likeIconS, Col(likeCol), post.LikedByMe, likePop);
+            listDl.AddText(new Vector2(ax + likeIconS + Gap(scale), actionsY + (cols.ActionH - lineH) * 0.5f), Col(likeCol), likeCountText);
+            ax += likeW + Gap(scale) * 2.5f;
+
+            var commentText = "Comments " + post.CommentCount;
+            var commentW = ImGui.CalcTextSize(commentText).X + Gap(scale) * 2f;
+            ImGui.SetCursorScreenPos(new Vector2(ax, actionsY));
+            if (ImGui.InvisibleButton($"##kupo-comment-{post.Id}", new Vector2(commentW, cols.ActionH)))
+            {
+                _composeOpen = true;
+                _replyPostId = post.Id;
+                _replyAuthor = author;
+                _draft = string.Empty;
+            }
+            var commentHover = ImGui.IsItemHovered();
+            if (commentHover)
+                ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
+            listDl.AddText(new Vector2(ax + Gap(scale), actionsY + (cols.ActionH - lineH) * 0.5f),
+                Col(_replyPostId == post.Id || commentHover ? AccentColor() : MetaColor()), commentText);
+
+            // Open the post modal when the row body (the text column) is clicked; the author hit
+            // and the action buttons above win the click where they overlap.
+            var openTop = bodyY - Gap(scale);
+            var openH = MathF.Max(0f, rowMin.Y + rowH - rowPadY - openTop);
+            ImGui.SetCursorScreenPos(new Vector2(rowMin.X, openTop));
+            if (ImGui.InvisibleButton($"##kupo-open-{post.Id}", new Vector2(cols.ItemMaxX - cols.ItemMinX, openH)))
             {
                 _openPostId = post.Id;
                 _postModalExpanded = false;
+                _modalT = 0f;
             }
+            if (ImGui.IsItemHovered())
+            {
+                _hoverPostId = post.Id;
+                ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
+            }
+
+            // Hairline divider from the text-column indent to the right margin, between posts.
+            if (postIndex < posts.Length - 1)
+                listDl.AddLine(new Vector2(dividerX, rowMin.Y + rowH - HairlinePx * scale * 0.5f),
+                    new Vector2(cols.ItemMaxX - rowPadX, rowMin.Y + rowH - HairlinePx * scale * 0.5f),
+                    ACol(TrackColor(), HairlineAlpha), HairlinePx * scale);
 
             listDl.PopClipRect();
 
-            // Lay the next card out below this one with the same 10px gap as AetherLens: the
-            // buttons above moved the cursor, so reposition it instead of relying on the Dummy.
-            ImGui.SetCursorScreenPos(new Vector2(cardMin.X, cardMin.Y + cardH + 10f * scale));
+            // Lay the next row out below this one: the buttons above moved the cursor, so reposition.
+            ImGui.SetCursorScreenPos(new Vector2(rowMin.X, rowMin.Y + rowH));
         }
-        ImGui.EndChild();
-        ImGui.PopStyleColor();
 
-        DrawComposeOverlay(dl, btnP, btnW, btnH, _composeT, scale);
+        // Bottom inset: the last row stays reachable above the docked compose bar.
+        ImGui.Dummy(new Vector2(cols.ItemMaxX - cols.ItemMinX, bottomPad));
     }
 
-    /// <summary>Compose bubble: a fixed-size speech bubble that fades in to the right of the
-    /// Kupo! button, in the same style as the notification bubble (Surface fill, soft shadow,
-    /// no outline, tail pointing at the button). Not the full width of the app.</summary>
-    private void DrawComposeOverlay(ImDrawListPtr dl, Vector2 btnP, float btnW, float btnH, float composeT, float scale)
+    /// <summary>The heart's pulse scale for a post: 1.2 → 1.0 over ~200ms (t²) after a like;
+    /// the timer survives a frame where the post is not drawn.</summary>
+    private float LikePopFor(string postId, float dt)
     {
-        if (composeT <= 0.001f)
+        if (!_likePulseT.TryGetValue(postId, out var t))
+            return 1f;
+        t = Approach(t, 1f, dt, 0.2f);
+        if (t >= 1f)
+        {
+            _likePulseT.Remove(postId);
+            return 1f;
+        }
+        _likePulseT[postId] = t;
+        var e = 1f - (1f - t) * (1f - t);
+        return MathF.Min(1f + LikePulseCap, 1f + LikePulseCap * (1f - e));
+    }
+
+    /// <summary>Flips a post's like state and queues the bridge action for non-local posts.</summary>
+    private void ToggleLike(KupoPost post)
+    {
+        post.LikedByMe = !post.LikedByMe;
+        post.LikeCount += post.LikedByMe ? 1 : -1;
+        KupoFeed.SetLike(post.Id, post.LikedByMe, post.LikeCount);
+        if (post.LikedByMe)
+            _likePulseT[post.Id] = 0f;
+        if (!post.IsLocal && !post.Id.StartsWith("local-", StringComparison.Ordinal))
+            KupoActions.AddLike(post.Id);
+    }
+
+    // =====================================================================================
+    // Compose layer: the docked input bar + the FAB. Each in its own transparent child window,
+    // created after the feed list.
+    // =====================================================================================
+
+    /// <summary>Top-left of the docked compose bar: content width minus one margin each side,
+    /// one margin above the content bottom edge, 36·scale tall. The FAB sits one gap above it
+    /// when open, so the bar and FAB read as one layer.</summary>
+    private static Vector2 ComputeComposeBarPos(Vector2 contentPos, Vector2 contentSize, float scale)
+    {
+        var margin = Margin(scale);
+        var barH = ComposeBarHeightPx * scale;
+        return new Vector2(contentPos.X + margin, contentPos.Y + contentSize.Y - margin - barH);
+    }
+
+    /// <summary>Draws the round compose FAB (Accent disc, a white-ish "+" from two 2px lines,
+    /// Track rim, press scale). Toggling the FAB is the only compose opener; the bar slides in
+    /// and out with the same standard t² curve.</summary>
+    private void DrawFab(Vector2 fabP, float diameter, float scale, float dt)
+    {
+        var flags = ImGuiWindowFlags.NoBackground | ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse
+            | ImGuiWindowFlags.NoNav | ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoBringToFrontOnFocus;
+        var (baseColors, baseVars) = TabletChrome.StyleDepth();
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, Vector2.Zero);
+        var childBegan = false;
+        try
+        {
+            ImGui.SetCursorScreenPos(fabP);
+            childBegan = true;
+            ImGui.BeginChild("##kupo-fab-host", new Vector2(diameter, diameter), false, flags);
+            var dl = ImGui.GetWindowDrawList();
+            ImGui.SetCursorScreenPos(fabP);
+            if (ImGui.InvisibleButton("##kupo-fab", new Vector2(diameter, diameter)))
+            {
+                _composeOpen = !_composeOpen;
+                if (!_composeOpen)
+                {
+                    _replyPostId = null;
+                    _replyAuthor = null;
+                }
+            }
+            var hovered = ImGui.IsItemHovered();
+            var fabDown = ImGui.IsItemActive();
+            if (hovered)
+                ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
+            _fabPressT = Approach(_fabPressT, fabDown ? 1f : 0f, dt, MicroSeconds);
+            var pressE = EaseIn(_fabPressT);
+            var radius = diameter * 0.5f * (1f - 0.04f * pressE);
+            var center = fabP + new Vector2(diameter, diameter) * 0.5f;
+            // Track rim under an Accent disc; the rim reads as the control's edge over the list.
+            dl.AddCircleFilled(center, radius + HairlinePx * scale, Col(TrackColor()), 32);
+            dl.AddCircleFilled(center, radius, Col(AccentColor()), 32);
+            if (hovered)
+                dl.AddCircle(center, radius - HairlinePx * scale, ACol(RowHoverColor(), 0.9f), 32, 1.5f * scale);
+            var plusR = diameter * 0.21f * (1f - 0.04f * pressE);
+            var plusCol = Col(new Vector4(1f, 1f, 1f, 0.92f));
+            var plusT = 2f * scale;
+            dl.AddLine(new Vector2(center.X - plusR, center.Y), new Vector2(center.X + plusR, center.Y), plusCol, plusT);
+            dl.AddLine(new Vector2(center.X, center.Y - plusR), new Vector2(center.X, center.Y + plusR), plusCol, plusT);
+        }
+        finally
+        {
+            if (childBegan)
+                ImGui.EndChild();
+            ImGui.PopStyleVar();
+        }
+        TabletChrome.RestoreStyleDepth(baseColors, baseVars, "KupoScreen.Fab");
+    }
+
+    /// <summary>The docked compose bar: slides up + fades in (standard, t²) when the FAB opens it.
+    /// A glass input bar (Surface 0.85, Track outline, control radius) spanning the content width
+    /// minus the margins, with an optional "in reply to" meta line above the input, and a "Post"
+    /// pill at its right end (Accent when the draft is non-empty, Track otherwise). Lives in its own
+    /// transparent child window created after the list, so its input and button take the mouse.</summary>
+    private void DrawComposeBar(Vector2 barPos, float barW, float scale, float dt)
+    {
+        if (_composeT <= 0.001f)
             return;
-        var alpha = composeT * composeT;
-        var A = (uint)(int)Math.Clamp(alpha * 255f, 0f, 255f) << 24;
-        uint Col(uint rgb) => (rgb & 0x00FFFFFFu) | A;
+        var alpha = EaseIn(_composeT);
+        var slide = (1f - alpha) * (2f * U(scale) + Gap(scale)); // rises 2 units + a gap into place
+        var barH = ComposeBarHeightPx * scale;
+        var barX = barPos.X;
+        var barY = barPos.Y + slide;
+        var pad = Gap(scale);
+        var innerH = barH - pad * 2f;
+        var replyH = _replyPostId is not null ? LineH(MetaLine) + Gap(scale) : 0f;
+        var hostMin = new Vector2(barX, barY);
+        var hostSize = new Vector2(barW, barH + replyH);
 
-        var pad = 10f * scale;
-        var sendW = 40f * scale;
-        var minTextW = ImGui.CalcTextSize("Write a post...").X;
-        var bubbleW = MathF.Max(260f * scale, minTextW + pad * 2f + sendW + 8f * scale);
-        var bubbleH = 34f * scale;
-        var btnMidX = btnP.X + btnW * 0.5f;
-        // Top-left button: the bubble hangs below it, left-aligned, tail pointing up at the button.
-        var min = new Vector2(btnP.X, btnP.Y + btnH + 8f * scale);
-        var max = new Vector2(min.X + bubbleW, min.Y + bubbleH);
-        var radius = 12f * scale;
-
-        // Shadow + body (no outline), same look as the notification bubble.
-        var bodyCol = Col(ImGui.ColorConvertFloat4ToU32(TabletChrome.Surface));
-        dl.AddRectFilled(min + new Vector2(0f, 3f * scale), max + new Vector2(0f, 3f * scale), Col(0x000000), radius);
-        dl.AddRectFilled(min, max, bodyCol, radius);
-
-        // Speech-bubble tail pointing up at the Kupo! button.
-        var tail = new[]
+        var radius = ControlRadius(scale);
+        var flags = ImGuiWindowFlags.NoBackground | ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse
+            | ImGuiWindowFlags.NoNav | ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoBringToFrontOnFocus;
+        var (baseColors, baseVars) = TabletChrome.StyleDepth();
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, Vector2.Zero);
+        var hostBegan = false;
+        try
         {
-            new Vector2(btnMidX - 7f * scale, min.Y + 1f),
-            new Vector2(btnMidX, min.Y - 8f * scale),
-            new Vector2(btnMidX + 7f * scale, min.Y + 1f),
-        };
-        dl.AddTriangleFilled(tail[0], tail[1], tail[2], bodyCol);
+            ImGui.SetCursorScreenPos(hostMin);
+            hostBegan = true;
+            ImGui.BeginChild("##kupo-compose-host", hostSize, false, flags);
+            var dl = ImGui.GetWindowDrawList();
+            uint Fade(uint c) => ((uint)(int)Math.Clamp(((c >> 24) & 0xFFu) * alpha, 0f, 255f) << 24) | (c & 0x00FFFFFFu);
 
-        // Text box + plain "Post" label inside the bubble.
-        var inputX = min.X + pad;
-        var inputW = bubbleW - pad * 2f - sendW - 6f * scale;
-        var inputY = min.Y + (bubbleH - ImGui.GetFrameHeight()) * 0.5f;
-        ImGui.SetCursorScreenPos(new Vector2(inputX, inputY));
-        ImGui.SetNextItemWidth(inputW);
-        var hint = _replyPostId is null ? "Write a post..." : $"Reply to {_replyAuthor}...";
-        ImGui.PushStyleColor(ImGuiCol.FrameBg, 0x00000000u);
-        ImGui.PushStyleColor(ImGuiCol.Text, Col(ImGui.ColorConvertFloat4ToU32(TabletChrome.Text)));
-        ImGui.InputTextWithHint("##kupo-compose", hint, ref _draft, 300);
-        ImGui.PopStyleColor(2);
-
-        var canSend = !string.IsNullOrWhiteSpace(_draft);
-        var sendP = new Vector2(inputX + inputW + 6f * scale, inputY);
-        ImGui.SetCursorScreenPos(sendP);
-        var sendClicked = ImGui.InvisibleButton("##kupo-send", new Vector2(sendW, ImGui.GetFrameHeight())) && canSend;
-        var sendHover = ImGui.IsItemHovered();
-        var sendLabel = "Post";
-        var sw = ImGui.CalcTextSize(sendLabel).X;
-        dl.AddText(new Vector2(sendP.X + (sendW - sw) * 0.5f, sendP.Y + (ImGui.GetFrameHeight() - ImGui.GetTextLineHeight()) * 0.5f),
-            Col(ImGui.ColorConvertFloat4ToU32(sendHover ? TabletChrome.Accent : TabletChrome.Text)), sendLabel);
-
-        if (sendClicked)
-        {
-            var body = _draft.Trim();
-            _draft = string.Empty;
+            // Reply header (above the bar): "Replying to <author>" in the meta role.
+            var fy = barY;
             if (_replyPostId is not null)
             {
-                AetherLensComments.AddPending(_replyPostId, body);
-                AetherLensComments.AddLocal(_replyPostId, "You", body);
-                KupoFeed.BumpComment(_replyPostId);
-                _replyPostId = null;
-                _replyAuthor = null;
+                var replyLine = $"Replying to {_replyAuthor}";
+                dl.AddText(new Vector2(barX + pad, fy), Fade(Col(MetaColor())), replyLine);
+                fy += LineH(MetaLine) + Gap(scale);
             }
-            else
-            {
-                var local = new KupoPost
-                {
-                    Id = "local-" + Guid.NewGuid().ToString("N"),
-                    Body = body,
-                    Username = "You",
-                    DisplayName = "You",
-                    StoreName = "You",
-                    CreatedAt = DateTime.UtcNow,
-                    IsLocal = true,
-                };
-                KupoActions.AddPost(body);
-                if (_tab != 2)
-                    KupoFeed.AddLocal(local);
-                _glideId = local.Id;
-                _glideT = 0f;
-                _scrollToTop = 1f;
-            }
-            _composeOpen = false;
+
+            // Bar shell: glass Surface 0.85, Track outline, control radius.
+            var barMin = new Vector2(barX, fy);
+            var barMax = barMin + new Vector2(barW, barH);
+            dl.AddRectFilled(barMin, barMax, Fade(ACol(SurfaceColor(), GlassAlpha)), radius);
+            dl.AddRect(barMin, barMax, Fade(Col(TrackColor())), radius, ImDrawFlags.RoundCornersAll, HairlinePx * scale);
+
+            // Text input inside the bar.
+            var sendW = MathF.Max(44f * scale, ImGui.CalcTextSize("Post").X + pad * 2f);
+            var inputX = barMin.X + SectionPad(scale);
+            var inputW = barW - SectionPad(scale) * 2f - sendW - Gap(scale);
+            var inputY = barMin.Y + (barH - innerH) * 0.5f;
+            ImGui.SetCursorScreenPos(new Vector2(inputX, inputY));
+            ImGui.SetNextItemWidth(inputW);
+            var hint = _replyPostId is null ? "Write a post..." : $"Reply to {_replyAuthor}...";
+            ImGui.PushStyleColor(ImGuiCol.FrameBg, 0x00000000u);
+            ImGui.PushStyleColor(ImGuiCol.Text, Fade(Col(TextColor())));
+            var entered = ImGui.InputTextWithHint("##kupo-compose", hint, ref _draft, 300, ImGuiInputTextFlags.EnterReturnsTrue);
+            ImGui.PopStyleColor(2);
+
+            // "Post" pill at the right end: Track when idle, Accent when the draft is non-empty.
+            var canSend = !string.IsNullOrWhiteSpace(_draft);
+            _sendT = Approach(_sendT, canSend ? 1f : 0f, dt, MicroSeconds);
+            var sendE = EaseIn(_sendT);
+            var pillH = innerH;
+            var pillR = PillRadius(pillH);
+            var pillP = new Vector2(barMin.X + barW - SectionPad(scale) - sendW, barMin.Y + pad);
+            ImGui.SetCursorScreenPos(pillP);
+            var clicked = ImGui.InvisibleButton("##kupo-send", new Vector2(sendW, pillH));
+            var sendHover = ImGui.IsItemHovered();
+            if (sendHover)
+                ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
+            var sendFill = Blend(TrackColor(), sendHover && canSend ? AccentColor() : AccentColor(), sendE);
+            var sendInk = Blend(MetaColor(), TextColor(), sendE);
+            dl.AddRectFilled(pillP, pillP + new Vector2(sendW, pillH), Fade(Col(sendFill)), pillR);
+            var labelW = ImGui.CalcTextSize("Post").X;
+            dl.AddText(new Vector2(pillP.X + (sendW - labelW) * 0.5f, pillP.Y + (pillH - ImGui.GetTextLineHeight()) * 0.5f),
+                Fade(Col(sendInk)), "Post");
+
+            if ((clicked || entered) && canSend)
+                SubmitDraft();
         }
+        finally
+        {
+            if (hostBegan)
+                ImGui.EndChild();
+            ImGui.PopStyleVar();
+        }
+        TabletChrome.RestoreStyleDepth(baseColors, baseVars, "KupoScreen.Compose");
     }
 
-    /// <summary>The opened post as a centred modal (~75% of the tablet screen): header with the
-    /// author and date + X close, the full body, Like/Comments row, a comment box (Enter posts)
-    /// and the comments below — the same layout as the Wardrobe app's feed post modal.
-    /// Drawn in its own ImGui window so its buttons and input capture the mouse above the list.</summary>
-    private void DrawPostModal(Vector2 contentPos, Vector2 contentSize, KupoPost post, float scale)
+    /// <summary>Posts the draft: replies go to the comment queue on the open post, new posts go to
+    /// the Kupo! queue and expand at the top of the feed (slide/glide). Clears the compose state.</summary>
+    private void SubmitDraft()
     {
-        var lineH = ImGui.GetTextLineHeight();
+        var body = _draft.Trim();
+        if (body.Length == 0) return;
+        _draft = string.Empty;
+        if (_replyPostId is not null)
+        {
+            AetherLensComments.AddPending(_replyPostId, body);
+            AetherLensComments.AddLocal(_replyPostId, "You", body);
+            KupoFeed.BumpComment(_replyPostId);
+            _replyPostId = null;
+            _replyAuthor = null;
+        }
+        else
+        {
+            var local = new KupoPost
+            {
+                Id = "local-" + Guid.NewGuid().ToString("N"),
+                Body = body,
+                Username = "You",
+                DisplayName = "You",
+                StoreName = "You",
+                CreatedAt = DateTime.UtcNow,
+                IsLocal = true,
+            };
+            KupoActions.AddPost(body);
+            if (_tab != 2)
+                KupoFeed.AddLocal(local);
+            _glideId = local.Id;
+            _glideT = 0f;
+            _scrollToTop = 1f;
+        }
+        _composeOpen = false;
+    }
 
-        // Dim backdrop over the whole tablet screen (drawn on the tablet's draw list, below the modal).
-        ImGui.GetWindowDrawList().AddRectFilled(contentPos, contentPos + contentSize, 0xB0000000u);
+    // =====================================================================================
+    // Post modal
+    // =====================================================================================
 
-        // Modal: 75% of the screen, centred, but grows to fit the content within that box. When
-        // expanded it shifts into the right half of the screen at full height.
+    /// <summary>The opened post as a centred modal (~75% of the screen): header with the author
+    /// avatar + name + age + close control, the full body, the quiet action row, a comment input
+    /// docked at the bottom spanning the inner width, and the comments list between. Expanded
+    /// shows the card in the right half at full height with a scrolling comment list.
+    /// Entrance: fades in and scales 0.97 → 1 around its centre (standard, t²).
+    /// Own window above the list so its buttons and input capture the mouse.</summary>
+    private void DrawPostModal(Vector2 contentPos, Vector2 contentSize, KupoPost post, float scale, float dt)
+    {
+        _modalT = Approach(_modalT, 1f, dt, StandardSeconds);
+        var enterE = 1f - (1f - _modalT) * (1f - _modalT); // 0 -> 1, t²
+        var enterAlpha = Math.Clamp(enterE, 0f, 1f);
+
+        var lineH = LineH(TitleLine);
+        var pad = SectionPad(scale);
+        var gap = Gap(scale);
+        var radius = PanelRadius(scale);
         var comments = AetherLensComments.For(post.Id);
         var expanded = _postModalExpanded;
-        var pad = 16f * scale;
-        var headerH = 44f * scale;
-        var actionsH = 34f * scale;
-        var inputH = 34f * scale;
-        var mw = expanded ? contentSize.X * 0.5f - 12f * scale : contentSize.X * 0.75f;
+
+        var headerH = 48f * scale;
+        var inputH = ComposeBarHeightPx * scale;
+        var footerH = inputH + pad;
+        var mw = expanded ? contentSize.X * 0.5f - pad : contentSize.X * 0.75f;
         var innerW = mw - pad * 2f;
         var bodyWrapped = WrapText(post.Body, innerW);
         var bodyLines = bodyWrapped.Split('\n').Length;
+        var bodyLineH = LineH(BodyLine);
+        var bodyAdvance = bodyLineH * BodyAdvance;
         float mh;
         Vector2 mMin;
         if (expanded)
         {
-            mh = contentSize.Y - 20f * scale;
-            mMin = new Vector2(contentPos.X + contentSize.X * 0.5f + 4f * scale, contentPos.Y + 10f * scale);
+            mh = contentSize.Y - pad * 2f;
+            mMin = new Vector2(contentPos.X + contentSize.X * 0.5f + pad * 0.5f, contentPos.Y + pad);
         }
         else
         {
             var shownCount = Math.Min(3, comments.Length);
-            var commentsH = 24f * scale;
+            var commentsH = LineH(MetaLine);
             for (var i = Math.Max(0, comments.Length - shownCount); i < comments.Length; i++)
             {
                 var c = comments[i];
-                var authorW = ImGui.CalcTextSize(c.Author).X;
-                var cLines = WrapText(c.Body, MathF.Max(40f, innerW - authorW - 6f * scale)).Split('\n').Length;
-                commentsH += cLines * lineH + 4f * scale;
+                var cBodyWrapped = WrapText(c.Body, innerW);
+                commentsH += LineH(MetaLine) + cBodyWrapped.Split('\n').Length * bodyAdvance + gap;
             }
-            if (comments.Length > 3) commentsH += 24f * scale;
-            var naturalH = headerH + pad + bodyLines * lineH + pad + 1f + actionsH + pad + inputH + pad + commentsH + pad;
+            if (comments.Length > 3) commentsH += ExpandPx * scale;
+            var naturalH = pad + headerH + gap + (bodyLines - 1) * bodyAdvance + bodyLineH + pad + gap
+                           + ActionHitPx * scale + gap + commentsH + pad + footerH;
             mh = MathF.Min(contentSize.Y * 0.75f, naturalH);
             mMin = new Vector2(contentPos.X + (contentSize.X - mw) * 0.5f, contentPos.Y + (contentSize.Y - mh) * 0.5f);
         }
         var mMax = mMin + new Vector2(mw, mh);
 
-        // Clicking outside the modal card closes it.
-        if (ImGui.IsMouseClicked(ImGuiMouseButton.Left) && !ImGui.IsMouseHoveringRect(mMin, mMax))
+        // Entrance: scale the painted card from 0.97 to 1 around its centre (final rect keeps the
+        // layout measured above; the window rect stays at the final box).
+        var sc = 0.97f + 0.03f * enterE;
+        var finalMin = mMin;
+        var finalMax = mMax;
+
+        // Backdrop: the dim goes on the foreground list, clipped to the four bands AROUND the
+        // card so it never covers the card itself (the app's other modal uses the same trick).
+        var dimCol = ACol(new Vector4(0f, 0f, 0f, 1f), BackdropAlpha * enterAlpha);
+        var screenMax = contentPos + contentSize;
+        var bgDl = ImGui.GetForegroundDrawList();
+        void DimBand(Vector2 a, Vector2 b)
+        {
+            if (b.X <= a.X || b.Y <= a.Y) return;
+            bgDl.PushClipRect(a, b, true);
+            bgDl.AddRectFilled(contentPos, screenMax, dimCol);
+            bgDl.PopClipRect();
+        }
+        DimBand(contentPos, new Vector2(screenMax.X, finalMin.Y));
+        DimBand(new Vector2(contentPos.X, finalMax.Y), screenMax);
+        DimBand(new Vector2(contentPos.X, finalMin.Y), new Vector2(finalMin.X, finalMax.Y));
+        DimBand(new Vector2(finalMax.X, finalMin.Y), new Vector2(screenMax.X, finalMax.Y));
+
+        if (ImGui.IsMouseClicked(ImGuiMouseButton.Left) && !ImGui.IsMouseHoveringRect(finalMin, finalMax))
         {
             _openPostId = null;
             _postModalExpanded = false;
@@ -690,34 +1271,52 @@ internal sealed class KupoScreen
         }
 
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, Vector2.Zero);
-        ImGui.SetNextWindowPos(mMin, ImGuiCond.Always);
+        ImGui.SetNextWindowPos(finalMin, ImGuiCond.Always);
         ImGui.SetNextWindowSize(new Vector2(mw, mh), ImGuiCond.Always);
         var modalFlags = ImGuiWindowFlags.NoDecoration | ImGuiWindowFlags.NoBackground | ImGuiWindowFlags.NoSavedSettings
-                         | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse;
-        ImGui.Begin("##kupo-post-modal", modalFlags);
+                         | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse
+                         | ImGuiWindowFlags.NoNav;
+        var (baseColors, baseVars) = TabletChrome.StyleDepth();
+        var modalOpen = false;
         try
         {
-            // Match the tablet's font scale inside this window so the text measured above
-            // (line height, wrapped body width) is the size actually drawn here — otherwise the
-            // modal used the unscaled font and the wrapped body spilled past the right padding.
+            modalOpen = ImGui.Begin("##kupo-post-modal", modalFlags);
+            if (MathF.Abs(sc - 1f) > 0.0005f)
+            {
+                var center = (finalMin + finalMax) * 0.5f;
+                var half = new Vector2(mw, mh) * 0.5f * sc;
+                mMin = center - half;
+                mMax = center + half;
+            }
+            // Match the tablet's font scale inside this window so the text measured above (line
+            // height, wrapped body width) is the size actually drawn here — the modal window has
+            // its own font scale state and would otherwise draw with the unscaled face.
             ImGui.SetWindowFontScale(1f);
             var activeFontPx = MathF.Max(1f, ImGui.GetFontSize());
-            ImGui.SetWindowFontScale((20f * (scale / 1.3f)) / activeFontPx);
+            ImGui.SetWindowFontScale(20f * (scale / 1.3f) / activeFontPx);
 
+            uint Fade(uint c) => ((uint)(int)Math.Clamp(((c >> 24) & 0xFFu) * enterAlpha, 0f, 255f) << 24) | (c & 0x00FFFFFFu);
             var dl = ImGui.GetWindowDrawList();
-            // Shadow + card.
-            dl.AddRectFilled(mMin + new Vector2(0f, 4f * scale), mMax + new Vector2(0f, 4f * scale), 0x66000000u, 14f * scale);
-            dl.AddRectFilled(mMin, mMax, ImGui.ColorConvertFloat4ToU32(TabletChrome.Surface), 14f * scale);
-            dl.AddRect(mMin, mMax, TabletChrome.GuiColor(TabletChrome.Track), 14f * scale, ImDrawFlags.RoundCornersAll, 1f);
 
-            // Header: "AUTHOR · 5m ago" on the left, X close on the right.
-            var headerY = mMin.Y + headerH * 0.5f;
-            var headerText = $"{AuthorOf(post).ToUpperInvariant()} · {FormatAge(post.CreatedAt)} ago";
-            dl.AddText(new Vector2(mMin.X + pad, headerY - lineH * 0.5f), TabletChrome.GuiColor(TabletChrome.Accent), headerText);
-            var closeS = 26f * scale;
-            var closeP = new Vector2(mMax.X - pad - closeS, mMin.Y + (headerH - closeS) * 0.5f);
-            // Hit-test the X directly in screen space instead of an InvisibleButton: the button
-            // could lose the click to the card buttons underneath on the first frame.
+            // Glass card: translucent Surface 0.85, panel radius 12, Track outline.
+            dl.AddRectFilled(mMin, mMax, Fade(ACol(SurfaceColor(), GlassAlpha)), radius);
+            dl.AddRect(mMin, mMax, Fade(Col(TrackColor())), radius, ImDrawFlags.RoundCornersAll, HairlinePx * scale);
+
+            // Header: avatar + author name (Text) + "· 5m ago" (Meta) on the left, X close right.
+            var headerY = mMin.Y + pad + headerH * 0.5f;
+            var avatarS = AvatarPx * scale;
+            var ap = new Vector2(mMin.X + pad, mMin.Y + pad + (headerH - avatarS) * 0.5f);
+            DrawAvatar(dl, post, AuthorOf(post), ap, avatarS, scale);
+            var hx = ap.X + avatarS + gap;
+            var authorName = AuthorOf(post);
+            var headerNameW = ImGui.CalcTextSize(authorName).X;
+            var ageText = "· " + FormatAge(post.CreatedAt) + " ago";
+            var nameY = headerY - lineH * 0.5f;
+            dl.AddText(new Vector2(hx, nameY), Fade(Col(TextColor())), authorName);
+            dl.AddText(new Vector2(hx + headerNameW + gap, nameY), Fade(Col(MetaColor())), ageText);
+
+            var closeS = ClosePx * scale;
+            var closeP = new Vector2(mMax.X - pad - closeS, mMin.Y + pad + (headerH - closeS) * 0.5f);
             var closeRectMax = closeP + new Vector2(closeS, closeS);
             var closeInside = ImGui.IsMouseHoveringRect(closeP, closeRectMax);
             if (closeInside && ImGui.IsMouseClicked(ImGuiMouseButton.Left))
@@ -725,86 +1324,56 @@ internal sealed class KupoScreen
                 _openPostId = null;
                 _postModalExpanded = false;
             }
-            var closeHover = closeInside;
-            dl.AddRectFilled(closeP, closeP + new Vector2(closeS, closeS), ImGui.ColorConvertFloat4ToU32(closeHover ? TabletChrome.RowHover : TabletChrome.Track), 8f * scale);
-            var cx = closeP.X + closeS * 0.5f;
-            var cy = closeP.Y + closeS * 0.5f;
-            var xr = 5f * scale;
-            var closeCol = TabletChrome.GuiColor(TabletChrome.Text);
-            dl.AddLine(new Vector2(cx - xr, cy - xr), new Vector2(cx + xr, cy + xr), closeCol, 1.5f * scale);
-            dl.AddLine(new Vector2(cx - xr, cy + xr), new Vector2(cx + xr, cy - xr), closeCol, 1.5f * scale);
-            dl.AddLine(new Vector2(mMin.X + pad, mMin.Y + headerH), new Vector2(mMax.X - pad, mMin.Y + headerH), TabletChrome.GuiColor(TabletChrome.Track), 1f);
+            dl.AddRectFilled(closeP, closeRectMax, Fade(Col(closeInside ? RowHoverColor() : TrackColor())), ControlRadius(scale));
+            DrawX(dl, closeP, closeS, Fade(Col(TextColor())), 1.5f * scale);
 
-            // Body.
-            var y = mMin.Y + headerH + pad;
-            dl.AddText(new Vector2(mMin.X + pad, y), TabletChrome.GuiColor(TabletChrome.Text), bodyWrapped);
-            y += bodyLines * lineH + pad;
-            dl.AddLine(new Vector2(mMin.X + pad, y), new Vector2(mMax.X - pad, y), TabletChrome.GuiColor(TabletChrome.Track), 1f);
-            y += 1f + 8f * scale;
+            var ruleY = mMin.Y + pad + headerH + gap;
+            dl.AddLine(new Vector2(mMin.X + pad, ruleY), new Vector2(mMax.X - pad, ruleY), Fade(ACol(TrackColor(), HairlineAlpha)), HairlinePx * scale);
 
-            // Like (cat-with-balloon icon) / Comments pill buttons.
+            // Body: wrapped at the type scale (Body 0.95), full width of the inner column.
+            var y = ruleY + pad;
+            dl.AddText(new Vector2(mMin.X + pad, y), Fade(Col(TextColor())), bodyWrapped);
+            y += (bodyLines - 1) * bodyAdvance + bodyLineH + pad;
+            dl.AddLine(new Vector2(mMin.X + pad, y), new Vector2(mMax.X - pad, y), Fade(ACol(TrackColor(), HairlineAlpha)), HairlinePx * scale);
+            y += gap + pad;
+
+            // Quiet action row, matching the feed: heart+count first, then "Comments N".
             var likeCountText = post.LikeCount.ToString();
-            var likeIconS = 16f * scale;
-            var likeW = likeIconS + 4f * scale + ImGui.CalcTextSize(likeCountText).X + 24f * scale;
-            var buttonH = 24f * scale;
+            var likeIconS = HeartPx * scale;
+            var buttonH = ActionHitPx * scale;
+            var likeW = likeIconS + gap + ImGui.CalcTextSize(likeCountText).X + gap * 3f;
             var likeP = new Vector2(mMin.X + pad, y);
             ImGui.SetCursorScreenPos(likeP);
             if (ImGui.InvisibleButton($"##kupo-modal-like-{post.Id}", new Vector2(likeW, buttonH)))
-            {
-                post.LikedByMe = !post.LikedByMe;
-                post.LikeCount += post.LikedByMe ? 1 : -1;
-                KupoFeed.SetLike(post.Id, post.LikedByMe, post.LikeCount);
-                if (!post.IsLocal && !post.Id.StartsWith("local-", StringComparison.Ordinal))
-                    KupoActions.AddLike(post.Id);
-            }
+                ToggleLike(post);
             var likeHover = ImGui.IsItemHovered();
-            dl.AddRectFilled(likeP, likeP + new Vector2(likeW, buttonH), ImGui.ColorConvertFloat4ToU32(post.LikedByMe || likeHover ? TabletChrome.RowHover : TabletChrome.Track), 8f * scale);
-            var likeIconP = new Vector2(likeP.X + 12f * scale, likeP.Y + (buttonH - likeIconS) * 0.5f);
-            DrawHeart(dl, likeIconP, likeIconS,
-                ImGui.ColorConvertFloat4ToU32(post.LikedByMe ? TabletChrome.Accent : TabletChrome.Text), post.LikedByMe);
-            dl.AddText(new Vector2(likeIconP.X + likeIconS + 4f * scale, likeP.Y + (buttonH - lineH) * 0.5f),
-                ImGui.ColorConvertFloat4ToU32(post.LikedByMe ? TabletChrome.Accent : TabletChrome.Text), likeCountText);
+            if (likeHover)
+                ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
+            var likePop = LikePopFor(post.Id, dt);
+            var likeCol = post.LikedByMe ? AccentColor() : likeHover ? TextColor() : MetaColor();
+            var likeIconP = new Vector2(likeP.X, likeP.Y + (buttonH - likeIconS) * 0.5f);
+            DrawHeart(dl, likeIconP, likeIconS, Fade(Col(likeCol)), post.LikedByMe, likePop);
+            dl.AddText(new Vector2(likeIconP.X + likeIconS + gap, likeP.Y + (buttonH - lineH) * 0.5f), Fade(Col(likeCol)), likeCountText);
 
             var commentText = $"Comments {post.CommentCount}";
-            var commentW = ImGui.CalcTextSize(commentText).X + 24f * scale;
-            var commentP = new Vector2(likeP.X + likeW + 8f * scale, y);
+            var commentW = ImGui.CalcTextSize(commentText).X + gap * 2f;
+            var commentP = new Vector2(likeP.X + likeW + gap * 2.5f, y);
             ImGui.SetCursorScreenPos(commentP);
-            ImGui.InvisibleButton($"##kupo-modal-comments-{post.Id}", new Vector2(commentW, buttonH));
+            var focusInput = ImGui.InvisibleButton($"##kupo-modal-comments-{post.Id}", new Vector2(commentW, buttonH));
             var commentHover = ImGui.IsItemHovered();
-            dl.AddRectFilled(commentP, commentP + new Vector2(commentW, buttonH), ImGui.ColorConvertFloat4ToU32(commentHover ? TabletChrome.RowHover : TabletChrome.Track), 8f * scale);
-            dl.AddText(new Vector2(commentP.X + 12f * scale, commentP.Y + (buttonH - lineH) * 0.5f), TabletChrome.GuiColor(TabletChrome.Text), commentText);
-            y += buttonH + 10f * scale;
+            if (commentHover)
+                ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
+            dl.AddText(new Vector2(commentP.X + gap, commentP.Y + (buttonH - lineH) * 0.5f),
+                Fade(Col(commentHover ? AccentColor() : MetaColor())), commentText);
+            y += buttonH + gap;
 
-            // Comment box: "Write a comment..." — Enter posts the comment.
-            ImGui.SetCursorScreenPos(new Vector2(mMin.X + pad, y));
-            ImGui.SetNextItemWidth(innerW);
-            ImGui.PushStyleColor(ImGuiCol.FrameBg, ImGui.ColorConvertFloat4ToU32(TabletChrome.Track));
-            ImGui.PushStyleColor(ImGuiCol.Text, ImGui.ColorConvertFloat4ToU32(TabletChrome.Text));
-            var submitted = ImGui.InputTextWithHint("##kupo-modal-comment", "Write a comment...", ref _draft, 500, ImGuiInputTextFlags.EnterReturnsTrue);
-            ImGui.PopStyleColor(2);
-            if (submitted)
-            {
-                var body = _draft.Trim();
-                if (body.Length > 0)
-                {
-                    _draft = string.Empty;
-                    AetherLensComments.AddPending(post.Id, body);
-                    AetherLensComments.AddLocal(post.Id, "You", body);
-                    // Bump the count once (KupoFeed.BumpComment updates the shared feed arrays,
-                    // which already hold this same post instance — so don't increment again here).
-                    KupoFeed.BumpComment(post.Id);
-                }
-            }
-            // After submitting, return focus to the tablet window (not the box).
-            if (submitted) ImGui.SetKeyboardFocusHere(-1);
-            y += inputH + 10f * scale;
-
-            // Comments list.
+            // Comments area between the action row and the docked comment input.
+            var footerY = mMax.Y - footerH;
             if (!expanded)
             {
                 if (comments.Length == 0)
                 {
-                    dl.AddText(new Vector2(mMin.X + pad, y), TabletChrome.GuiColor(TabletChrome.Muted), "No comments yet.");
+                    dl.AddText(new Vector2(mMin.X + pad, y), Fade(Col(MetaColor())), "No comments yet.");
                 }
                 else
                 {
@@ -813,38 +1382,44 @@ internal sealed class KupoScreen
                     for (var i = first; i < comments.Length; i++)
                     {
                         var c = comments[i];
-                        if (y + lineH > mMax.Y - pad) break;
-                        dl.AddText(new Vector2(mMin.X + pad, y), TabletChrome.GuiColor(TabletChrome.Muted), c.Author);
-                        var authorW = ImGui.CalcTextSize(c.Author).X;
-                        var cBodyWrapped = WrapText(c.Body, MathF.Max(40f, innerW - authorW - 6f * scale));
-                        dl.AddText(new Vector2(mMin.X + pad + authorW + 6f * scale, y), TabletChrome.GuiColor(TabletChrome.Text), cBodyWrapped);
-                        y += cBodyWrapped.Split('\n').Length * lineH + 4f * scale;
+                        var cBodyWrapped = WrapText(c.Body, innerW);
+                        var cLines = cBodyWrapped.Split('\n').Length;
+                        if (y + LineH(MetaLine) + cLines * bodyAdvance > footerY - gap) break;
+                        dl.AddText(new Vector2(mMin.X + pad, y), Fade(Col(MetaColor())), c.Author);
+                        dl.AddText(new Vector2(mMin.X + pad, y + LineH(MetaLine)), Fade(Col(TextColor())), cBodyWrapped);
+                        y += LineH(MetaLine) + cLines * bodyAdvance + gap;
                     }
-                    if (comments.Length > 0)
+                    if (comments.Length > 3)
                     {
                         var expandLabel = "Expand";
-                        var expandW = ImGui.CalcTextSize(expandLabel).X + 24f * scale;
-                        var expY = MathF.Min(y + 2f * scale, mMax.Y - pad - 22f * scale);
+                        var expandLabelW = ImGui.CalcTextSize(expandLabel).X;
+                        var expandH = ExpandPx * scale;
+                        var chev = ImGui.CalcTextSize("v").X;
+                        var expandW = gap + expandLabelW + gap + chev + gap;
+                        var expY = MathF.Min(y, MathF.Max(mMin.Y + pad, footerY - gap - expandH));
                         var expP = new Vector2(mMin.X + pad, expY);
                         ImGui.SetCursorScreenPos(expP);
-                        if (ImGui.InvisibleButton($"##kupo-modal-expand-{post.Id}", new Vector2(expandW, 22f * scale)))
+                        if (ImGui.InvisibleButton($"##kupo-modal-expand-{post.Id}", new Vector2(expandW, expandH)))
                             _postModalExpanded = true;
                         var expHover = ImGui.IsItemHovered();
-                        dl.AddRectFilled(expP, expP + new Vector2(expandW, 22f * scale), ImGui.ColorConvertFloat4ToU32(expHover ? TabletChrome.RowHover : TabletChrome.Track), 8f * scale);
-                        dl.AddText(new Vector2(expP.X + 12f * scale, expP.Y + (22f * scale - lineH) * 0.5f), TabletChrome.GuiColor(TabletChrome.Text), expandLabel);
+                        if (expHover)
+                            ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
+                        var expCol = Fade(Col(expHover ? TextColor() : MetaColor()));
+                        dl.AddText(new Vector2(expP.X + gap, expP.Y + (expandH - lineH) * 0.5f), expCol, expandLabel);
+                        dl.AddText(new Vector2(expP.X + gap + expandLabelW + gap, expP.Y + (expandH - lineH) * 0.5f), expCol, "v");
                     }
                 }
             }
             else
             {
                 // Expanded: the post stays at the top, comments scroll below it.
-                var listH = MathF.Max(20f, mMax.Y - pad - y);
+                var listH = MathF.Max(U(scale) * 2f, footerY - gap - y);
                 ImGui.SetCursorScreenPos(new Vector2(mMin.X + pad, y));
                 ImGui.PushStyleColor(ImGuiCol.ChildBg, new Vector4(0f, 0f, 0f, 0f));
                 ImGui.BeginChild($"##kupo-modal-comments-list-{post.Id}", new Vector2(innerW, listH), false, ImGuiWindowFlags.None);
                 if (comments.Length == 0)
                 {
-                    ImGui.PushStyleColor(ImGuiCol.Text, ImGui.ColorConvertFloat4ToU32(TabletChrome.Muted));
+                    ImGui.PushStyleColor(ImGuiCol.Text, Fade(Col(MetaColor())));
                     ImGui.TextUnformatted("No comments yet.");
                     ImGui.PopStyleColor();
                 }
@@ -852,25 +1427,79 @@ internal sealed class KupoScreen
                 {
                     foreach (var c in comments)
                     {
-                        ImGui.PushStyleColor(ImGuiCol.Text, ImGui.ColorConvertFloat4ToU32(TabletChrome.Muted));
+                        ImGui.PushStyleColor(ImGuiCol.Text, Fade(Col(MetaColor())));
                         ImGui.TextUnformatted(c.Author);
                         ImGui.PopStyleColor();
-                        ImGui.PushStyleColor(ImGuiCol.Text, ImGui.ColorConvertFloat4ToU32(TabletChrome.Text));
+                        ImGui.PushStyleColor(ImGuiCol.Text, Fade(Col(TextColor())));
                         ImGui.TextWrapped(c.Body);
                         ImGui.PopStyleColor();
-                        ImGui.Dummy(new Vector2(0f, 4f * scale));
+                        ImGui.Dummy(new Vector2(0f, gap));
                     }
                 }
                 ImGui.EndChild();
                 ImGui.PopStyleColor();
             }
+
+            // Docked comment input at the modal bottom, spanning the inner width, with a "Post"
+            // pill at its right end. Enter posts the comment.
+            var inputY = footerY + pad * 0.5f;
+            var sendW = MathF.Max(44f * scale, ImGui.CalcTextSize("Post").X + gap * 2f);
+            var inputW = innerW - sendW - gap;
+            ImGui.SetCursorScreenPos(new Vector2(mMin.X + pad, inputY));
+            ImGui.SetNextItemWidth(inputW);
+            ImGui.PushStyleColor(ImGuiCol.FrameBg, Fade(ACol(TrackColor(), 0.55f)));
+            ImGui.PushStyleColor(ImGuiCol.Text, Fade(Col(TextColor())));
+            if (focusInput) ImGui.SetKeyboardFocusHere();
+            var submitted = ImGui.InputTextWithHint("##kupo-modal-comment", "Write a comment...", ref _draft, 500, ImGuiInputTextFlags.EnterReturnsTrue);
+            ImGui.PopStyleColor(2);
+            if (submitted)
+                SubmitComment(post.Id);
+            if (submitted) ImGui.SetKeyboardFocusHere(-1);
+
+            var canPost = !string.IsNullOrWhiteSpace(_draft);
+            var pillP = new Vector2(mMin.X + pad + inputW + gap, inputY);
+            ImGui.SetCursorScreenPos(pillP);
+            var clickedPost = ImGui.InvisibleButton($"##kupo-modal-send-{post.Id}", new Vector2(sendW, inputH));
+            var postHover = ImGui.IsItemHovered();
+            if (postHover)
+                ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
+            var pillH = inputH;
+            var pillR = PillRadius(pillH);
+            dl.AddRectFilled(pillP, pillP + new Vector2(sendW, pillH), Fade(Col(canPost ? AccentColor() : TrackColor())), pillR);
+            var postLabelW = ImGui.CalcTextSize("Post").X;
+            dl.AddText(new Vector2(pillP.X + (sendW - postLabelW) * 0.5f, pillP.Y + (pillH - lineH) * 0.5f),
+                Fade(Col(canPost ? TextColor() : MetaColor())), "Post");
+            if (clickedPost && canPost)
+                SubmitComment(post.Id);
+
+            // Hairline separating comments from the docked footer.
+            dl.AddLine(new Vector2(mMin.X + pad, footerY), new Vector2(mMax.X - pad, footerY), Fade(ACol(TrackColor(), HairlineAlpha)), HairlinePx * scale);
         }
         finally
         {
-            ImGui.End();
+            if (modalOpen)
+                ImGui.End();
             ImGui.PopStyleVar();
         }
+        TabletChrome.RestoreStyleDepth(baseColors, baseVars, "KupoScreen.Modal");
     }
+
+    /// <summary>Posts the modal's comment draft on a post: queued for the desktop app and shown
+    /// optimistically; the count bumps once (KupoFeed.BumpComment updates the shared feed arrays,
+    /// which already hold this same post instance, so it must not be incremented again here).</summary>
+    private void SubmitComment(string postId)
+    {
+        var body = _draft.Trim();
+        if (body.Length == 0) return;
+        _draft = string.Empty;
+        AetherLensComments.AddPending(postId, body);
+        AetherLensComments.AddLocal(postId, "You", body);
+        KupoFeed.BumpComment(postId);
+    }
+
+    // =====================================================================================
+    // Image/text helpers
+    // =====================================================================================
 
     /// <summary>UV range that crops a texture to a square (cover), preserving its aspect ratio.</summary>
     private static (Vector2, Vector2) CoverUv(int w, int h)

@@ -28,6 +28,14 @@ public sealed class Plugin : IDalamudPlugin
     [PluginService]
     internal static IDataManager DataManager { get; private set; } = null!;
 
+    /// <summary>Chat hook for the tablet messenger (inbound/outbound tells).</summary>
+    [PluginService]
+    internal static IChatGui ChatGui { get; private set; } = null!;
+
+    /// <summary>The tablet messenger's in-game side, created once the config is loaded and
+    /// disposed with the plugin. Exposed so the Messenger screen can reach it.</summary>
+    internal Ui.MessengerService? Messenger { get; private set; }
+
     public const string Name = "WardrobeBridge";
 
     private readonly Configuration _configuration;
@@ -43,6 +51,9 @@ public sealed class Plugin : IDalamudPlugin
     {
         _configuration = PluginInterface.GetPluginConfig() as Configuration ?? new Configuration();
         Ui.TabletFont.Directory = PluginInterface.ConfigDirectory.FullName;
+        // Build a base tablet font (Dalamud's default face + BMP emoji merge) so the tablet and
+        // the messenger's emoji work before/without the desktop app syncing a font.
+        Ui.TabletFont.EnsureBaseFont();
         ApplyDefaultWallpaper();
         Ui.AppTheme.Custom = Ui.AppTheme.FromHex(
             _configuration.TabletThemeBackground,
@@ -67,9 +78,18 @@ public sealed class Plugin : IDalamudPlugin
         _bridge.Start();
 
         // Headless for now: no panels are registered. Future UI modules call _ui.Add(panel).
+        Messenger = new Ui.MessengerService(Log);
         _ui = new UiHost();
-        _tablet = new TabletPanel(_penumbra, _folders, _meta, _configuration, Log, Textures);
+        _tablet = new TabletPanel(_penumbra, _folders, _meta, _configuration, Log, Textures, Messenger);
         _ui.Add(_tablet);
+        _ui.Add(new Ui.FloatingChatPanel(_tablet));
+        _ui.Add(new Ui.MessengerPopupPanel(
+            Messenger,
+            tabletVisible: () => _configuration.TabletOpen && !_configuration.TabletMinimized,
+            activePeer: () => _tablet.SelectedPeer,
+            openInTablet: peer => { _configuration.TabletOpen = true; _configuration.TabletMinimized = false; _tablet.OpenConversation(peer); },
+            isVisible: peer => string.Equals(_tablet.SelectedPeer, peer, StringComparison.Ordinal)
+                               || _tablet.IsPoppedOut(peer)));
         PluginInterface.UiBuilder.Draw += _ui.Draw;
         PluginInterface.UiBuilder.OpenConfigUi += ToggleTablet;
         PluginInterface.UiBuilder.OpenMainUi += ToggleTablet;
@@ -104,7 +124,7 @@ public sealed class Plugin : IDalamudPlugin
                 using var stream = typeof(Plugin).Assembly.GetManifestResourceStream("WardrobeBridge.Tokyo_Pink.png");
                 if (stream is null)
                 {
-                    Log.Warning("WardrobeBridge: bundled Tokyo_Pink wallpaper is missing from the assembly");
+                    Log.Warning("Atelier: bundled Tokyo_Pink wallpaper is missing from the assembly");
                     _configuration.TabletWallpaperInitialised = true;
                     return;
                 }
@@ -116,7 +136,7 @@ public sealed class Plugin : IDalamudPlugin
         }
         catch (Exception e)
         {
-            Log.Warning(e, "WardrobeBridge: could not install the default wallpaper");
+            Log.Warning(e, "Atelier: could not install the default wallpaper");
         }
     }
 
@@ -135,5 +155,6 @@ public sealed class Plugin : IDalamudPlugin
         Commands.RemoveHandler("/wardrobe");
         _bridge.Dispose();
         _penumbra.Dispose();
+        Messenger?.Dispose();
     }
 }

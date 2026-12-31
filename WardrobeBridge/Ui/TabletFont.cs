@@ -2,6 +2,7 @@ using Dalamud.Bindings.ImGui;
 using Dalamud.Interface.ManagedFontAtlas;
 using System.Net.Http;
 using System.Text.RegularExpressions;
+using WardrobeBridge.Security;
 
 namespace WardrobeBridge.Ui;
 
@@ -21,8 +22,10 @@ internal static class TabletFont
     private static string? _currentKey;
     private static string? _pendingKey;
     private static string? _dir;
+    private static bool _baseRequested;
 
-    /// <summary>The registered font, or null when the app hasn't synced one (use Dalamud's default).</summary>
+    /// <summary>The registered font, or null when neither the app-synced nor the startup base
+    /// font has been built yet (use Dalamud's default).</summary>
     public static IFontHandle? Handle => _handle;
 
     public static string? Directory { set => _dir = value; }
@@ -55,6 +58,272 @@ internal static class TabletFont
         _ = Task.Run(() => LoadAsync(key, first, weight));
     }
 
+    /// <summary>
+    /// Called once at plugin startup: builds a base tablet font (Dalamud's default face + the
+    /// BMP emoji merge) so the tablet — and the messenger's emoji and shortcodes — render even
+    /// when the desktop app is not running and never syncs a font. Without this the tablet only
+    /// got a font after an app /notify, and until then fell back to Dalamud's default face, which
+    /// has no emoji glyphs: every emoji drew as a box. A synced app font replaces this handle.
+    /// </summary>
+    public static void EnsureBaseFont()
+    {
+        lock (Gate)
+        {
+            if (_baseRequested || _handle is not null)
+                return;
+            _baseRequested = true;
+        }
+        _ = Task.Run(() => LoadBaseAsync());
+    }
+
+    private static async Task LoadBaseAsync()
+    {
+        try
+        {
+            var dir = _dir ?? Path.Combine(Path.GetTempPath(), "WardrobeBridge");
+            var fonts = Path.Combine(dir, "fonts");
+            System.IO.Directory.CreateDirectory(fonts);
+            var (emojiPath, symbolsPath) = await EnsureEmojiFontAsync(fonts).ConfigureAwait(false);
+            await Plugin.Framework.RunOnFrameworkThread(() =>
+            {
+                // A synced app font may have landed while we were downloading: keep it.
+                if (_handle is not null)
+                    return;
+                var atlas = Plugin.PluginInterface.UiBuilder.FontAtlas;
+                const float sizePx = 18f;
+                var handle = atlas.NewDelegateFontHandle(step =>
+                {
+                    step.OnPreBuild(pre =>
+                    {
+                        var main = pre.AddDalamudDefaultFont(sizePx);
+                        MergeEmoji(pre, main, emojiPath, symbolsPath, sizePx);
+                    });
+                });
+                _handle = handle;
+                Plugin.Log.Info("Atelier: base tablet font set (Dalamud default + emoji)");
+                LogIfFailed(handle, "base font");
+            }).ConfigureAwait(false);
+        }
+        catch (Exception e)
+        {
+            Plugin.Log.Warning(e, "Atelier: could not create the base tablet font");
+        }
+    }
+
+    /// <summary>Surfaces a font-atlas build failure: Dalamud stores it on the handle
+    /// (LoadException) and the handle simply stays unavailable — without reading it back a
+    /// failed build would silently fall back to the unmerged default face.</summary>
+    private static void LogIfFailed(IFontHandle handle, string what)
+    {
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await handle.WaitAsync().ConfigureAwait(false);
+                var err = handle.LoadException;
+                if (err is not null)
+                    Plugin.Log.Warning(err, "Atelier: tablet font build failed (" + what + ")");
+            }
+            catch (Exception e)
+            {
+                Plugin.Log.Warning(e, "Atelier: tablet font wait failed (" + what + ")");
+            }
+        });
+    }
+
+    /// <summary>Merges the BMP symbol faces into <paramref name="main"/>: Noto Emoji for the
+    /// emoji-block glyphs (sword U+2694, sparkles U+2728, star U+2B50, the composer toggle U+263A)
+    /// and Noto Sans Symbols 2 for the rest of 2600-27BF / 2B00-2BFF (the outline hearts and
+    /// dingbats U+2661, U+2606, U+2727 ... that Noto Emoji's BMP range does not cover). Both are
+    /// merged into the same ImFont; glyphs already present from the main face are left alone, so
+    /// the two faces only add what the text face lacks.</summary>
+    private static void MergeEmoji(IFontAtlasBuildToolkitPreBuild pre, ImFontPtr main, string? emojiPath, string? symbolsPath, float sizePx)
+    {
+        var hasMain = false;
+        unsafe { hasMain = !main.IsNull; }
+        if (!hasMain)
+            return;
+        if (emojiPath is not null)
+        {
+            var emoji = new SafeFontConfig { SizePx = sizePx, MergeFont = main, GlyphRanges = EmojiRanges };
+            pre.AddFontFromFile(emojiPath, in emoji);
+        }
+        if (symbolsPath is not null)
+        {
+            var symbols = new SafeFontConfig { SizePx = sizePx, MergeFont = main, GlyphRanges = EmojiRanges };
+            pre.AddFontFromFile(symbolsPath, in symbols);
+        }
+    }
+
+    /// <summary>Codepoints the emoji face (Noto Emoji) must contain before it is merged: the
+    /// catalog/picker glyphs it is the source for (sword, sparkles, star, the composer toggle)
+    /// and an aggregate that proves this is the full BMP emoji set, not Google Fonts' BMP-only
+    /// subset. Verified against Noto Emoji v65's cmap.</summary>
+    private static readonly int[] RequiredEmojiCodepoints =
+    {
+        0x2694, 0x2728, 0x2B50, 0x263A, 0x2764, 0x2665, 0x26A1, 0x2705, 0x274C,
+    };
+
+    /// <summary>Codepoints the symbols face (Noto Sans Symbols 2) must contain: it is the source
+    /// for the dingbat/arrow part of the merged blocks (outline hearts, stars, arrows U+2727 ...
+    /// that Noto Emoji lacks). Verified against its v25 cmap: the emoji-block codepoints it
+    /// legitimately does not carry (U+2728, U+2694, U+263A, U+27BF) are the emoji face's job.</summary>
+    private static readonly int[] RequiredSymbolsCodepoints =
+    {
+        0x2661, 0x2665, 0x2606, 0x2726, 0x2727, 0x2B50, 0x2B00, 0x2BFF,
+    };
+
+    private static bool IsCovered(byte[] bytes, IReadOnlyList<int> required)
+    {
+        try
+        {
+            var missing = SymbolFontCmap.Missing(bytes, required);
+            if (missing.Count == 0)
+                return true;
+            if (SymbolFontCmap.ReadBmpCodepoints(bytes) is { } set)
+                Plugin.Log.Info($"Atelier: downloaded face covers {set.Count} BMP codepoints but lacks {string.Join(",", missing.Select(c => "U+" + c.ToString("X4")))}");
+            Plugin.Log.Warning($"Atelier: downloaded symbol font lacks {missing.Count} required codepoint(s), e.g. U+{missing[0]:X4}");
+            return false;
+        }
+        catch (Exception e)
+        {
+            Plugin.Log.Warning(e, "Atelier: could not validate downloaded symbol font");
+            return false;
+        }
+    }
+
+    private static bool IsCovered(string path, IReadOnlyList<int> required)
+    {
+        try
+        {
+            var bytes = File.ReadAllBytes(path);
+            var missing = SymbolFontCmap.Missing(bytes, required);
+            if (missing.Count == 0)
+                return true;
+            if (SymbolFontCmap.ReadBmpCodepoints(bytes) is { } set)
+                Plugin.Log.Info($"Atelier: {Path.GetFileName(path)} covers {set.Count} BMP codepoints but lacks {string.Join(",", missing.Select(c => "U+" + c.ToString("X4")))}");
+            Plugin.Log.Warning($"Atelier: symbol font {Path.GetFileName(path)} lacks {missing.Count} required codepoint(s), e.g. U+{missing[0]:X4}");
+            return false;
+        }
+        catch (Exception e)
+        {
+            Plugin.Log.Warning(e, "Atelier: could not validate symbol font " + Path.GetFileName(path));
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// BMP-only emoji ranges for the merged symbol faces. Noto Emoji is a static face in this
+    /// build (cmap format 4 + 12, full emoji coverage up to U+1FAFF); ImGui's glyph ranges are
+    /// 16-bit (ushort pairs) so only the BMP part can be merged: Misc Symbols/Dingbats (2600-27BF,
+    /// which includes the catalog's sword U+2694 and heart U+2764) and Misc Symbols and Arrows
+    /// (2B00-2BFF, star U+2B50). VS16 (FE0F) is stripped at draw time instead of being registered,
+    /// so it cannot render as a stray box. Must be zero-terminated at an even index — Dalamud
+    /// validates that.
+    /// NOTE: astral codepoints (U+1F300+) cannot be expressed by Dalamud's ushort ranges; those
+    /// keep the game's placeholder box. See Task 4 notes.
+    /// </summary>
+    private static readonly ushort[] EmojiRanges = { 0x2600, 0x27BF, 0x2B00, 0x2BFF, 0 };
+
+    /// <summary>Ensures the two BMP symbol faces exist in the fonts folder, each validated for
+    /// the codepoints it is merged for: Noto Emoji (emoji-block glyphs) and Noto Sans Symbols 2
+    /// (the rest of 2600-27BF / 2B00-2BFF — outline hearts, dingbats, arrows that Noto Emoji's
+    /// BMP range does not carry). Downloads only what is missing or fails validation. Either
+    /// path may be null when its download is not possible: the tablet then simply lacks the
+    /// merged glyphs of that face.</summary>
+    private static async Task<(string? Emoji, string? Symbols)> EnsureEmojiFontAsync(string fonts)
+    {
+        var emoji = await EnsureSymbolFaceAsync(fonts,
+            "NotoEmoji-400.v2.ttf", "Noto Emoji", "NotoEmoji-400.ttf",
+            RequiredEmojiCodepoints, "Noto Emoji").ConfigureAwait(false);
+        var symbols = await EnsureSymbolFaceAsync(fonts,
+            "NotoSansSymbols2-400.v2.ttf", "Noto Sans Symbols 2", "NotoSansSymbols2-400.ttf",
+            RequiredSymbolsCodepoints, "Noto Sans Symbols 2").ConfigureAwait(false);
+        return (emoji, symbols);
+    }
+
+    /// <summary>One symbol face: reuse the cached file when it passes the cmap coverage gate,
+    /// otherwise download the full static vector face from Google Fonts (the CSS endpoint's
+    /// truetype URL — the same allowlisted hosts as the app's UI font), validate the bytes, and
+    /// cache them. A pre-v2 cache file (the old, BMP-subset NotoEmoji-400.ttf) is deleted so a
+    /// stale bad file never wins over a fresh download.</summary>
+    private static async Task<string?> EnsureSymbolFaceAsync(string fonts, string fileName, string family,
+        string legacyFileName, int[] required, string label)
+    {
+        var path = Path.Combine(fonts, fileName);
+        if (File.Exists(path) && new FileInfo(path).Length > 0
+            && IsCovered(path, required))
+            return path;
+
+        // Invalidate the old cache name (v1 NotoEmoji-400.ttf): it was the BMP subset.
+        var legacy = Path.Combine(fonts, legacyFileName);
+        try
+        {
+            if (File.Exists(legacy))
+            {
+                File.Delete(legacy);
+                Plugin.Log.Info($"Atelier: deleted stale symbol font cache {legacyFileName}");
+            }
+        }
+        catch (Exception e)
+        {
+            Plugin.Log.Warning(e, "Atelier: could not delete stale symbol font " + legacyFileName);
+        }
+
+        try
+        {
+            var cssUrl = $"https://fonts.googleapis.com/css2?family={Uri.EscapeDataString(family).Replace("%20", "+")}";
+            var cssBytes = WardrobeBridge.Security.RemoteFetch.TryGetBytes(Http, cssUrl, WardrobeBridge.Security.UrlValidator.DownloadKind.Css, out var cssErr);
+            if (cssBytes is null)
+            {
+                Plugin.Log.Warning($"Atelier: {label} CSS rejected: " + cssErr);
+                return null;
+            }
+            var css = System.Text.Encoding.UTF8.GetString(cssBytes);
+            // A static (non-variable) face: the CSS has one @font-face with a truetype URL. A
+            // variable face would list several stops; take the first truetype URL either way.
+            var match = Regex.Match(css, @"url\(([^)]+)\)\s*format\('truetype'\)");
+            if (!match.Success)
+                match = Regex.Match(css, @"url\(([^)]+)\)");
+            if (!match.Success)
+            {
+                Plugin.Log.Warning($"Atelier: no TrueType URL in {label} CSS");
+                return null;
+            }
+            var fontUrl = WardrobeBridge.Security.UrlValidator.ResolveRedirect(
+                WardrobeBridge.Security.UrlValidator.Validate(cssUrl, forFonts: true)!, match.Groups[1].Value, forFonts: true);
+            if (fontUrl is null)
+            {
+                Plugin.Log.Warning($"Atelier: {label} file URL rejected");
+                return null;
+            }
+            var bytes = WardrobeBridge.Security.RemoteFetch.TryGetBytes(Http, fontUrl.AbsoluteUri, WardrobeBridge.Security.UrlValidator.DownloadKind.Font, out var fontErr);
+            if (bytes is null)
+            {
+                Plugin.Log.Warning($"Atelier: {label} file rejected: " + fontErr);
+                return null;
+            }
+            if (bytes.Length == 0)
+                return null;
+            // Coverage gate: the merge is only as good as the face's cmap. Refusing an
+            // under-covered file (the old subset would draw "?" boxes for the codepoints it
+            // lacks) fails closed — no merge is better than a half-covered one.
+            if (!IsCovered(bytes, required))
+            {
+                Plugin.Log.Warning($"Atelier: {label} download fails BMP symbol coverage — not cached");
+                return null;
+            }
+            await File.WriteAllBytesAsync(path, bytes).ConfigureAwait(false);
+            Plugin.Log.Info($"Atelier: cached symbol font {fileName}");
+            return path;
+        }
+        catch (Exception e)
+        {
+            Plugin.Log.Warning(e, "Atelier: could not download the symbol font " + label);
+            return null;
+        }
+    }
+
     private static async Task LoadAsync(string key, string family, int weight)
     {
         try
@@ -71,7 +340,7 @@ internal static class TabletFont
                 var cssBytes = WardrobeBridge.Security.RemoteFetch.TryGetBytes(Http, cssUrl, WardrobeBridge.Security.UrlValidator.DownloadKind.Css, out var cssErr);
                 if (cssBytes is null)
                 {
-                    Plugin.Log.Warning("WardrobeBridge: Google Fonts CSS rejected for " + family + ": " + cssErr);
+                    Plugin.Log.Warning("Atelier: Google Fonts CSS rejected for " + family + ": " + cssErr);
                     return;
                 }
                 var css = System.Text.Encoding.UTF8.GetString(cssBytes);
@@ -80,7 +349,7 @@ internal static class TabletFont
                     match = Regex.Match(css, @"url\(([^)]+)\)");
                 if (!match.Success)
                 {
-                    Plugin.Log.Warning("WardrobeBridge: no TrueType URL in Google Fonts CSS for " + family);
+                    Plugin.Log.Warning("Atelier: no TrueType URL in Google Fonts CSS for " + family);
                     return;
                 }
                 // The CSS points at a relative or gstatic URL: resolve it against the CSS URL
@@ -89,17 +358,22 @@ internal static class TabletFont
                     WardrobeBridge.Security.UrlValidator.Validate(cssUrl, forFonts: true)!, match.Groups[1].Value, forFonts: true);
                 if (fontUrl is null)
                 {
-                    Plugin.Log.Warning("WardrobeBridge: Google Fonts file URL rejected for " + family);
+                    Plugin.Log.Warning("Atelier: Google Fonts file URL rejected for " + family);
                     return;
                 }
                 var bytes = WardrobeBridge.Security.RemoteFetch.TryGetBytes(Http, fontUrl.AbsoluteUri, WardrobeBridge.Security.UrlValidator.DownloadKind.Font, out var fontErr);
                 if (bytes is null)
                 {
-                    Plugin.Log.Warning("WardrobeBridge: Google Fonts file rejected for " + family + ": " + fontErr);
+                    Plugin.Log.Warning("Atelier: Google Fonts file rejected for " + family + ": " + fontErr);
                     return;
                 }
                 await File.WriteAllBytesAsync(path, bytes).ConfigureAwait(false);
             }
+
+            // Emoji fallback: merged into the main face after the base font is built. Astral emoji
+            // can't be registered through Dalamud's ushort ranges, so the merge covers the BMP
+            // blocks only; failure to fetch it is non-fatal (text simply uses the game fallback).
+            var (emojiPath, symbolsPath) = await EnsureEmojiFontAsync(fonts).ConfigureAwait(false);
 
             await Plugin.Framework.RunOnFrameworkThread(() =>
             {
@@ -112,7 +386,8 @@ internal static class TabletFont
                     step.OnPreBuild(pre =>
                     {
                         var config = new SafeFontConfig { SizePx = sizePx };
-                        pre.AddFontFromFile(path, in config);
+                        var main = pre.AddFontFromFile(path, in config);
+                        MergeEmoji(pre, main, emojiPath, symbolsPath, sizePx);
                     });
                 });
                 var old = _handle;
@@ -124,7 +399,8 @@ internal static class TabletFont
                     if (_pendingKey == key)
                         _pendingKey = null;
                 }
-                Plugin.Log.Info($"WardrobeBridge: tablet font set to {family} {weight}");
+                Plugin.Log.Info($"Atelier: tablet font set to {family} {weight}");
+                LogIfFailed(handle, $"app font {family} {weight}");
             }).ConfigureAwait(false);
         }
         catch (Exception e)
@@ -134,7 +410,7 @@ internal static class TabletFont
                 if (_pendingKey == key)
                     _pendingKey = null;
             }
-            Plugin.Log.Warning(e, "WardrobeBridge: could not load tablet font " + family);
+            Plugin.Log.Warning(e, "Atelier: could not load tablet font " + family);
         }
     }
 }

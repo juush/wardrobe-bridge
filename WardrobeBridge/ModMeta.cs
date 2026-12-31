@@ -69,7 +69,7 @@ public sealed class ModMeta
         }
         catch (Exception e)
         {
-            _log.Warning(e, $"WardrobeBridge: could not read meta for '{modDirectory}'");
+            _log.Warning(e, $"Atelier: could not read meta for '{modDirectory}'");
             return Empty;
         }
     }
@@ -300,7 +300,7 @@ public sealed class ModMeta
             }
             catch (Exception e)
             {
-                _log.Warning(e, $"WardrobeBridge: could not read group file '{groupFile}'");
+                _log.Warning(e, $"Atelier: could not read group file '{groupFile}'");
             }
         }
         var parsed = new WardrobeBridge.Security.ModDefinitions.Parsed(defaultFiles, groups);

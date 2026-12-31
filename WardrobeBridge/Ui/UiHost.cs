@@ -26,15 +26,43 @@ public sealed class UiHost
         if (_panels.Count == 0)
             return;
 
-        foreach (var panel in _panels)
+        // Frame-boundary guard: the ImGui style/font stacks are global (shared with every other
+        // plugin and Dalamud window). Snapshot them on entry and, whatever a panel did — early
+        // return, throw, a missed pop — restore the baseline at exit so bridge styling can never
+        // bleed into the rest of the UI. Costs two counter reads per frame.
+        var (baseColors, baseVars) = TabletChrome.StyleDepth();
+        var baseFonts = TabletChrome.FontStackDepth();
+        try
         {
-            try
+            foreach (var panel in _panels)
             {
-                panel.Draw();
+                try
+                {
+                    panel.Draw();
+                }
+                catch (Exception e)
+                {
+                    Plugin.Log.Error(e, $"Atelier: panel '{panel.Id}' failed to draw");
+                    // The failing panel may have left pushes behind: unwind them now so the next
+                    // panel does not draw with (or record as baseline) a poisoned stack.
+                    TabletChrome.RestoreStyleDepth(baseColors, baseVars, $"panel '{panel.Id}' (exception)");
+                    var extraFonts = TabletChrome.FontStackDepth() - baseFonts;
+                    for (var i = 0; i < extraFonts; i++)
+                    {
+                        if (i == 0) Plugin.Log.Warning($"Atelier: unbalanced font pushes after panel '{panel.Id}': {extraFonts} — popped");
+                        ImGui.PopFont();
+                    }
+                }
             }
-            catch (Exception e)
+        }
+        finally
+        {
+            TabletChrome.RestoreStyleDepth(baseColors, baseVars, "UiHost frame");
+            var leftoverFonts = TabletChrome.FontStackDepth() - baseFonts;
+            for (var i = 0; i < leftoverFonts; i++)
             {
-                Plugin.Log.Error(e, $"WardrobeBridge: panel '{panel.Id}' failed to draw");
+                if (i == 0) Plugin.Log.Warning($"Atelier: unbalanced font pushes at frame end: {leftoverFonts} — popped");
+                ImGui.PopFont();
             }
         }
     }

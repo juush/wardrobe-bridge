@@ -81,7 +81,7 @@ public sealed class Penumbra : IDisposable
         try { return _getModList.Invoke(); }
         catch (Exception e)
         {
-            _log.Warning(e, "WardrobeBridge: GetModList failed");
+            _log.Warning(e, "Atelier: GetModList failed");
             return new();
         }
     }
@@ -91,7 +91,7 @@ public sealed class Penumbra : IDisposable
         try { return _getCollections.Invoke(); }
         catch (Exception e)
         {
-            _log.Warning(e, "WardrobeBridge: GetCollections failed");
+            _log.Warning(e, "Atelier: GetCollections failed");
             return new();
         }
     }
@@ -124,7 +124,7 @@ public sealed class Penumbra : IDisposable
         }
         catch (Exception e)
         {
-            _log.Warning(e, "WardrobeBridge: GetCollectionForObject failed");
+            _log.Warning(e, "Atelier: GetCollectionForObject failed");
         }
 
         try
@@ -135,7 +135,7 @@ public sealed class Penumbra : IDisposable
         }
         catch (Exception e)
         {
-            _log.Warning(e, "WardrobeBridge: GetCollection(Current) failed");
+            _log.Warning(e, "Atelier: GetCollection(Current) failed");
         }
 
         return null;
@@ -156,7 +156,7 @@ public sealed class Penumbra : IDisposable
         }
         catch (Exception e)
         {
-            _log.Warning(e, "WardrobeBridge: GetAllModSettings failed");
+            _log.Warning(e, "Atelier: GetAllModSettings failed");
             return new();
         }
     }
@@ -180,7 +180,7 @@ public sealed class Penumbra : IDisposable
         }
         catch (Exception e)
         {
-            _log.Warning(e, "WardrobeBridge: GetAvailableModSettings failed");
+            _log.Warning(e, "Atelier: GetAvailableModSettings failed");
             return new();
         }
     }
@@ -197,7 +197,7 @@ public sealed class Penumbra : IDisposable
         }
         catch (Exception e)
         {
-            _log.Warning(e, "WardrobeBridge: GetCurrentModSettings failed");
+            _log.Warning(e, "Atelier: GetCurrentModSettings failed");
             return new();
         }
     }
@@ -207,7 +207,7 @@ public sealed class Penumbra : IDisposable
         try { return _trySetModSetting.Invoke(collectionId, modDirectory, groupName, optionName, string.Empty); }
         catch (Exception e)
         {
-            _log.Warning(e, "WardrobeBridge: TrySetModSetting failed");
+            _log.Warning(e, "Atelier: TrySetModSetting failed");
             return PenumbraApiEc.UnknownError;
         }
     }
@@ -217,7 +217,7 @@ public sealed class Penumbra : IDisposable
         try { return _trySetModSettings.Invoke(collectionId, modDirectory, groupName, optionNames, string.Empty); }
         catch (Exception e)
         {
-            _log.Warning(e, "WardrobeBridge: TrySetModSettings failed");
+            _log.Warning(e, "Atelier: TrySetModSettings failed");
             return PenumbraApiEc.UnknownError;
         }
     }
@@ -231,7 +231,7 @@ public sealed class Penumbra : IDisposable
         try { return _resolvePlayerPath.Invoke(gamePath); }
         catch (Exception e)
         {
-            _log.Debug($"WardrobeBridge: ResolvePlayerPath failed: {e.Message}");
+            _log.Debug($"Atelier: ResolvePlayerPath failed: {e.Message}");
             return null;
         }
     }
@@ -246,7 +246,7 @@ public sealed class Penumbra : IDisposable
         }
         catch (Exception e)
         {
-            _log.Warning(e, "WardrobeBridge: GetModDirectory failed");
+            _log.Warning(e, "Atelier: GetModDirectory failed");
             return null;
         }
     }
@@ -261,7 +261,7 @@ public sealed class Penumbra : IDisposable
         }
         catch (Exception e)
         {
-            _log.Warning(e, "WardrobeBridge: GetModPath failed");
+            _log.Warning(e, "Atelier: GetModPath failed");
             return null;
         }
     }
@@ -280,7 +280,7 @@ public sealed class Penumbra : IDisposable
         }
         catch (Exception e)
         {
-            _log.Warning(e, "WardrobeBridge: GetModPath failed");
+            _log.Warning(e, "Atelier: GetModPath failed");
             return null;
         }
     }
@@ -297,7 +297,7 @@ public sealed class Penumbra : IDisposable
         try { return _setModPath.Invoke(modDirectory, newRelativePath); }
         catch (Exception e)
         {
-            _log.Warning(e, "WardrobeBridge: SetModPath failed");
+            _log.Warning(e, "Atelier: SetModPath failed");
             return PenumbraApiEc.UnknownError;
         }
     }
@@ -308,7 +308,7 @@ public sealed class Penumbra : IDisposable
         try { return _deleteMod.Invoke(modDirectory, string.Empty); }
         catch (Exception e)
         {
-            _log.Warning(e, "WardrobeBridge: DeleteMod failed");
+            _log.Warning(e, "Atelier: DeleteMod failed");
             return PenumbraApiEc.UnknownError;
         }
     }
@@ -319,7 +319,7 @@ public sealed class Penumbra : IDisposable
         try { return _reloadMod.Invoke(modDirectory, string.Empty); }
         catch (Exception e)
         {
-            _log.Warning(e, "WardrobeBridge: ReloadMod failed");
+            _log.Warning(e, "Atelier: ReloadMod failed");
             return PenumbraApiEc.UnknownError;
         }
     }
@@ -330,7 +330,7 @@ public sealed class Penumbra : IDisposable
         try { return _installMod.Invoke(modFilePackagePath); }
         catch (Exception e)
         {
-            _log.Warning(e, "WardrobeBridge: InstallMod failed");
+            _log.Warning(e, "Atelier: InstallMod failed");
             return PenumbraApiEc.UnknownError;
         }
     }
@@ -341,7 +341,7 @@ public sealed class Penumbra : IDisposable
         try { return _addMod.Invoke(modDirectory); }
         catch (Exception e)
         {
-            _log.Warning(e, "WardrobeBridge: AddMod failed");
+            _log.Warning(e, "Atelier: AddMod failed");
             return PenumbraApiEc.UnknownError;
         }
     }
@@ -356,7 +356,7 @@ public sealed class Penumbra : IDisposable
         }
         catch (Exception e)
         {
-            _log.Warning(e, "WardrobeBridge: GetChangedItems failed");
+            _log.Warning(e, "Atelier: GetChangedItems failed");
             return Array.Empty<string>();
         }
     }
@@ -366,7 +366,7 @@ public sealed class Penumbra : IDisposable
         try { return _trySetMod.Invoke(collectionId, modDirectory, enabled); }
         catch (Exception e)
         {
-            _log.Warning(e, "WardrobeBridge: TrySetMod failed");
+            _log.Warning(e, "Atelier: TrySetMod failed");
             return PenumbraApiEc.UnknownError;
         }
     }
