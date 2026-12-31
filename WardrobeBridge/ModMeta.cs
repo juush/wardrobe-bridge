@@ -13,6 +13,24 @@ public sealed class ModMeta
     private readonly IPluginLog _log;
     private readonly Dictionary<string, (DateTime Mtime, ModMetaEntry Entry)> _cache = new();
 
+    /// <summary>
+    /// Parsed definition-file cache: the group option->files mapping (and whether a default_mod
+    /// exists) for a mod directory, keyed by the newest mtime + file set of its definition
+    /// files. FindConflicts calls HasDefinition/AppliedFiles for every enabled mod on each
+    /// toggle; without this each toggle re-enumerated and re-parsed every mod's json files.
+    /// </summary>
+    private readonly Dictionary<string, CachedDefinition> _definitionCache = new();
+
+    /// <summary>
+    /// A mod's parsed on-disk definition: whether the default_mod.json(.bak) exists, its file
+    /// list, and the group files with their option->files mapping (first occurrence of a group
+    /// name wins, matching AppliedFiles' seenGroups rule).
+    /// </summary>
+    private sealed record ModDefinition(
+        string? DefaultFile,
+        bool HasGroupFiles,
+        WardrobeBridge.Security.ModDefinitions.Parsed Parsed);
+
     public ModMeta(Penumbra penumbra, IPluginLog log)
     {
         _penumbra = penumbra;
@@ -178,23 +196,23 @@ public sealed class ModMeta
     }
 
     /// <summary>Forget all cached metadata so the next Get re-reads meta.json and rescans folders.</summary>
-    public void ClearCache() => _cache.Clear();
+    public void ClearCache()
+    {
+        _cache.Clear();
+        _definitionCache.Clear();
+    }
 
     private static readonly ModMetaEntry Empty = new(null, null, null, null, null);
 
     /// <summary>
     /// True when the mod has an on-disk definition file (live or .bak): a default_mod.json or a
-    /// group_*.json, which carries its option->files mapping.
+    /// group_*.json, which carries its option->files mapping. Reads the cached definition (same
+    /// as AppliedFiles) so a conflict scan does not enumerate the folder per call.
     /// </summary>
     public bool HasDefinition(string modDirectory)
     {
-        var root = _penumbra.ModRoot();
-        if (string.IsNullOrWhiteSpace(root))
-            return false;
-        var dir = Path.Combine(root, modDirectory);
-        if (!Directory.Exists(dir))
-            return false;
-        return FindModFile(dir, "default_mod.json", "default_mod.json.bak") is not null || GroupFiles(dir).Any();
+        var definition = LoadDefinition(modDirectory);
+        return definition is not null && (definition.DefaultFile is not null || definition.HasGroupFiles);
     }
 
     /// <summary>
@@ -210,41 +228,83 @@ public sealed class ModMeta
     /// </summary>
     public string[] AppliedFiles(string modDirectory, Dictionary<string, List<string>> selected)
     {
+        var definition = LoadDefinition(modDirectory);
+        if (definition is null)
+            return Array.Empty<string>();
+        return WardrobeBridge.Security.ModDefinitions.Applied(definition.Parsed, selected);
+    }
+
+    /// <summary>
+    /// The mod's parsed definition, cached by (newest definition-file mtime, group file list).
+    /// A change to any default_mod/group file (newest mtime moves, new/removed group file, a
+    /// live .json replacing a .bak) invalidates the entry. Returns null when the mod folder is
+    /// missing or Penumbra has no root yet.
+    /// </summary>
+    private ModDefinition? LoadDefinition(string modDirectory)
+    {
         var root = _penumbra.ModRoot();
         if (string.IsNullOrWhiteSpace(root))
-            return Array.Empty<string>();
+            return null;
         var dir = Path.Combine(root, modDirectory);
         if (!Directory.Exists(dir))
-            return Array.Empty<string>();
+            return null;
 
-        var files = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        AddFiles(files, FindModFile(dir, "default_mod.json", "default_mod.json.bak"));
-        var seenGroups = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var groupFile in GroupFiles(dir))
+        var defaultFile = FindModFile(dir, "default_mod.json", "default_mod.json.bak");
+        var groupFiles = GroupFiles(dir).ToArray();
+        // Newest mtime across the definition files: any edit/image change moves it.
+        var newest = DateTime.MinValue;
+        try
+        {
+            var paths = groupFiles.Concat(defaultFile is null ? Array.Empty<string>() : new[] { defaultFile });
+            foreach (var f in paths)
+            {
+                var t = File.GetLastWriteTimeUtc(f);
+                if (t > newest) newest = t;
+            }
+        }
+        catch
+        {
+            // Unstat-able files: fall through and re-parse (cache key stays MinValue).
+        }
+
+        var key = string.Join("|", groupFiles);
+        if (_definitionCache.TryGetValue(dir, out var cached)
+            && cached.Mtime == newest
+            && string.Equals(cached.GroupFiles, key, StringComparison.Ordinal))
+            return cached.Definition;
+
+        var definition = ParseDefinition(defaultFile, groupFiles);
+        _definitionCache[dir] = new CachedDefinition(newest, key, definition);
+        return definition;
+    }
+
+    private sealed record CachedDefinition(DateTime Mtime, string GroupFiles, ModDefinition Definition);
+
+    private ModDefinition ParseDefinition(string? defaultFile, string[] groupFiles)
+    {
+        var defaultFiles = defaultFile is null
+            ? Array.Empty<string>()
+            : WardrobeBridge.Security.ModDefinitions.DefaultFiles(File.ReadAllText(defaultFile));
+
+        // Group name -> option name -> files. First group with a given name wins (same rule as
+        // AppliedFiles' seenGroups); option names are matched case-insensitively by the helper.
+        var groups = new Dictionary<string, Dictionary<string, string[]>>(StringComparer.Ordinal);
+        foreach (var groupFile in groupFiles)
         {
             try
             {
-                var group = JObject.Parse(File.ReadAllText(groupFile));
-                var groupName = group.Value<string>("Name");
-                if (string.IsNullOrEmpty(groupName) || !seenGroups.Add(groupName))
+                var g = WardrobeBridge.Security.ModDefinitions.Group(File.ReadAllText(groupFile));
+                if (g is null || groups.ContainsKey(g.Value.Name))
                     continue;
-                var chosen = selected.TryGetValue(groupName, out var sel) ? sel : new List<string>();
-                if (group["Options"] is not JArray options)
-                    continue;
-                foreach (var opt in options.OfType<JObject>())
-                {
-                    var optName = opt.Value<string>("Name");
-                    if (optName is null || !chosen.Contains(optName, StringComparer.OrdinalIgnoreCase))
-                        continue;
-                    AddFileKeys(files, opt["Files"] as JObject);
-                }
+                groups[g.Value.Name] = g.Value.Options;
             }
             catch (Exception e)
             {
                 _log.Warning(e, $"WardrobeBridge: could not read group file '{groupFile}'");
             }
         }
-        return files.ToArray();
+        var parsed = new WardrobeBridge.Security.ModDefinitions.Parsed(defaultFiles, groups);
+        return new ModDefinition(defaultFile, groupFiles.Length > 0, parsed);
     }
 
     /// <summary>
@@ -285,26 +345,4 @@ public sealed class ModMeta
         foreach (var f in backup) yield return f;
     }
 
-    private static void AddFiles(HashSet<string> files, string? path)
-    {
-        if (path is null)
-            return;
-        try
-        {
-            var json = JObject.Parse(File.ReadAllText(path));
-            AddFileKeys(files, json["Files"] as JObject);
-        }
-        catch
-        {
-            // Unreadable mod file: contributes nothing, same as a mod with no files.
-        }
-    }
-
-    private static void AddFileKeys(HashSet<string> files, JObject? obj)
-    {
-        if (obj is null)
-            return;
-        foreach (var prop in obj.Properties())
-            files.Add(prop.Name);
-    }
 }

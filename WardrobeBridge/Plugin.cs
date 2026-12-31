@@ -61,8 +61,9 @@ public sealed class Plugin : IDalamudPlugin
         var meta = new ModMeta(_penumbra, Log);
         _meta = meta;
         _glamourer = new Glamourer(PluginInterface, Objects, Framework, Log);
+        var jobTracker = new JobTracker(Objects, Framework);
         var modelCapture = new ModelCapture(Objects, Framework, Log, _penumbra, DataManager);
-        _bridge = new HttpBridge(_configuration, _penumbra, _glamourer, modelCapture, meta, folders, Log, PluginInterface);
+        _bridge = new HttpBridge(_configuration, _penumbra, _glamourer, jobTracker, modelCapture, meta, folders, Log, PluginInterface, DataManager);
         _bridge.Start();
 
         // Headless for now: no panels are registered. Future UI modules call _ui.Add(panel).

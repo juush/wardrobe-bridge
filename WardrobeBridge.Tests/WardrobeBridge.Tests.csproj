@@ -15,9 +15,20 @@
     <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2" />
   </ItemGroup>
 
-  <!-- Test the pure security helpers without pulling in Dalamud / the plugin SDK. -->
+  <!-- Test the pure helpers without pulling in Dalamud / the plugin SDK. -->
   <ItemGroup>
     <Compile Include="../WardrobeBridge/Security/BridgeGuard.cs" Link="BridgeGuard.cs" />
+    <Compile Include="../WardrobeBridge/Security/ModsWatch.cs" Link="ModsWatch.cs" />
+    <Compile Include="../WardrobeBridge/Security/Jobs.cs" Link="Jobs.cs" />
+    <Compile Include="../WardrobeBridge/Security/ChangedItemSlots.cs" Link="ChangedItemSlots.cs" />
+    <Compile Include="../WardrobeBridge/Security/ItemLookup.cs" Link="ItemLookup.cs" />
+    <Compile Include="../WardrobeBridge/Security/CustomizeIcons.cs" Link="CustomizeIcons.cs" />
+    <Compile Include="../WardrobeBridge/Security/ItemsBySlot.cs" Link="ItemsBySlot.cs" />
+    <Compile Include="../WardrobeBridge/Security/ModDefinitions.cs" Link="ModDefinitions.cs" />
+    <Compile Include="../WardrobeBridge/Security/BridgeToken.cs" Link="BridgeToken.cs" />
+    <Compile Include="../WardrobeBridge/Security/UrlValidator.cs" Link="UrlValidator.cs" />
+    <Compile Include="../WardrobeBridge/Security/RemoteFetch.cs" Link="RemoteFetch.cs" />
+    <Compile Include="../WardrobeBridge/Security/GlamourerStatusCache.cs" Link="GlamourerStatusCache.cs" />
   </ItemGroup>
 
 </Project>

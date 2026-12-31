@@ -2,6 +2,7 @@ using Dalamud.Plugin;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
+using WardrobeBridge.Security;
 using Dalamud.Plugin.Services;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
@@ -22,26 +23,71 @@ public sealed class HttpBridge : IDisposable
     private readonly Configuration _config;
     private readonly Penumbra _penumbra;
     private readonly Glamourer _glamourer;
+    private readonly JobTracker _jobTracker;
     private readonly ModelCapture _modelCapture;
     private readonly ModMeta _meta;
     private readonly ModFolders _folders;
     private readonly IPluginLog _log;
     private readonly IDalamudPluginInterface _pluginInterface;
+    private readonly IDataManager _dataManager;
     private readonly TcpListener _listener;
     private readonly CancellationTokenSource _cts = new();
+    private readonly string? _token;
     private Task? _loop;
+    private Task? _modsWatch;
 
-    public HttpBridge(Configuration config, Penumbra penumbra, Glamourer glamourer, ModelCapture modelCapture, ModMeta meta, ModFolders folders, IPluginLog log, IDalamudPluginInterface pluginInterface)
+    /// <summary>How often the mod-state watcher compares the default collection's mod list/states.</summary>
+    private const int ModsWatchIntervalMs = 2000;
+
+    /// <summary>
+    /// Bumped whenever the default collection's mod list or states change (detected by the
+    /// background watcher). GET /mods/version reports it so the app can poll cheaply.
+    /// </summary>
+    private int _modsVersion;
+    private string? _modsFingerprint;
+    private int _modsWatchErrorLogged;
+    /// <summary>
+    /// The mod list count from the watcher's latest successful tick, or -1 before the watcher
+    /// has ever produced one (no watcher, Penumbra absent at startup, or every tick failed).
+    /// GET /mods/version reuses it instead of making its own ModList IPC call; -1 falls back
+    /// to querying Penumbra directly so the endpoint still works when the watcher is off.
+    /// </summary>
+    private int _modsWatchCount = -1;
+
+    public HttpBridge(Configuration config, Penumbra penumbra, Glamourer glamourer, JobTracker jobTracker, ModelCapture modelCapture, ModMeta meta, ModFolders folders, IPluginLog log, IDalamudPluginInterface pluginInterface, IDataManager dataManager)
     {
         _config = config;
         _pluginInterface = pluginInterface;
         _penumbra = penumbra;
         _glamourer = glamourer;
+        _jobTracker = jobTracker;
         _modelCapture = modelCapture;
         _meta = meta;
         _folders = folders;
         _log = log;
+        _dataManager = dataManager;
         _listener = new TcpListener(IPAddress.Loopback, _config.Port);
+        // Per-install API token: persisted in the plugin config folder (and mirrored to
+        // <Penumbra config>/wardrobe_token.txt on start / config change so the app can read it).
+        _token = BridgeToken.LoadOrCreate(pluginInterface.ConfigDirectory.FullName);
+        if (_token is null)
+        {
+            _log.Warning("WardrobeBridge: could not persist the API token; authenticated routes are disabled until the config folder is writable");
+            LogRing.Warn("Bridge token could not be persisted — restart the plugin from a writable config folder");
+        }
+        PublishTokenFile();
+    }
+
+    /// <summary>Mirror the token into the Penumbra config folder for the desktop app.</summary>
+    private void PublishTokenFile()
+    {
+        if (_token is null)
+            return;
+        var dir = _folders.DetectedConfigDir;
+        if (string.IsNullOrWhiteSpace(dir))
+            return;
+        if (!BridgeToken.WriteToFile(dir, _token))
+            LogRing.Warn($"Could not write {BridgeToken.FileName} to {dir}");
     }
 
     /// <summary>
@@ -56,6 +102,7 @@ public sealed class HttpBridge : IDisposable
             _config.PenumbraConfigDir = string.IsNullOrWhiteSpace(value) ? null : value.Trim();
             _config.Save(Plugin.PluginInterface);
             _folders.ApplyPenumbraConfigDir(_config.PenumbraConfigDir);
+            PublishTokenFile();
         }
     }
 
@@ -70,6 +117,13 @@ public sealed class HttpBridge : IDisposable
             _loop = Task.Run(() => AcceptLoopAsync(_cts.Token));
             _log.Information($"WardrobeBridge listening on 127.0.0.1:{_config.Port}");
             LogRing.Info($"Backend started on 127.0.0.1:{_config.Port}");
+            // Live mod-state sync: only worth watching when Penumbra is there to talk to.
+            if (_penumbra.IsAvailable)
+                _modsWatch = Task.Run(() => ModsWatchLoopAsync(_cts.Token));
+            // Glamourer status for /status + /job: refreshed off-request (timer) so those routes
+            // never touch the framework thread. Opportunistic updates from the Glamourer routes
+            // feed the same cache; the timer only covers idle periods.
+            _ = Task.Run(() => GlamourerStatusLoopAsync(_cts.Token));
         }
         catch (Exception e)
         {
@@ -102,7 +156,7 @@ public sealed class HttpBridge : IDisposable
         Dictionary<string, string> Headers,
         string Body);
 
-    private sealed record HttpResponse(int Status, object Payload, string ContentType = "application/json");
+    private sealed record HttpResponse(int Status, object Payload, string ContentType = "application/json", string? Location = null);
 
     private async Task HandleAsync(TcpClient client, CancellationToken ct)
     {
@@ -122,8 +176,14 @@ public sealed class HttpBridge : IDisposable
                 try
                 {
                     // Handlers do blocking filesystem/IPC work; wait for them asynchronously so the
-                    // async socket timeouts don't fire on slow scans.
-                    resp = await Task.Run(() => Handle(req), ct).ConfigureAwait(false);
+                    // async socket timeouts don't fire on slow scans. The Glamourer routes are the
+                    // exception: they must not block a pool thread on the framework queue (that
+                    // was what made /status + /job time out while a capture ran), so they are
+                    // awaited here rather than inside Task.Run.
+                    if (TryGetAsyncRoute(req, out var asyncHandler))
+                        resp = await asyncHandler().ConfigureAwait(false);
+                    else
+                        resp = await Task.Run(() => Handle(req), ct).ConfigureAwait(false);
                 }
                 catch (Exception e)
                 {
@@ -131,7 +191,7 @@ public sealed class HttpBridge : IDisposable
                     LogRing.Warn($"Request failed: {e.Message}");
                     resp = new(500, new { error = e.Message });
                 }
-                await WriteResponseAsync(stream, resp.Status, resp.Payload, resp.ContentType, ct).ConfigureAwait(false);
+                await WriteResponseAsync(stream, resp.Status, resp.Payload, resp.ContentType, resp.Location, ct).ConfigureAwait(false);
             }
             catch (Exception) when (ct.IsCancellationRequested)
             {
@@ -201,12 +261,57 @@ public sealed class HttpBridge : IDisposable
         return -1;
     }
 
+    /// <summary>
+    /// Routes that must be awaited instead of being run inside Task.Run: the Glamourer routes
+    /// hop to the game's framework thread and block a pool thread on that hop otherwise. The
+    /// admission checks run here exactly as in <see cref="Handle"/> (same order, same replies).
+    /// </summary>
+    private bool TryGetAsyncRoute(HttpRequest req, out Func<Task<HttpResponse>> handler)
+    {
+        handler = null!;
+        if (!IsAllowedRequest(req))
+        {
+            handler = () => Task.FromResult(new HttpResponse(403, new { error = "Forbidden." }));
+            return true;
+        }
+        if (_admissionStatus(req) == 401)
+        {
+            handler = () => Task.FromResult(Unauthorized());
+            return true;
+        }
+
+        if (req.Method == "GET" && req.Path == "/glamourer/state")
+        {
+            handler = HandleGlamourerStateAsync;
+            return true;
+        }
+        if (req.Method == "POST" && req.Path == "/glamourer/apply")
+        {
+            handler = () => HandleGlamourerApplyAsync(req);
+            return true;
+        }
+        if (req.Method == "POST" && req.Path == "/glamourer/revert")
+        {
+            handler = HandleGlamourerRevertAsync;
+            return true;
+        }
+        return false;
+    }
+
     private HttpResponse Handle(HttpRequest req)
     {
         if (!IsAllowedRequest(req))
             return new(403, new { error = "Forbidden." });
 
+        // The token gate: everything except GET /status and GET /token needs the
+        // X-Wardrobe-Token header. A local process without the user's config folder cannot
+        // call mod/glamourer/notify routes. 401 (not 403) so the app can tell "stale token"
+        // apart from a Host/Origin refusal and re-read the token file.
+        if (_admissionStatus(req) == 401)
+            return Unauthorized();
 
+        if (req.Method == "GET" && req.Path == "/token")
+            return new(200, new { token = _token ?? string.Empty });
         if (req.Method == "GET" && req.Path == "/status")
             return new(200, Status(QueryParam(req, "collection")));
         if (req.Method == "GET" && req.Path == "/config")
@@ -215,6 +320,8 @@ public sealed class HttpBridge : IDisposable
             return HandleSetConfig(req);
         if (req.Method == "GET" && req.Path == "/mods")
             return new(200, Mods(QueryParam(req, "collection")));
+        if (req.Method == "GET" && req.Path == "/mods/version")
+            return new(200, ModsVersion());
         if (req.Method == "POST" && req.Path == "/mods/rescan")
         {
             // Drop cached metadata so every mod's meta.json and image folders are re-read.
@@ -229,8 +336,18 @@ public sealed class HttpBridge : IDisposable
             return new(200, new { result = _lastDuplicateResult });
         if (req.Method == "GET" && req.Path == "/mods/detail")
             return HandleModDetail(req);
+        if (req.Method == "GET" && req.Path == "/mods/changed-items")
+            return HandleModChangedItems(req);
         if (req.Method == "GET" && req.Path == "/mods/image")
             return HandleModImage(req);
+        if (req.Method == "GET" && req.Path == "/items/lookup")
+            return HandleItemsLookup(req);
+        if (req.Method == "GET" && req.Path == "/items/icon")
+            return HandleItemIcon(req);
+        if (req.Method == "GET" && req.Path == "/items/customize-icon")
+            return HandleCustomizeIcon(req);
+        if (req.Method == "GET" && req.Path == "/items/by-slot")
+            return HandleItemsBySlot(req);
         if (req.Method == "POST" && req.Path == "/mods/enabled")
             return HandleSetEnabled(req);
         if (req.Method == "POST" && req.Path == "/mods/setting")
@@ -265,12 +382,16 @@ public sealed class HttpBridge : IDisposable
             return HandleDeleteMods(req);
         if (req.Method == "POST" && req.Path == "/mods/duplicates/ignore")
             return HandleIgnoreDuplicateGroup(req);
-        if (req.Method == "GET" && req.Path == "/glamourer/state")
-            return HandleGlamourerState();
+        // The three /glamourer/{state,apply,revert} routes never reach here: TryGetAsyncRoute
+        // claims them first so they can be awaited without blocking a pool thread.
         if (req.Method == "GET" && req.Path == "/glamourer/model")
             return new(200, _modelCapture.CaptureJson());
+        if (req.Method == "GET" && req.Path == "/job")
+            return HandleJob();
         if (req.Method == "GET" && req.Path == "/logs")
             return new(200, new { lines = LogRing.Snapshot() });
+        if (req.Method == "GET" && req.Path == "/ffxiv/logs")
+            return new(200, FfxivLogs.Build(_pluginInterface));
         if (req.Method == "POST" && req.Path == "/notify")
             return HandleNotify(req);
         if (req.Method == "GET" && req.Path == "/aetherlens/feed")
@@ -322,11 +443,60 @@ public sealed class HttpBridge : IDisposable
         return new(404, new { error = "Not found." });
     }
 
+    /// <summary>
+    /// Rejects the whole /notify with 400 when any URL the tablet would fetch is not an
+    /// allowlisted https URL. The tablet's own downloaders re-validate as a second layer, but
+    /// refusing the payload up front keeps a bad URL out of the feed/profile/font stores.
+    /// </summary>
+    private static string? InvalidNotifyUrl(JObject json)
+    {
+        var fields = new List<(string, string, string?)>();
+        foreach (var key in new[] { "aetherlens_feed", "tablet_profiles" })
+        {
+            if (json[key] is not JArray arr) continue;
+            foreach (var item in arr.OfType<JObject>())
+            {
+                fields.Add((key, "image_url", item["image_url"]?.ToString()));
+                fields.Add((key, "avatar_url", item["avatar_url"]?.ToString()));
+            }
+        }
+        if (json["kupo_feed"] is JObject kupo)
+        {
+            foreach (var tab in new[] { "following", "community", "trending" })
+            {
+                if (kupo[tab] is not JArray arr) continue;
+                foreach (var item in arr.OfType<JObject>())
+                    fields.Add(($"kupo_feed.{tab}", "avatar_url", item["avatar_url"]?.ToString()));
+            }
+        }
+        var bad = UrlValidator.FirstInvalidNotifyUrl(Array.Empty<string>(), fields);
+        if (bad is not null)
+            return bad;
+        if (json["tablet_font"] is JObject fontObj)
+        {
+            var family = fontObj["family"]?.ToString();
+            if (!string.IsNullOrWhiteSpace(family))
+            {
+                var first = family.Split(',')[0].Trim().Trim('"', '\'').Trim();
+                if (first.Length > 64 || first.Any(c => char.IsControl(c)))
+                    return $"tablet_font.family: {family}";
+            }
+        }
+        return null;
+    }
+
     private HttpResponse HandleNotify(HttpRequest req)
     {
         JObject json;
         try { json = JObject.Parse(req.Body); }
         catch { return new(400, new { error = "Invalid JSON body." }); }
+
+        var badUrl = InvalidNotifyUrl(json);
+        if (badUrl is not null)
+        {
+            LogRing.Warn($"Notify rejected: URL not allowed: {badUrl}");
+            return new(400, new { error = $"URL not allowed: {badUrl}" });
+        }
 
         var message = json["message"]?.ToString();
         if (!string.IsNullOrWhiteSpace(message))
@@ -569,21 +739,69 @@ public sealed class HttpBridge : IDisposable
         }
     }
 
-    private HttpResponse HandleGlamourerState()
+    /// <summary>
+    /// POST /glamourer/apply -> { state: JObject, lock?: bool } applies a captured Glamourer design
+    /// (raw state JSON, full character-state shape) to the local player. Thin executor: the app owns
+    /// outfits and decides what to send. Awaited (never blocks a pool thread on the framework hop).
+    /// </summary>
+    private async Task<HttpResponse> HandleGlamourerApplyAsync(HttpRequest req)
     {
-        var available = _glamourer.IsAvailable;
-        if (!available)
-            return new(200, new { available = false, character = _glamourer.CharacterName, error = "Glamourer is not available.", state = (JObject?)null });
+        JObject json;
+        try { json = JObject.Parse(req.Body); }
+        catch { return new(400, new { error = "Invalid JSON body." }); }
 
+        if (json["state"] is not JObject state)
+            return new(400, new { error = "Expected { \"state\": { ... } }." });
+
+        var lockState = json.Value<bool?>("lock") ?? false;
+        var (error, ok, available) = await _glamourer.ApplyStateAsync(state, lockState).ConfigureAwait(false);
+        if (!ok)
+            return new(200, new { ok = false, available, error });
+        return new(200, new { ok = true, available = true, error = (string?)null });
+    }
+
+    /// <summary>POST /glamourer/revert -> reverts the local player's Glamourer state to the game's own gear.</summary>
+    private async Task<HttpResponse> HandleGlamourerRevertAsync()
+    {
+        var (error, ok, available) = await _glamourer.RevertStateAsync().ConfigureAwait(false);
+        if (!ok)
+            return new(200, new { ok = false, available, error });
+        return new(200, new { ok = true, available = true, error = (string?)null });
+    }
+
+    /// <summary>
+    /// GET /job -> { ok, job_id, job, available }. ClassJob sheet row id of the local player.
+    /// `available` is the cached Glamourer status — no framework hop from this route.
+    /// </summary>
+    private HttpResponse HandleJob()
+    {
+        var jobId = _jobTracker.CurrentJobId;
+        return new(200, new
+        {
+            ok = jobId.HasValue,
+            job_id = jobId,
+            job = jobId.HasValue ? Security.Jobs.Abbreviation(jobId.Value) : null,
+            available = _glamourer.StatusCache.Available,
+        });
+    }
+
+    /// <summary>
+    /// GET /glamourer/state -> the local player's current Glamourer state. One serialised,
+    /// asynchronous framework hop for availability + character + state (no double-hop, no
+    /// blocking wait). The availability/character result feeds the status cache so /status and
+    /// /job never need this route to have run first.
+    /// </summary>
+    private async Task<HttpResponse> HandleGlamourerStateAsync()
+    {
         try
         {
-            var (error, state) = _glamourer.CurrentState();
-            return new(200, new { available = true, character = _glamourer.CharacterName, error, state });
+            var (available, character, error, state) = await _glamourer.CurrentStateAsync().ConfigureAwait(false);
+            return new(200, new { available, character, error, state });
         }
         catch (Exception e)
         {
             _log.Warning(e, "WardrobeBridge: glamourer state failed");
-            return new(200, new { available = true, character = _glamourer.CharacterName, error = e.Message, state = (JObject?)null });
+            return new(200, new { available = true, character = _glamourer.StatusCache.Character, error = e.Message, state = (JObject?)null });
         }
     }
 
@@ -641,9 +859,9 @@ public sealed class HttpBridge : IDisposable
         var root = _penumbra.ModRoot();
         if (string.IsNullOrWhiteSpace(root) || !Directory.Exists(root))
             return new(409, new { error = "Penumbra mod directory not available." });
-        var rel = id.Replace('\\', '/').Trim('/');
-        if (rel.Split('/').Any(part => part == ".."))
-            return new(400, new { error = "Invalid mod id." });
+        string rel;
+        try { rel = BridgeGuard.SafeImageRelativePath(id.Trim()); }
+        catch (ArgumentException) { return new(400, new { error = "Invalid mod id." }); }
         var full = Path.Combine(root, rel.Replace('/', Path.DirectorySeparatorChar));
         if (!Directory.Exists(full))
             return new(404, new { error = "Mod directory not found on disk." });
@@ -917,6 +1135,26 @@ public sealed class HttpBridge : IDisposable
     private bool IsAllowedRequest(HttpRequest req)
         => WardrobeBridge.Security.BridgeGuard.IsAllowedRequest(req.Headers, _config.Port);
 
+    /// <summary>
+    /// Token admission check for every route except the exempt GET /status and GET /token.
+    /// Split out from <see cref="Handle"/> so the contract test can pin the rule without
+    /// spinning up a listener.
+    /// </summary>
+    private int _admissionStatus(HttpRequest req)
+        => BridgeToken.AdmissionStatus(req.Headers, req.Method, req.Path, _token);
+
+    /// <summary>
+    /// The 401 reply for a missing/wrong token. Logged to the ring once per rejection (with
+    /// the header name, never the token value) so a desynced app/plugin pair is visible in
+    /// Settings → Logs and the plugin log instead of failing silently.
+    /// </summary>
+    private HttpResponse Unauthorized()
+    {
+        _log.Warning("WardrobeBridge: request without a valid X-Wardrobe-Token header rejected");
+        LogRing.Warn("Bridge request rejected: missing or invalid X-Wardrobe-Token (the app and plugin must come from the same install)");
+        return new(401, new { error = "Missing or invalid X-Wardrobe-Token." });
+    }
+
     private object Status(string? collection = null)
     {
         var penumbra = _penumbra.IsAvailable;
@@ -930,20 +1168,31 @@ public sealed class HttpBridge : IDisposable
             penumbra,
             mod_count = mods.Count,
             collection = col?.Name,
+            // Cached Glamourer status — never a live framework hop from this route (that was
+            // what made /status pile up behind captures).
+            glamourer = _glamourer.StatusCache.Available,
+            character = _glamourer.StatusCache.Character,
         };
     }
 
     private object Mods(string? collection = null)
     {
+        var sw = System.Diagnostics.Stopwatch.StartNew();
         var col = ResolveCollection(collection);
+        var resolveMs = sw.ElapsedMilliseconds;
         var states = col is { } c ? _penumbra.ModStates(c.Id) : new();
+        var statesMs = sw.ElapsedMilliseconds;
         var mods = new List<object>();
+        var modCount = 0;
         foreach (var (dir, name) in _penumbra.ModList())
         {
             var state = states.TryGetValue(dir, out var s) ? s : default;
             var meta = _meta.Get(dir);
             mods.Add(ModDto(dir, name, state.Enabled, state.Priority, meta));
+            modCount++;
         }
+        sw.Stop();
+        LogRing.Info($"GET /mods collection={collection ?? "(active)"} mods={modCount} resolve={resolveMs}ms states={statesMs - resolveMs}ms meta+images={sw.ElapsedMilliseconds - statesMs}ms total={sw.ElapsedMilliseconds}ms");
         return new { mods };
     }
 
@@ -1207,6 +1456,345 @@ public sealed class HttpBridge : IDisposable
     }
 
     /// <summary>
+    /// The vanilla items a mod changes, for the outfit builder's "Replaces" picker. Penumbra's
+    /// ChangedItems is keyed by vanilla ITEM NAME (not a game path), so each name is resolved
+    /// against the Item Excel sheet into { name, item_id, slot }: item_id is the sheet row id
+    /// (null when the name is not an item — e.g. "Vfx"), slot is the single Glamourer slot the
+    /// item's EquipSlotCategory row allows (null when multi-slot or unknown). `items` stays the
+    /// raw name list; `slots` is finally the slot -> item id map. See ChangedItemSlots for the
+    /// pure resolution logic. No per-request file IO: ChangedItems is a Penumbra IPC call and the
+    /// Item sheet is Dalamud's cached Excel data.
+    /// </summary>
+    private HttpResponse HandleModChangedItems(HttpRequest req)
+    {
+        var id = QueryParam(req, "id");
+        if (string.IsNullOrWhiteSpace(id))
+            return new(400, new { error = "Missing mod id." });
+
+        var mods = _penumbra.ModList();
+        if (!mods.TryGetValue(id, out var name))
+            return new(404, new { error = $"Mod '{id}' not found." });
+
+        var items = _penumbra.ChangedItems(id);
+        var entries = ChangedItemSlots.Resolve(items, new ExcelItemLookup(_dataManager, _log));
+        var slots = ChangedItemSlots.SlotsByItemId(entries);
+
+        return new(200, new
+        {
+            mod = new { id, name },
+            items,
+            entries = entries.Select(e => new { name = e.Name, item_id = e.ItemId, slot = e.Slot }).ToArray(),
+            slots,
+        });
+    }
+
+    /// <summary>
+    /// <see cref="ChangedItemSlots.IItemLookup"/> backed by Dalamud's Excel data: the Item sheet
+    /// (current game language) read in full, matched case-insensitively on the display name.
+    /// First row with a given name wins. The sheet is static per client; building the map on each
+    /// call is cheap enough for this route and avoids caching stale data across game data reloads.
+    /// </summary>
+    private sealed class ExcelItemLookup : ChangedItemSlots.IItemLookup
+    {
+        private readonly Dictionary<string, ChangedItemSlots.ItemRecord> _byName;
+
+        public ExcelItemLookup(IDataManager dataManager, IPluginLog log)
+        {
+            _byName = new Dictionary<string, ChangedItemSlots.ItemRecord>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                var sheet = dataManager.Excel.GetSheet<Lumina.Excel.Sheets.Item>();
+                foreach (var row in sheet)
+                {
+                    var display = row.Name.ExtractText();
+                    if (string.IsNullOrWhiteSpace(display))
+                        continue;
+
+                    var record = BuildRecord(row);
+                    // First match on ambiguity: only insert when the name is still free.
+                    _byName.TryAdd(display, record);
+                }
+            }
+            catch (Exception ex)
+            {
+                log.Error(ex, "Could not read the Item Excel sheet for changed-item resolution.");
+            }
+        }
+
+        private static ChangedItemSlots.ItemRecord BuildRecord(Lumina.Excel.Sheets.Item row)
+        {
+            ChangedItemSlots.EquipSlotBytes? bytes = null;
+            var refCat = row.EquipSlotCategory;
+            if (refCat.RowId != 0 && refCat.IsValid)
+            {
+                var c = refCat.Value;
+                bytes = new ChangedItemSlots.EquipSlotBytes(
+                    c.MainHand, c.OffHand, c.Head, c.Body, c.Gloves, c.Waist, c.Legs, c.Feet,
+                    c.Ears, c.Neck, c.Wrists, c.FingerL, c.FingerR, c.SoulCrystal);
+            }
+            return new ChangedItemSlots.ItemRecord(row.RowId, bytes);
+        }
+
+        public ChangedItemSlots.ItemRecord? FindByName(string name)
+            => _byName.TryGetValue(name, out var rec) ? rec : null;
+    }
+
+    /// <summary>
+    /// GET /items/lookup?ids=7521,10342,... -> { items: { "&lt;id&gt;": { name, iconId, icon } } }.
+    /// Resolves the rows against the game's Excel Item sheet (current game language) and builds
+    /// the icon URL from the validated icon id only. 400 when ids is missing, contains more
+    /// than <see cref="WardrobeBridge.Security.ItemLookup.MaxIds"/> entries, or has any
+    /// non-numeric entry; unknown ids are simply absent from the map (the app then labels them
+    /// "Unknown item (id)"). Authenticated like every route except GET /status and GET /token.
+    /// </summary>
+    private HttpResponse HandleItemsLookup(HttpRequest req)
+    {
+        var parsed = WardrobeBridge.Security.ItemLookup.ParseIds(QueryParam(req, "ids"));
+        if (parsed is null)
+            return new(400, new
+            {
+                error = $"Expected ids=<comma-separated positive integers> with at most {WardrobeBridge.Security.ItemLookup.MaxIds} ids.",
+            });
+
+        // The Item sheet is Dalamud's cached Excel data (loaded once by the game client); each
+        // lookup reads the requested rows directly instead of building a full by-name map.
+        var lookup = new ExcelItemByIdLookup(_dataManager, _log);
+        var items = WardrobeBridge.Security.ItemLookup.Resolve(parsed, lookup);
+        return new(200, new { items });
+    }
+
+    /// <summary>
+    /// GET /items/by-slot?slot=Body&amp;limit=200 -> { items: [{ id, name, iconId, icon }] }:
+    /// the vanilla items that can go in one equipment slot, for the outfit modal's "Change
+    /// item" picker. Resolved from the game's Excel Item sheet (current game language): rows
+    /// whose EquipSlotCategory allows the slot (positive per-slot column — same rule as
+    /// ChangedItemSlots), blank-name rows excluded (unreleased/placeholder), ordered by item id
+    /// ascending and truncated to the limit (default 200, clamped to 500).
+    ///
+    /// Slot names are the app's Glamourer slot names (MainHand, OffHand, Head, Body, Hands,
+    /// Legs, Feet, Ears, Neck, Wrists, RFinger, LFinger; RingL/RingR aliases accepted) — see
+    /// <see cref="WardrobeBridge.Security.ItemsBySlot"/>. 400 on a missing/unknown slot.
+    /// Authenticated like every route except GET /status and GET /token.
+    /// </summary>
+    private HttpResponse HandleItemsBySlot(HttpRequest req)
+    {
+        var slot = WardrobeBridge.Security.ItemsBySlot.NormalizeSlot(QueryParam(req, "slot"));
+        if (slot is null)
+            return new(400, new
+            {
+                error = "Expected slot=<" + string.Join("|", WardrobeBridge.Security.ItemsBySlot.Slots) + ">.",
+            });
+        var limit = WardrobeBridge.Security.ItemsBySlot.ParseLimit(QueryParam(req, "limit"));
+
+        var items = new List<object>();
+        try
+        {
+            var sheet = _dataManager.Excel.GetSheet<Lumina.Excel.Sheets.Item>();
+            // The sheet enumerates rows in RowId order, but sort explicitly so the response is
+            // stable regardless of the sheet's internal order.
+            var rows = new List<(uint Id, string Name, uint IconId)>();
+            foreach (var row in sheet)
+            {
+                var cat = row.EquipSlotCategory;
+                if (cat.RowId == 0 || !cat.IsValid)
+                    continue;
+                var c = cat.Value;
+                var bytes = new ChangedItemSlots.EquipSlotBytes(
+                    c.MainHand, c.OffHand, c.Head, c.Body, c.Gloves, c.Waist, c.Legs, c.Feet,
+                    c.Ears, c.Neck, c.Wrists, c.FingerL, c.FingerR, c.SoulCrystal);
+                if (!WardrobeBridge.Security.ItemsBySlot.MatchesSlot(slot, bytes))
+                    continue;
+                var name = row.Name.ExtractText();
+                if (string.IsNullOrWhiteSpace(name))
+                    continue;
+                rows.Add((row.RowId, name, row.Icon));
+            }
+            foreach (var r in rows.OrderBy(r => r.Id).Take(limit))
+            {
+                items.Add(new
+                {
+                    id = r.Id,
+                    name = r.Name,
+                    iconId = r.IconId,
+                    icon = WardrobeBridge.Security.ItemLookup.IconUrl(r.IconId),
+                });
+            }
+        }
+        catch (Exception ex)
+        {
+            _log.Error(ex, "Could not read the Item Excel sheet for the slot item list.");
+            return new(500, new { error = "Could not read the Item sheet." });
+        }
+
+        return new(200, new { slot, items });
+    }
+
+    /// <summary>
+    /// GET /items/icon?id=40925 -> 302 to the game icon PNG. Only the numeric id is accepted; the
+    /// URL is derived from the validated id (the game's ui/icon/&lt;bucket&gt;/&lt;id&gt; layout,
+    /// see <see cref="WardrobeBridge.Security.ItemLookup.IconUrl"/>), never from the request
+    /// path, so this route cannot be used as an open redirect.
+    ///
+    /// WHY A REDIRECT: Dalamud exposes textures as GPU/ImGui bindings, not a .tex byte stream,
+    /// and decoding a .tex to PNG inside the plugin would add a decoder dependency. The v2 asset
+    /// endpoint serves every icon (the legacy CDN 404s for newer ones) and is best-effort: the
+    /// app renders its themed placeholder box when an icon 404s, so an offline client is not a
+    /// break.
+    /// </summary>
+    private HttpResponse HandleItemIcon(HttpRequest req)
+    {
+        var raw = QueryParam(req, "id");
+        if (!uint.TryParse(raw?.Trim(), out var iconId) || iconId == 0)
+            return new(400, new { error = "Expected id=<positive icon id>." });
+        var url = WardrobeBridge.Security.ItemLookup.IconUrl(iconId);
+        if (url is null)
+            return new(400, new { error = "Expected id=<positive icon id>." });
+        return new HttpResponse(302, new { url }, "application/json", url);
+    }
+
+    /// <summary>
+    /// <see cref="WardrobeBridge.Security.ItemLookup.IItemLookup"/> backed by Dalamud's Excel
+    /// data: reads the requested Item sheet rows by row id (current game language). The sheet is
+    /// static per client; reading a row is cheap and needs no cache across game data reloads.
+    /// </summary>
+    private sealed class ExcelItemByIdLookup : WardrobeBridge.Security.ItemLookup.IItemLookup
+    {
+        private readonly IDataManager _dataManager;
+        private readonly IPluginLog _log;
+
+        public ExcelItemByIdLookup(IDataManager dataManager, IPluginLog log)
+        {
+            _dataManager = dataManager;
+            _log = log;
+        }
+
+        public WardrobeBridge.Security.ItemLookup.ItemRecord? FindById(uint itemId)
+        {
+            try
+            {
+                var sheet = _dataManager.Excel.GetSheet<Lumina.Excel.Sheets.Item>();
+                if (itemId == 0 || itemId > sheet.Count)
+                    return null;
+                var row = sheet.GetRow(itemId);
+                var name = row.Name.ExtractText();
+                if (string.IsNullOrWhiteSpace(name))
+                    return null;
+                return new WardrobeBridge.Security.ItemLookup.ItemRecord(row.RowId, name, row.Icon);
+            }
+            catch (Exception ex)
+            {
+                _log.Error(ex, $"Could not read the Item sheet row {itemId}.");
+                return null;
+            }
+        }
+    }
+
+    /// <summary>
+    /// GET /items/customize-icon?key=TailShape&amp;value=3&amp;race=4&amp;gender=0 -> 302 to the
+    /// game icon PNG Glamourer's own customize UI draws for that option. Resolved from the game
+    /// files the same way Glamourer does: the CharaMakeType row for the character's race/gender
+    /// -> the CharaMakeStruct whose Customize byte index matches the key -> SubMenuParam[value]
+    /// -> the CharaMakeCustomize row's Icon (a game icon id).
+    ///
+    /// 404 when the key has no straightforward icon (unsupported key: color pickers, per-face
+    /// hairstyles, Hrothgar special cases) or when the value is not one of the options — the app
+    /// keeps its fallback body-part icon. 400 only when the request itself is malformed.
+    /// Accepts Glamourer CustomizeIndex names and the app's aliases ("FaceShape" etc.).
+    /// </summary>
+    private HttpResponse HandleCustomizeIcon(HttpRequest req)
+    {
+        var key = QueryParam(req, "key")?.Trim();
+        if (!WardrobeBridge.Security.CustomizeIcons.IsSupported(key))
+            return new(404, new { error = "No customize icon for this key." });
+
+        var raw = QueryParam(req, "value");
+        if (!uint.TryParse(raw?.Trim(), out var value))
+            return new(400, new { error = "Expected value=<non-negative integer>." });
+
+        var raceRaw = QueryParam(req, "race")?.Trim();
+        var genderRaw = QueryParam(req, "gender")?.Trim();
+        if (!uint.TryParse(raceRaw, out var race) || race < 1 || race > 8)
+            return new(400, new { error = "Expected race=<1..8>." });
+        if (!int.TryParse(genderRaw, out var gender) || (gender != 0 && gender != 1))
+            return new(400, new { error = "Expected gender=<0|1>." });
+
+        var iconId = ResolveCustomizeIcon(
+            WardrobeBridge.Security.CustomizeIcons.ByteIndex(key)!.Value,
+            WardrobeBridge.Security.CustomizeIcons.CanonicalName(key)!,
+            value, race, (uint)gender);
+        if (iconId is null or 0)
+            return new(404, new { error = "No icon for this customize option." });
+
+        var url = WardrobeBridge.Security.ItemLookup.IconUrl(iconId.Value);
+        if (url is null)
+            return new(404, new { error = "No icon for this customize option." });
+
+        // JSON by default (the app wants the URL value, not to follow a redirect to the CDN —
+        // an offline client would fail the follow). `redirect=1` gives a browser-style 302.
+        if (QueryParam(req, "redirect") == "1")
+            return new HttpResponse(302, new { iconId = iconId.Value, url }, "application/json", url);
+        return new(200, new { iconId = iconId.Value, url });
+    }
+
+    /// <summary>
+    /// The Glamourer-equivalent resolution from the game sheets: CharaMakeType row matching
+    /// race + gender, its CharaMakeStruct with Customize == byteIdx, SubMenuParam[i] as
+    /// CharaMakeCustomize RowId (FeatureID is the design Value, Icon the game icon id), then
+    /// <see cref="WardrobeBridge.Security.CustomizeIcons.MatchIcon"/> for the design value.
+    /// Mirrors Glamourer's CustomizeSetFactory.ExtractValues + FromValueAndIndex + DataByValue.
+    /// </summary>
+    private uint? ResolveCustomizeIcon(int byteIndex, string canonicalKey, uint value, uint race, uint gender)
+    {
+        try
+        {
+            var makeSheet = _dataManager.Excel.GetSheet<Lumina.Excel.Sheets.CharaMakeType>();
+            var customizeSheet = _dataManager.Excel.GetSheet<Lumina.Excel.Sheets.CharaMakeCustomize>();
+
+            // CharaMakeType rows are per race/gender; use the sheet's own Race/Gender columns
+            // rather than the index formula so no single off-by-one can break every lookup.
+            Lumina.Excel.Sheets.CharaMakeType? row = null;
+            foreach (var candidate in makeSheet)
+            {
+                if (candidate.Race.RowId == race && candidate.Gender == gender)
+                {
+                    row = candidate;
+                    break;
+                }
+            }
+            if (row is null)
+                return null;
+
+            foreach (var menu in row.Value.CharaMakeStruct)
+            {
+                if (menu.Customize != byteIndex)
+                    continue;
+                var subCount = Math.Min((int)menu.SubMenuNum, menu.SubMenuParam.Count);
+                var count = Math.Min(subCount, menu.SubMenuNum);
+                if (count <= 0)
+                    return null;
+                var paramsList = new List<uint>(count);
+                for (var i = 0; i < count; i++)
+                    paramsList.Add(menu.SubMenuParam[i]);
+
+                var options = WardrobeBridge.Security.CustomizeIcons.BuildOptions(paramsList, rowId =>
+                {
+                    if (rowId == 0 || rowId > customizeSheet.Count)
+                        return null;
+                    var c = customizeSheet.GetRow(rowId);
+                    return (c.FeatureID, c.Icon);
+                });
+                return WardrobeBridge.Security.CustomizeIcons.MatchIcon(options, value);
+            }
+            return null;
+        }
+        catch (Exception ex)
+        {
+            _log.Error(ex, $"Could not resolve the customize icon for {canonicalKey}.");
+            return null;
+        }
+    }
+
+    /// <summary>
     /// The mod's preview image bytes (from its meta.json image field). Content-Type is set
     /// from the file extension; 404 when the mod has no image.
     /// </summary>
@@ -1393,13 +1981,15 @@ public sealed class HttpBridge : IDisposable
         images = meta.ExtraImages,
     };
 
-    private static async Task WriteResponseAsync(NetworkStream stream, int status, object payload, string contentType, CancellationToken ct)
+    private static async Task WriteResponseAsync(NetworkStream stream, int status, object payload, string contentType, string? location, CancellationToken ct)
     {
         var body = payload is byte[] bytes ? bytes : Encoding.UTF8.GetBytes(JsonConvert.SerializeObject(payload));
         var reason = status switch
         {
             200 => "OK",
+            302 => "Found",
             400 => "Bad Request",
+            401 => "Unauthorized",
             403 => "Forbidden",
             404 => "Not Found",
             409 => "Conflict",
@@ -1409,11 +1999,113 @@ public sealed class HttpBridge : IDisposable
             $"HTTP/1.1 {status} {reason}\r\n" +
             $"Content-Type: {contentType}\r\n" +
             $"Content-Length: {body.Length}\r\n" +
+            (string.IsNullOrEmpty(location) ? string.Empty : $"Location: {location}\r\n") +
             "Connection: close\r\n" +
             "\r\n";
         await stream.WriteAsync(Encoding.ASCII.GetBytes(head), ct).ConfigureAwait(false);
         await stream.WriteAsync(body, ct).ConfigureAwait(false);
         await stream.FlushAsync(ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Background change detection for the mod list / enabled states: every ~2s computes a
+    /// fingerprint of the default collection's mods (directory, enabled, priority) and bumps
+    /// <see cref="_modsVersion"/> when it changed. Cheap: one ModList + one ModStates IPC call,
+    /// no meta.json/image IO.
+    /// </summary>
+    /// <summary>How often the Glamourer status cache is refreshed while idle.</summary>
+    private static readonly TimeSpan GlamourerStatusInterval = TimeSpan.FromSeconds(3);
+
+    /// <summary>
+    /// Slow (<= once per few seconds) refresh of the cached Glamourer availability + character
+    /// name. Runs off-request so GET /status and GET /job serve the cache synchronously and never
+    /// queue a framework hop behind an in-flight capture. The ClaimRefresh-style guard keeps the
+    /// timer and the Glamourer routes from stacking overlapping probes.
+    /// </summary>
+    private async Task GlamourerStatusLoopAsync(CancellationToken ct)
+    {
+        try
+        {
+            while (!ct.IsCancellationRequested)
+            {
+                await Task.Delay(GlamourerStatusInterval, ct).ConfigureAwait(false);
+                try
+                {
+                    await _glamourer.RefreshStatusAsync(ct).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) { break; }
+                catch (Exception e)
+                {
+                    _log.Warning(e, "WardrobeBridge: glamourer status refresh failed");
+                }
+            }
+        }
+        catch (OperationCanceledException) { /* shutting down */ }
+    }
+
+    private async Task ModsWatchLoopAsync(CancellationToken ct)
+    {
+        try
+        {
+            while (!ct.IsCancellationRequested)
+            {
+                await Task.Delay(ModsWatchIntervalMs, ct).ConfigureAwait(false);
+                try
+                {
+                    var list = ListForWatch();
+                    var (delta, fingerprint) = ModsWatch.Step(_modsFingerprint, StatesForWatch(), list);
+                    // Publish the count before the version bump: a client that sees the new
+                    // version can then read the matching count from this tick.
+                    Interlocked.Exchange(ref _modsWatchCount, list.Count);
+                    if (delta != 0)
+                    {
+                        _modsFingerprint = fingerprint;
+                        Interlocked.Add(ref _modsVersion, delta);
+                    }
+                    Interlocked.Exchange(ref _modsWatchErrorLogged, 0);
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    break;
+                }
+                catch (Exception e)
+                {
+                    // Skip the tick silently; log once per error streak so the log ring doesn't fill up.
+                    if (Interlocked.Exchange(ref _modsWatchErrorLogged, 1) == 0)
+                        LogRing.Warn($"Mods watcher: {e.Message}");
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // shutting down
+        }
+    }
+
+    /// <summary>Adapter for <see cref="ModsWatch.Step"/>: IPC calls kept outside the pure helper.</summary>
+    private IReadOnlyDictionary<string, (bool Enabled, int Priority)> StatesForWatch()
+    {
+        var col = ResolveCollection(null);
+        return col is { } c ? _penumbra.ModStates(c.Id) : new Dictionary<string, (bool, int)>();
+    }
+
+    private IReadOnlyDictionary<string, string> ListForWatch() => _penumbra.ModList();
+
+    /// <summary>GET /mods/version -> { version, mods }. Cheap: no metadata or image IO.</summary>
+    private object ModsVersion()
+    {
+        // The watcher refreshes the count every ~2s; reuse it instead of paying another
+        // ModList IPC call per poll. When the watcher never ran (no Penumbra at startup or
+        // its ticks all failed) fall back to querying Penumbra here, as before.
+        var cached = Volatile.Read(ref _modsWatchCount);
+        var count = cached >= 0
+            ? cached
+            : (_penumbra.IsAvailable ? _penumbra.ModList().Count : 0);
+        return new
+        {
+            version = Volatile.Read(ref _modsVersion),
+            mods = count,
+        };
     }
 
     public void Dispose()

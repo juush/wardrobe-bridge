@@ -14,7 +14,7 @@ namespace WardrobeBridge.Ui;
 /// </summary>
 internal static class TabletFont
 {
-    private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(20) };
+    private static readonly HttpClient Http = WardrobeBridge.Security.RemoteFetch.NewClient(TimeSpan.FromSeconds(20));
     private static readonly object Gate = new();
 
     private static IFontHandle? _handle;
@@ -68,7 +68,13 @@ internal static class TabletFont
             if (!File.Exists(path))
             {
                 var cssUrl = $"https://fonts.googleapis.com/css2?family={Uri.EscapeDataString(family).Replace("%20", "+")}:wght@{weight}";
-                var css = await Http.GetStringAsync(cssUrl).ConfigureAwait(false);
+                var cssBytes = WardrobeBridge.Security.RemoteFetch.TryGetBytes(Http, cssUrl, WardrobeBridge.Security.UrlValidator.DownloadKind.Css, out var cssErr);
+                if (cssBytes is null)
+                {
+                    Plugin.Log.Warning("WardrobeBridge: Google Fonts CSS rejected for " + family + ": " + cssErr);
+                    return;
+                }
+                var css = System.Text.Encoding.UTF8.GetString(cssBytes);
                 var match = Regex.Match(css, @"url\(([^)]+)\)\s*format\('truetype'\)");
                 if (!match.Success)
                     match = Regex.Match(css, @"url\(([^)]+)\)");
@@ -77,7 +83,21 @@ internal static class TabletFont
                     Plugin.Log.Warning("WardrobeBridge: no TrueType URL in Google Fonts CSS for " + family);
                     return;
                 }
-                var bytes = await Http.GetByteArrayAsync(match.Groups[1].Value).ConfigureAwait(false);
+                // The CSS points at a relative or gstatic URL: resolve it against the CSS URL
+                // and re-validate (font hosts only) before downloading.
+                var fontUrl = WardrobeBridge.Security.UrlValidator.ResolveRedirect(
+                    WardrobeBridge.Security.UrlValidator.Validate(cssUrl, forFonts: true)!, match.Groups[1].Value, forFonts: true);
+                if (fontUrl is null)
+                {
+                    Plugin.Log.Warning("WardrobeBridge: Google Fonts file URL rejected for " + family);
+                    return;
+                }
+                var bytes = WardrobeBridge.Security.RemoteFetch.TryGetBytes(Http, fontUrl.AbsoluteUri, WardrobeBridge.Security.UrlValidator.DownloadKind.Font, out var fontErr);
+                if (bytes is null)
+                {
+                    Plugin.Log.Warning("WardrobeBridge: Google Fonts file rejected for " + family + ": " + fontErr);
+                    return;
+                }
                 await File.WriteAllBytesAsync(path, bytes).ConfigureAwait(false);
             }
 

@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.1.57 — 2026-12-31
+
+### Security
+- **Secret-key protection** — the bridge now requires a secret key (an `X-Wardrobe-Token` header) on every request, so other programs on your PC can no longer poke at your mods. The key lives next to the Penumbra config; the Wardrobe app reads it automatically. **Update the plugin first, then the app** — an old app cannot talk to the new plugin.
+- **Safer web fetching** — images and fonts the bridge downloads are restricted to trusted sources with size limits.
+- **Protected profiles** — the Wardrobe server rejects tampering with account roles and avatars (migration 0061; apply it to the live database).
+- **Safer mod updates** — updates are only offered when the downloaded mod's internal name matches the installed one.
+
+### Items & outfits
+- **Real item data** — new endpoints serve item names, icons and customization pictures straight from your game files (`/items/lookup`, `/items/icon`, `/items/customize-icon`, `/items/by-slot`), so gear slots show actual names and pictures instead of "Unknown item".
+- **Async game reads** — game-data reads now run on the framework thread with timeouts and a status cache, fixing the stalls where the bridge wedged for several seconds during capture.
+- **Penumbra metadata** — mod definitions and watch state are cached; the `/mods/changed-items` route resolves item slots correctly for Dawntrail.
+
 ## 0.1.48 — 2026-12-30
 
 ### Tablet

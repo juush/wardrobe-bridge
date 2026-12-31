@@ -15,7 +15,7 @@ internal sealed class ProfileCard
 {
     private readonly ITextureProvider _textures;
     private readonly IPluginLog _log;
-    private readonly System.Net.Http.HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(15) };
+    private readonly System.Net.Http.HttpClient _http = WardrobeBridge.Security.RemoteFetch.NewClient(TimeSpan.FromSeconds(15));
     private readonly Dictionary<string, ISharedImmediateTexture?> _avatarCache = new(StringComparer.Ordinal);
     private readonly HashSet<string> _failedAvatars = new(StringComparer.Ordinal);
 
@@ -41,7 +41,8 @@ internal sealed class ProfileCard
             var file = Path.Combine(dir, hash + ext);
             if (!File.Exists(file) || new FileInfo(file).Length == 0)
             {
-                var bytes = _http.GetByteArrayAsync(url).GetAwaiter().GetResult();
+                var bytes = WardrobeBridge.Security.RemoteFetch.TryGetBytes(_http, url, WardrobeBridge.Security.UrlValidator.DownloadKind.Image, out var err);
+                if (bytes is null) throw new InvalidOperationException("avatar download rejected: " + err);
                 File.WriteAllBytes(file, bytes);
             }
             var tex = _textures.GetFromFile(file);

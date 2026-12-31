@@ -53,7 +53,7 @@ internal sealed class AetherLensScreen
 {
     private readonly ITextureProvider _textures;
     private readonly IPluginLog _log;
-    private readonly System.Net.Http.HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(15) };
+    private readonly System.Net.Http.HttpClient _http = WardrobeBridge.Security.RemoteFetch.NewClient(TimeSpan.FromSeconds(15));
 
     // The feed is pushed by the desktop app via /notify; if the app isn't running (or hadn't had
     // the feed yet when it last ran), pull it once directly from the bridge on first open.
@@ -98,7 +98,8 @@ internal sealed class AetherLensScreen
             var file = Path.Combine(dir, hash + ext);
             if (!File.Exists(file) || new FileInfo(file).Length == 0)
             {
-                var bytes = _http.GetByteArrayAsync(url).GetAwaiter().GetResult();
+                var bytes = WardrobeBridge.Security.RemoteFetch.TryGetBytes(_http, url, WardrobeBridge.Security.UrlValidator.DownloadKind.Image, out var err);
+                if (bytes is null) throw new InvalidOperationException("image download rejected: " + err);
                 File.WriteAllBytes(file, bytes);
             }
             var tex = _textures.GetFromFile(file);
