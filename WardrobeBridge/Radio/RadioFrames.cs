@@ -36,6 +36,11 @@ internal sealed class Mp3PcmStream : Stream
     public Mp3PcmStream(RadioStreamLease lease, Action<string>? log = null)
         : this(lease.Stream, lease, log) { }
 
+    /// <summary>MP3 frames decoded so far — 0 means playback ended before any audio came out
+    /// (the silent reconnect loop the old `using var resp` drain bug caused); the service logs
+    /// that at Warning when playback ends.</summary>
+    internal int FramesDecoded => _reader.FramesDecoded;
+
     public override bool CanRead => true;
     public override bool CanSeek => false;
     public override bool CanWrite => false;

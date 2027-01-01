@@ -198,6 +198,15 @@ internal sealed class RadioService : IDisposable
                     await ended.Task.ConfigureAwait(false);
                 }
                 if (ct.IsCancellationRequested) break;
+                // Playback ended on its own. Surface the diagnostic the live log was missing:
+                // the PumpStreamAsync that failed inside Dalamud's PipeFeed ends the instance
+                // silently (its exception never reaches this loop), so a stream that produced
+                // no audio at all used to reconnect in total silence.
+                var decoded = (pcm as Mp3PcmStream)?.FramesDecoded ?? -1;
+                if (decoded == 0)
+                    _log.Warning($"[radio] playback ended with no decoded audio — reconnecting (attempt {attempt + 1})");
+                else
+                    _log.Debug($"[radio] playback ended after {decoded} decoded frames — reconnecting");
                 // Stream ended while the user still wants audio: reconnect.
                 _machine.StreamDropped();
             }
@@ -207,7 +216,12 @@ internal sealed class RadioService : IDisposable
             }
             catch (Exception e)
             {
-                _log.Debug(e, "Atelier: radio stream attempt failed");
+                // First failure of a streak at Warning (visible in the Dalamud log by default),
+                // repeats at Debug so an offline network doesn't spam the log on every backoff.
+                if (attempt == 0)
+                    _log.Warning(e, "[radio] stream attempt failed — retrying with backoff");
+                else
+                    _log.Debug(e, $"[radio] stream attempt failed again ({attempt})");
                 _machine.StreamDropped();
             }
 
