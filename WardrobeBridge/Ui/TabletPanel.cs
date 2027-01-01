@@ -1669,8 +1669,9 @@ public sealed class TabletPanel : IUiPanel
         // --- Section: Font ---
         // The tablet/phone font: two choices only (user directive): "Geist (new)" — the default —
         // and "Legacy" (the pre-experiment behaviour: the desktop app's synced font, else
-        // Dalamud's default face + emoji merge). Sound: the row toggles between the two with the
-        // same radio-dot look as the Atelier shape rows. A pick wins over the app's font sync;
+        // Dalamud's default face + emoji merge). Styled like the Atelier shape rows (card, row
+        // hover, radio dot on the current pick — no popup list, no toast): clicking the other
+        // choice swaps. A pick wins over the app's font sync;
         // the choice persists in Configuration.TabletFontFamily and applies immediately through
         // TabletFont.SetUserFont (a failed download keeps the previous font, logs a Warning).
         y = DrawSettingsSection(dl, "Font", x, y, w, scale);
