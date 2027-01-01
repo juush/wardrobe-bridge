@@ -30,6 +30,22 @@ internal sealed class WhatsNewScreen : IUiPanel
     private static readonly Entry[] Entries =
     {
         new(
+            Version: "0.1.59",
+            Date: "2027-01-01",
+            Items: new[]
+            {
+                new Item("New app: Radio",
+                    "Listen to the desktop app's Pyre Radio station in game — now playing line, play/pause and volume; the Settings switch turns it off."),
+                new Item("Mini-phone when minimized",
+                    "Minimizing tucks the window into a tiny phone with your wallpaper and the time; tap to restore, drag to move it."),
+                new Item("Feed pictures fixed",
+                    "Post avatars show on AetherLens/Kupo cards, and WebP pictures that stayed blank now display."),
+                new Item("Card crops match the app",
+                    "In-game post cards show the same chosen section the app's uploader cropped; opening a post shows the full picture."),
+                new Item("Sharper app windows",
+                    "The window outline draws again, post pop-ups are readable on glass themes, and phone app windows gained side room."),
+            }),
+        new(
             Version: "0.1.58",
             Date: "2026-12-31",
             Items: new[]
@@ -53,8 +69,8 @@ internal sealed class WhatsNewScreen : IUiPanel
     /// changelog carries the detail, so these stay short.</summary>
     private static readonly string[] AppUpdates =
     {
-        "Community feed filters, a faster home feed, and a new Studio commissions editor.",
-        "Releases ship as tagged builds on the public repo.",
+        "Image posts keep the full picture; commissions sections, store follows and spam guards on Studio.",
+        "Live updates consolidated onto one connection with gentler throttling.",
     };
 
     private const float BaseWidth = 480f;

@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.1.59 — 2027-01-01
+
+### Radio
+- **New app: Radio** — listen to the desktop app's Pyre Radio station in game from the tablet's app grid. Shows the station and now-playing line (title refreshed from the station's status page), with play/pause and a volume slider. The Settings "Radio" switch turns the whole feature off (hides the tile, stops playback).
+- Audio is decoded in game (fully managed MP3 decoder — no extra system codecs) and plays through the game's own BGM mixer, so the game's music volume governs it like in-game music.
+
+### AetherLens & Kupo!
+- **Profile pictures on feed posts** — post cards now show the author's avatar, and images that previously came up blank (the desktop app's WebP format) now decode and display, with the author's initial shown while a picture loads.
+- **Card crops in game match the app** — when a post's picture is shown as a chosen section of the original (the app's crop-on-upload), the in-game card shows exactly that same section; opening the post shows the full picture.
+
+### Tablet & phone
+- **Mini-phone when minimized** — minimizing now tucks the window into a tiny phone: your wallpaper with a clock on its screen. Tap it to bring the tablet back; drag it to move it out of the way.
+- **App window outline** — every app window's outline is drawn correctly again (it was being painted under the window's background).
+- **Cleaner post pop-ups** — the Kupo post pop-up is more readable on glass and liquid themes and its comment box no longer rides up into the comment area.
+- **Phone app windows slightly wider** — a touch more breathing room at the sides of app windows on the phone shape.
+
+### Messages
+- **Friend list stays fresh** — the friend picker reads from a ~10-minute cache warmed while Messages is open, so it opens instantly with current data instead of re-reading the game's list every time.
+
 ## 0.1.58 — 2026-12-31
 
 ### Messages
