@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.1.61 — 2027-01-01
+
+### Data notice
+- **Outfit-sync handshake shares peer names in chat** — the new look-share feature exchanges consent signals through encoded chat tells between you and the friend you sync with (your character name/world and outfit manifest). Nothing is sent to any server beyond the game's normal chat. Consent is always explicit and revocable, and you can block animations, sounds or everything per partner. This release ships the consent handshake only — actual look transfer arrives in the next update.
+- **Sync is new and experimental** — expect rough edges. If a request doesn't arrive, the wrong name shows, or anything else behaves oddly, please report it on the Wardrobe Discord (bug reports and feedback welcome) so it can be fixed quickly.
+
+### Messages
+- **Marketplace links turn into cards** — posting an XMA, Heliosphere, Glamour Dresser or Unvaulted link in chat now shows a small card under your message with the mod's title and picture (fetched in the background from the marketplace page) and a **Download with Wardrobe** button that queues it straight into the desktop app. `wardrobe://` share links unwrap into their real marketplace address.
+- **Closing chats feels right** — the ✕ on a conversation row now always responds to a clean press-and-release (no more stolen or dead clicks), and the row slides away with a soft fade (instant with reduced motion). Closed chats stay closed across restarts but pop back when the friend messages you or you open them from the picker — history is never deleted.
+- **No more duplicate chats** — the same friend can no longer appear as two conversation rows.
+- **Timestamps removed** — message rows are cleaner without per-message times.
+
+### Tablet
+- **No more periodic flicker** — the whole tablet no longer redraws every few seconds when the desktop app is running (a repeated font push was rebuilding the text atlas each sync heartbeat).
+- **Friendlier icons** — the Kupo! home tile and like button now show the moogle artwork.
+- **Smoother app opening** — apps grow out of their icon with a softer, longer ease (snaps instantly under reduced motion).
+- **Notification panel tabs** — the alerts panel has Tablet/Phone pill tabs, and its avatar bubble now actually loads your profile picture.
+
 ## 0.1.60 — 2027-01-01
 
 ### Transparency
