@@ -256,7 +256,11 @@ internal sealed class MessagesScreen
             ImGui.SetCursorScreenPos(new Vector2(chatPos.X + 12f * scale, chatPos.Y + 12f * scale));
             ImGui.TextUnformatted("Select a conversation or start a new one.");
             ImGui.SetCursorScreenPos(new Vector2(chatPos.X + 12f * scale, chatPos.Y + chatSize.Y - 26f * scale));
+            // Wrap width so the privacy note breaks inside the card instead of running past
+            // its right edge (it is clipped there by the app-content clip).
+            ImGui.PushTextWrapPos(chatPos.X + chatSize.X - 12f * scale);
             ImGui.TextUnformatted("Messages are stored locally on your PC — not collected or tracked.");
+            ImGui.PopTextWrapPos();
             ImGui.PopStyleColor();
             return;
         }
@@ -1005,7 +1009,12 @@ internal sealed class MessagesScreen
         {
             var cMin = new Vector2(pos.X + 2f * scale, compY);
             var cMax = cMin + new Vector2(inputW, inputH);
-            dl.AddRect(cMin, cMax, TabletChrome.GuiColor(TabletChrome.OutlineFor().Stroke), 8f * scale,
+            // The composer outline draws AFTER the chat child ended, so the captured window
+            // list (captured before the child began) may still carry the child's clip — fetch
+            // the CURRENT window's list fresh here so the stroke obeys the composer's own
+            // window clip, not the ended child's.
+            var composerDl = ImGui.GetWindowDrawList();
+            composerDl.AddRect(cMin, cMax, TabletChrome.GuiColor(TabletChrome.OutlineFor().Stroke), 8f * scale,
                 ImDrawFlags.RoundCornersAll, 1.5f * scale);
         }
 
