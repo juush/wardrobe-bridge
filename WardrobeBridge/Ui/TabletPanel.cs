@@ -353,11 +353,13 @@ public sealed class TabletPanel : IUiPanel
                     // instead of the old opaque Body fill (Messages was fully transparent).
                     // Card outline: the shared themed treatment (OutlineFor) on every app window
                     // so the card edge reads against the wallpaper and follows the app palette.
+                    // Drawn AFTER the shadow+fill — these lines sit exactly on the fill's edge,
+                    // so an earlier position is painted over and the outline disappears.
+                    appDl.AddRectFilled(animMin + new Vector2(0f, 4f * scale), animMax + new Vector2(0f, 4f * scale), 0x66000000u, radiusPx);
+                    appDl.AddRectFilled(animMin, animMax, ImGui.ColorConvertFloat4ToU32(TabletChrome.WithAlpha(TabletChrome.Body, FloatingChatPanel.VeilAlpha)), radiusPx);
                     var appOutline = TabletChrome.OutlineFor();
                     appDl.AddRect(animMin, animMax, ImGui.ColorConvertFloat4ToU32(appOutline.Hairline), radiusPx, ImDrawFlags.RoundCornersAll, 3f * scale);
                     appDl.AddRect(animMin, animMax, ImGui.ColorConvertFloat4ToU32(appOutline.Stroke), radiusPx, ImDrawFlags.RoundCornersAll, 1.5f * scale);
-                    appDl.AddRectFilled(animMin + new Vector2(0f, 4f * scale), animMax + new Vector2(0f, 4f * scale), 0x66000000u, radiusPx);
-                    appDl.AddRectFilled(animMin, animMax, ImGui.ColorConvertFloat4ToU32(TabletChrome.WithAlpha(TabletChrome.Body, FloatingChatPanel.VeilAlpha)), radiusPx);
                     // Clip the app content to the animated window while it is still small: the
                     // child's own clip (BeginAppContent) uses this rect, so the app UI is cut to
                     // the growing/shrinking card instead of staying full-size underneath it.
