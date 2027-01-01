@@ -102,14 +102,21 @@ public sealed class Plugin : IDalamudPlugin
             () => _configuration.Save(PluginInterface),
             typeof(Plugin).Assembly.GetName().Version));
         _ui.Add(new Ui.FloatingChatPanel(_tablet));
-        _ui.Add(new Ui.MessengerPopupPanel(
-            Messenger,
-            tabletVisible: () => _configuration.TabletOpen && !_configuration.TabletMinimized,
-            activePeer: () => _tablet.SelectedPeer,
-            openInTablet: peer => { _configuration.TabletOpen = true; _configuration.TabletMinimized = false; _tablet.OpenConversation(peer); },
-            isVisible: peer => string.Equals(_tablet.SelectedPeer, peer, StringComparison.Ordinal)
-                               || _tablet.IsPoppedOut(peer),
-            isEnabled: () => _configuration.MessagingEnabled));
+        // DM arrivals surface IN the tablet's notifications sidebar (user request): each new
+        // tell/DM becomes a notification row (sender + one-line preview) instead of the old
+        // floating bubble over the game window. Rows are skipped while that conversation is
+        // already on screen (open in the tablet or popped out) — no noise while you chat.
+        // MessengerService gates Inbound on the Messaging switch, so an opted-out user gets
+        // neither rows nor recordings.
+        Messenger.Inbound += (conv, msg) =>
+        {
+            if (string.Equals(_tablet.SelectedPeer, conv.Peer, StringComparison.Ordinal)
+                || _tablet.IsPoppedOut(conv.Peer))
+                return;
+            NotificationsProvider.Instance.Add(new Ui.NotificationItem(
+                string.IsNullOrWhiteSpace(conv.Name) ? Ui.MessengerService.NameOnly(conv.Peer) : conv.Name,
+                Ui.MessengerService.TruncatePreview(Ui.MessengerTranscript.Flatten(msg.Body))));
+        };
         PluginInterface.UiBuilder.Draw += _ui.Draw;
         PluginInterface.UiBuilder.OpenConfigUi += ToggleTablet;
         PluginInterface.UiBuilder.OpenMainUi += ToggleTablet;

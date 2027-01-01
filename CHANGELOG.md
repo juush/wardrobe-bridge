@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.60 — unreleased
+
+### Transparency
+- **Your picture shows in the tablet** — the desktop app now sends your signed-in profile picture, display name and profile id to the plugin on your own machine (localhost bridge only). The notifications panel's header bubble shows your picture, and clicking it opens your own profile card. Nothing new is collected or sent anywhere else.
+
+### Messages
+- **DMs arrive in the notifications sidebar** — a new tell/DM now appears as a row in the tablet's notifications panel (sender + a one-line preview) instead of the floating bubble that popped up over the game window. Rows are skipped while that conversation is already on screen, and the panel's Alerts switch parks new rows as before.
+
 ## 0.1.59 — 2027-01-01
 
 ### Radio
