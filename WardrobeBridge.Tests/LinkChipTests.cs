@@ -179,4 +179,40 @@ public class LinkChipTests
         var expected = (2.6f * 8f + 2f * 6f) * 2f + 2f * 20f + 40f * 2f;
         Assert.Equal(expected, LinkChip.CardHeight(40f * 2f, 20f, 2f));
     }
+
+    [Fact]
+    public void SnippetHost_names_the_host_without_path_or_www()
+    {
+        Assert.Equal("xivmodarchive.com", LinkChip.SnippetHost("https://www.xivmodarchive.com/modid/165612"));
+        Assert.Equal("xivmodarchive.com", LinkChip.SnippetHost("https://xivmodarchive.com/"));
+        Assert.Equal("", LinkChip.SnippetHost(""));
+        Assert.Equal("", LinkChip.SnippetHost(null));
+    }
+
+    /// Bidi overrides (RLO U+202E) and other format characters survive char.IsControl, so an
+    /// attacker-chosen marketplace page title could visually reverse the label text (audit F-01).
+    [Fact]
+    public void StripSpoofable_removes_control_and_format_characters()
+    {
+        // RLO reverses the rendering of everything after it; isolates/CF chars likewise.
+        Assert.Equal("OfficialReward", LinkChip.StripSpoofable("Official\u202eReward"));
+        Assert.Equal("ab", LinkChip.StripSpoofable("\u2066ab\u2069"));
+        // Zero-width joiner is Cf too.
+        Assert.Equal("ab", LinkChip.StripSpoofable("a\u200db"));
+        // Plain text (and combining marks like accents — Mn, not Cf) passes through untouched.
+        Assert.Equal("Café", LinkChip.StripSpoofable("Caf\u00e9"));
+        Assert.Equal("", LinkChip.StripSpoofable(null));
+    }
+
+    /// Truncate strips spoofables BEFORE cutting, so the ellipsis can never be relocated by a
+    /// bidi override and the character budget counts visible text only.
+    [Fact]
+    public void Truncate_strips_spoofables_before_cutting()
+    {
+        var rlo = "ab\u202ecd";
+        Assert.Equal("abcd", LinkChip.Truncate(rlo, 10));
+        Assert.Equal(4, LinkChip.Truncate(rlo, 10).Length);
+        // After stripping, the cut counts real characters.
+        Assert.Equal("ab…", LinkChip.Truncate(rlo, 3));
+    }
 }

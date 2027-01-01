@@ -151,6 +151,15 @@ public class OgParserTests
         Assert.Null(og.ImageUrl);
         Assert.Equal("", OgParser.CapTitle("   "));
     }
+
+    /// og:title is attacker-influenceable text; bidi overrides must not survive into the card
+    /// label (audit F-01 — char.IsControl does not catch Unicode format characters).
+    [Fact]
+    public void CapTitle_strips_bidi_and_format_characters()
+    {
+        Assert.Equal("OfficialRewards", OgParser.CapTitle("Official\u202eRewards"));
+        Assert.Equal("Clean", OgParser.CapTitle("\u2066Clean\u2069"));
+    }
 }
 
 public class LinkMetaCacheTests
@@ -232,6 +241,18 @@ public class LinkMetaCacheTests
         Assert.Null(cache.Peek(Url + "/3"));
         Assert.False(cache.AbsorbExternal(null, "Title", T0));
         Assert.False(cache.AbsorbExternal("", "Title", T0));
+    }
+
+    /// Bidi/format characters survive char.IsControl; the cache strips them too (audit F-01):
+    /// an RLO in an attacker-chosen marketplace page title must not reverse the card's label.
+    [Fact]
+    public void AbsorbExternal_strips_bidi_and_format_characters()
+    {
+        var cache = new LinkMetaCache();
+        Assert.True(cache.AbsorbExternal(Url, "Official\u202eRewards", T0));
+        Assert.Equal("OfficialRewards", cache.Peek(Url)?.Title);
+        Assert.True(cache.AbsorbExternal(Url + "/2", "\u2066Hidden\u2069", T0));
+        Assert.Equal("Hidden", cache.Peek(Url + "/2")?.Title);
     }
 
     [Fact]

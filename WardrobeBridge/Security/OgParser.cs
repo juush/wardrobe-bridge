@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Text.RegularExpressions;
 
@@ -70,10 +71,12 @@ public static class OgParser
     /// WebUtility, plus numeric &#NN; / &#xHH; which it also handles).</summary>
     public static string Decode(string? s) => WebUtility.HtmlDecode(s ?? string.Empty);
 
-    /// <summary>Cap a title at <see cref="MaxTitleChars"/> with an ellipsis ("…") when cut.</summary>
+    /// <summary>Cap a title at <see cref="MaxTitleChars"/> with an ellipsis ("…") when cut.
+    /// Spoofable characters (control + Unicode format, e.g. bidi overrides) are stripped
+    /// first — marketplace page titles are attacker-influenceable text (audit F-01).</summary>
     public static string CapTitle(string? title)
     {
-        var t = (title ?? string.Empty).Trim();
+        var t = LinkChip.StripSpoofable(title).Trim();
         if (t.Length <= MaxTitleChars)
             return t;
         return t[..(MaxTitleChars - 1)].TrimEnd() + "…";

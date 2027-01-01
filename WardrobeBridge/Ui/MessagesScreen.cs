@@ -1590,10 +1590,22 @@ internal sealed class MessagesScreen
         // lists are clip-rect'd to the app card and z-ordered under later chrome).
         var lineH = ImGui.GetTextLineHeight();
         var cardH = rMax.Y - rMin.Y;
+        // Provenance sub-label (audit F-01): the host from the VALIDATED chat URL (not from
+        // metadata, which is attacker-influenceable text), drawn right-aligned on the title row
+        // so "Official Square Enix Rewards" can never hide where the link really goes.
+        var provHost = LinkChip.SnippetHost(v.Link.Url);
+        var provSize = provHost is { Length: > 0 } ? ImGui.CalcTextSize(provHost) : default;
+        var provPad = 6f * scale;
         var titleMin = new Vector2(rMin.X + cardPad, rMin.Y + cardPad);
         var titleW = MathF.Max(0f, rMax.X - cardPad - titleMin.X);
-        var name = FitLabel(v.Label, titleW);
+        var nameW = MathF.Max(0f, titleW - (provSize.X > 0f ? provSize.X + provPad : 0f));
+        var name = FitLabel(v.Label, nameW);
         dl.AddText(titleMin, FadeCol(TabletChrome.GuiColor(dim ? TabletChrome.Muted : TabletChrome.Text), alpha), name);
+        if (provSize.X > 0f)
+        {
+            var provMin = new Vector2(titleMin.X + nameW + provPad, titleMin.Y + (lineH - provSize.Y) * 0.5f);
+            dl.AddText(provMin, FadeCol(TabletChrome.GuiColor(TabletChrome.WithAlpha(TabletChrome.Muted, 1f)), alpha), provHost);
+        }
 
         var rowMin = new Vector2(rMin.X + cardPad, titleMin.Y + lineH + cardRowGap);
         var rowH = cardH - cardPad * 2f - 2f * lineH - 2f * cardRowGap - 0.6f * cardPad;

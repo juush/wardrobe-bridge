@@ -1,3 +1,5 @@
+using System.Globalization;
+
 namespace WardrobeBridge.Security;
 
 /// <summary>One placed chip in a message's link-chip area: its index (into the message's link
@@ -21,6 +23,18 @@ public static class LinkChip
     /// bubble without measuring; anything longer is cut at <see cref="MaxSnippetChars"/> - 1 and
     /// gets "…".</summary>
     public const int MaxSnippetChars = 34;
+
+    /// <summary>Strips characters that can visually spoof rendered text: control characters and
+    /// Unicode format characters (category Cf — bidi overrides like U+202E, isolates, joiners).
+    /// <see cref="char.IsControl"/> misses Cf, so an RLO in an attacker-chosen marketplace page
+    /// title could reverse the display direction of the label text (audit F-01). Applied to
+    /// every text that reaches a chip or embed-card label.</summary>
+    public static string StripSpoofable(string? text)
+    {
+        if (string.IsNullOrEmpty(text))
+            return string.Empty;
+        return new string(text.Where(c => !char.IsControl(c) && char.GetUnicodeCategory(c) != UnicodeCategory.Format).ToArray());
+    }
 
     /// <summary>The muted subtitle line under the chip row while the desktop app is away
     /// (<see cref="AppHeartbeat"/> stale): the chips dim and say what they are waiting for.</summary>
@@ -172,11 +186,33 @@ public static class LinkChip
         return Truncate(s, MaxSnippetChars);
     }
 
+    /// <summary>The registrable-looking host of a URL for the embed card's provenance sub-label:
+    /// scheme and leading "www." dropped, nothing after the first "/" — no truncation, the four
+    /// allowed marketplace hosts are short. Empty for null/blank/non-http input.</summary>
+    public static string SnippetHost(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url))
+            return "";
+        var s = url.Trim();
+        var scheme = s.IndexOf("://", StringComparison.Ordinal);
+        if (scheme >= 0)
+            s = s[(scheme + 3)..];
+        var cut = s.IndexOf('/', StringComparison.Ordinal);
+        if (cut >= 0)
+            s = s[..cut];
+        s = s.TrimEnd('/');
+        if (s.StartsWith("www.", StringComparison.OrdinalIgnoreCase))
+            s = s[4..];
+        return s;
+    }
+
     /// <summary>Truncate to at most <paramref name="max"/> characters (including the trailing
-    /// "…" when cut). A max &lt;= 1 yields "…" (or "" for max 0).</summary>
+    /// "…" when cut). Spoofable characters (control + Unicode format, e.g. bidi overrides) are
+    /// stripped first — a truncation that kept an RLO could visually relocate the "…". A max
+    /// &lt;= 1 yields "…" (or "" for max 0).</summary>
     public static string Truncate(string? text, int max)
     {
-        text ??= string.Empty;
+        text = StripSpoofable(text);
         if (max <= 0)
             return "";
         if (text.Length <= max)

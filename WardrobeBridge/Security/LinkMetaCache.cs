@@ -116,7 +116,7 @@ public sealed class LinkMetaCache
     {
         if (string.IsNullOrWhiteSpace(url) || string.IsNullOrWhiteSpace(title))
             return false;
-        var cleaned = new string(title.Where(c => !char.IsControl(c)).ToArray()).Trim();
+        var cleaned = LinkChip.StripSpoofable(title).Trim();
         if (cleaned.Length > 200) cleaned = cleaned[..200];
         if (cleaned.Length == 0)
             return false;
@@ -145,7 +145,7 @@ public sealed class LinkMetaCache
             Bump();
             return true;
         }
-        var cleaned = new string((title ?? string.Empty).Where(c => !char.IsControl(c)).ToArray()).Trim();
+        var cleaned = LinkChip.StripSpoofable(title).Trim();
         if (cleaned.Length > 200) cleaned = cleaned[..200];
         _byUrl[url!] = new Entry(LinkMeta.Ready(cleaned.Length > 0 ? cleaned : null, imageUrl), nowUtc);
         Bump();
