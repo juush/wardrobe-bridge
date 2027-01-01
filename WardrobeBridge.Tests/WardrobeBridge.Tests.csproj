@@ -74,6 +74,8 @@
     <Compile Include="../WardrobeBridge/Security/ModOverrides.cs" Link="ModOverrides.cs" />
     <!-- Notifications panel click routing: chip/panel/outside/underneath. Pure. -->
     <Compile Include="../WardrobeBridge/Security/NotifyPanelHit.cs" Link="NotifyPanelHit.cs" />
+    <!-- Status bar app-header actions: per-app contract, slot layout + hit test, panel composing. Pure. -->
+    <Compile Include="../WardrobeBridge/Security/AppHeader.cs" Link="AppHeader.cs" />
   </ItemGroup>
 
 </Project>

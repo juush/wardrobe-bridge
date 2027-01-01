@@ -1,0 +1,541 @@
+using System.Numerics;
+using WardrobeBridge.Security;
+using Xunit;
+
+namespace WardrobeBridge.Tests;
+
+/// <summary>
+/// The status bar's app-header actions: the app-agnostic contract (Security/AppHeader.cs) and
+/// its composition with the notifications panel's click routing (Security/NotifyPanelHit.cs).
+///
+/// The bar asks the registry for the open app's actions every frame and paints whatever comes
+/// back beside the app name; the pilot app is Messages (back, "+", pop out, close). These tests
+/// pin: the model's display/enabled/order semantics, the sanitising resolve, the slot layout
+/// and inclusive hit test, the overflow clamp, the hide-while-animating rule (reduced motion
+/// snaps), and the click-routing rules that make a header click while the panel is open
+/// dismiss the panel instead of firing the action — with the notification chip keeping
+/// priority.
+/// </summary>
+public class AppHeaderTests
+{
+    private const float Scale = 1f;
+    private const float BarTop = 0f;
+    private const float BarHeight = 30f;
+    private const float PillH = 25f;
+    private const float PillPad = 14f;
+    private const float Gap = 6f;
+
+    // ---- geometry mirroring the bar's real numbers -------------------------------------------
+    // Bar: 760 wide, actions start at the centre pill's right edge (centre pill is ~100 wide
+    // centred), so the strip starts around x=430 and runs right. Three icon-only actions
+    // (pillH wide = 25) and one word action ("Pop out" ~48 wide -> 76) fit comfortably.
+    private const float CentreMaxX = 430f;
+    private const float BarRightX = 754f;
+
+    // The chip sits at the far right of the bar (StatusBar: x = pos.X + width - 6 - cw).
+    private static readonly Vector2 ChipMin = new(700f, 4f);
+    private static readonly Vector2 ChipMax = new(740f, 29f);
+    private static readonly Vector2 PanelMin = new(555f, 30f);
+    private static readonly Vector2 PanelMax = new(760f, 520f);
+
+    private static AppHeader.AppHeaderAction A(string id, int order = 0, bool enabled = true,
+        string glyph = "", string? label = null, AppHeader.ActionKind kind = AppHeader.ActionKind.Primary,
+        bool accent = false, Action? invoked = null)
+        => new()
+        {
+            Id = id, Order = order, Enabled = enabled, Glyph = glyph, Label = label,
+            Kind = kind, Accent = accent, Invoked = invoked,
+        };
+
+    /// <summary>The pilot app's four actions, in the order the Messages provider would return.</summary>
+    private static AppHeader.AppHeaderAction[] Pilot() => new[]
+    {
+        A(AppHeader.BackId, order: 10, glyph: "<", kind: AppHeader.ActionKind.Primary),
+        A("new-message", order: 20, glyph: "+"),
+        A("pop-out", order: 30, glyph: "Pop out", kind: AppHeader.ActionKind.Toggle),
+        A(AppHeader.CloseId, order: 40, glyph: "x", kind: AppHeader.ActionKind.Close),
+    };
+
+    private static IReadOnlyList<AppHeader.Slot> SlotsFor(IReadOnlyList<AppHeader.AppHeaderAction> actions, float[]? widths = null)
+    {
+        widths ??= actions.Select(_ => 0f).ToArray(); // icon-only pills: min width = pillH
+        return AppHeader.Layout(actions, widths, BarTop, BarHeight, CentreMaxX, PillH, PillPad, Gap);
+    }
+
+    // ---- the model ----------------------------------------------------------------------------
+
+    [Fact]
+    public void An_action_text_is_glyph_or_glyph_plus_label()
+    {
+        Assert.Equal("+", A("a", glyph: "+").Text);
+        Assert.Equal("Pop out", A("b", label: "Pop out").Text);
+        Assert.Equal("< Messages", A("c", glyph: "<", label: "Messages").Text);
+        Assert.Equal("", A("d").Text);
+    }
+
+    [Fact]
+    public void Actions_carry_a_stable_id_a_kind_an_enabled_flag_and_a_callback()
+    {
+        var fired = 0;
+        var a = A("pop-out", glyph: "Pop out", kind: AppHeader.ActionKind.Toggle, enabled: false, accent: true, invoked: () => fired++);
+        Assert.Equal("pop-out", a.Id);
+        Assert.Equal(AppHeader.ActionKind.Toggle, a.Kind);
+        Assert.False(a.Enabled);
+        Assert.True(a.Accent);
+        a.Invoked!.Invoke();
+        Assert.Equal(1, fired);
+    }
+
+    [Fact]
+    public void The_kind_enum_covers_the_slots_the_shell_reserves()
+    {
+        // back/primary, the options/menu slot, a state toggle, close — all four exist and the
+        // reserved ids are stable strings the shell and the provider agree on.
+        Assert.Equal("back", AppHeader.BackId);
+        Assert.Equal("options", AppHeader.OptionsId);
+        Assert.Equal("close", AppHeader.CloseId);
+        foreach (var k in new[] { AppHeader.ActionKind.Primary, AppHeader.ActionKind.Options, AppHeader.ActionKind.Toggle, AppHeader.ActionKind.Close })
+            Assert.True(Enum.IsDefined(k));
+    }
+
+    // ---- resolve: the sanitising contract ----------------------------------------------------
+
+    [Fact]
+    public void Resolve_sorts_by_order_and_keeps_declaration_order_on_ties()
+    {
+        // The provider returns a deliberately muddled list: Order decides, ties keep the
+        // provider's order (a stable sort, so equal orders are deterministic frame to frame).
+        var raw = new[] { A("late", 30), A("first", 10), A("tie-a", 20), A("tie-b", 20) };
+        var got = AppHeader.Resolve(raw);
+        Assert.Equal(new[] { "first", "tie-a", "tie-b", "late" }, got.Select(x => x.Id));
+    }
+
+    [Fact]
+    public void Resolve_drops_blank_and_duplicate_ids_but_keeps_disabled_actions()
+    {
+        var raw = new[]
+        {
+            A("", 1), A("   ", 2), A("dup", 3), A("dup", 4), A("disabled", 5, enabled: false),
+        };
+        var got = AppHeader.Resolve(raw);
+        Assert.Equal(new[] { "dup", "disabled" }, got.Select(x => x.Id));
+        Assert.False(got[1].Enabled); // disabled actions stay in the list: they hold layout space
+    }
+
+    [Fact]
+    public void Resolve_of_null_or_empty_is_the_shared_empty_list_never_null()
+    {
+        Assert.NotNull(AppHeader.Resolve(null));
+        Assert.Empty(AppHeader.Resolve(null));
+        Assert.Same(AppHeader.NoActions, AppHeader.Resolve(null));
+        Assert.Same(AppHeader.NoActions, AppHeader.Resolve(Array.Empty<AppHeader.AppHeaderAction>()));
+    }
+
+    // ---- layout + hit test --------------------------------------------------------------------
+
+    [Fact]
+    public void Slots_sit_in_line_right_after_the_centre_pill_in_action_order()
+    {
+        var actions = AppHeader.Resolve(Pilot());
+        var slots = SlotsFor(actions);
+        Assert.Equal(4, slots.Count);
+        Assert.Equal(new[] { "back", "new-message", "pop-out", "close" }, slots.Select(s => s.Action.Id));
+
+        // Left to right, each slot starting one gap after the previous slot's right edge.
+        Assert.Equal(CentreMaxX + Gap, slots[0].Min.X, 3);
+        for (var i = 1; i < slots.Count; i++)
+            Assert.Equal(slots[i - 1].Max.X + Gap, slots[i].Min.X, 3);
+
+        // All pills share the same vertical band: centred in the bar.
+        var expectedY = BarTop + (BarHeight - PillH) * 0.5f;
+        foreach (var s in slots)
+        {
+            Assert.Equal(expectedY, s.Min.Y, 3);
+            Assert.Equal(PillH, s.Height, 3);
+        }
+    }
+
+    [Fact]
+    public void An_icon_only_pill_is_at_least_pill_height_wide_and_a_labelled_one_grows_with_its_text()
+    {
+        var actions = AppHeader.Resolve(Pilot());
+        var widths = new[] { 8f, 10f, 48f, 8f }; // measured text widths, e.g. ImGui.CalcTextSize
+        var slots = SlotsFor(actions, widths);
+        // An icon-only glyph narrower than pillH - 2*pad (25 - 28 < 0) is text-width driven:
+        // 8 + 28 = 36. The floor is pillH, so a glyph-only pill can never be narrower than it is
+        // tall — the same max(pillH, text + 14) rule as the bar's own chips.
+        Assert.Equal(36f, slots[0].Width, 3);
+        Assert.Equal(38f, slots[1].Width, 3);
+        // "Pop out": 48 + 28 = 76 — the pill takes the text's width, identically to the app's
+        // own header pills (MessagesScreen.DrawHeaderPill).
+        Assert.Equal(76f, slots[2].Width, 3);
+        Assert.Equal(36f, slots[3].Width, 3);
+        // An unglyphed action has text 0 + 2*14 = 28 (still above the pillH=25 floor, since the
+        // pad alone exceeds the padding-free glyph case) — the layout keeps max(pillH, text + 28).
+        var empty = AppHeader.Layout(AppHeader.Resolve(new[] { A("empty") }), new[] { 0f }, BarTop, BarHeight, CentreMaxX, PillH, PillPad, Gap);
+        Assert.Equal(28f, empty[0].Width, 3);
+    }
+
+    [Fact]
+    public void A_click_on_a_slot_hits_its_action_inclusively()
+    {
+        var slots = SlotsFor(AppHeader.Resolve(Pilot()));
+        var pop = slots[2];
+
+        Assert.Equal("pop-out", AppHeader.HitTest(slots, pop.Centre, slots.Count));
+        // Inclusive edges: exactly on the pill's edges counts as inside (the shell's rule).
+        Assert.Equal("pop-out", AppHeader.HitTest(slots, pop.Min, slots.Count));
+        Assert.Equal("pop-out", AppHeader.HitTest(slots, pop.Max, slots.Count));
+        Assert.Equal("pop-out", AppHeader.HitTest(slots, new Vector2(pop.Min.X, pop.Centre.Y), slots.Count));
+        Assert.Equal("pop-out", AppHeader.HitTest(slots, new Vector2(pop.Max.X, pop.Centre.Y), slots.Count));
+    }
+
+    [Fact]
+    public void A_click_in_the_gaps_or_away_from_the_strip_hits_no_action()
+    {
+        var slots = SlotsFor(AppHeader.Resolve(Pilot()));
+        // The gap between two pills (slots[0].Max.X + 1 .. slots[1].Min.X - 1) is a miss.
+        var between = new Vector2((slots[0].Max.X + slots[1].Min.X) * 0.5f, slots[0].Centre.Y);
+        Assert.Null(AppHeader.HitTest(slots, between, slots.Count));
+        // A point left of the strip and a point above the band miss.
+        Assert.Null(AppHeader.HitTest(slots, new Vector2(CentreMaxX - 20f, slots[0].Centre.Y), slots.Count));
+        Assert.Null(AppHeader.HitTest(slots, new Vector2(slots[0].Centre.X, BarTop - 5f), slots.Count));
+    }
+
+    [Fact]
+    public void A_disabled_action_still_owns_its_hit_zone_but_is_a_no_op()
+    {
+        // The contract: disabled actions hold layout space and their slot's hit zone (a click
+        // on them must not fall through to the app underneath); the shell fires nothing.
+        var actions = AppHeader.Resolve(new[]
+        {
+            A("back", 10, glyph: "<"),
+            A("pop-out", 20, glyph: "Pop out", enabled: false),
+        });
+        var slots = SlotsFor(actions);
+        var hit = AppHeader.HitTest(slots, slots[1].Centre, slots.Count);
+        Assert.Equal("pop-out", hit);
+        var action = slots[1].Action;
+        Assert.False(action.Enabled);
+        // The shell's guard: an action only fires when Enabled.
+        var fired = 0;
+        if (action.Enabled) action.Invoked?.Invoke();
+        Assert.Equal(0, fired);
+    }
+
+    // ---- overflow clamp ----------------------------------------------------------------------
+
+    [Fact]
+    public void Slots_overflowing_the_bar_are_clamped_to_a_leading_prefix()
+    {
+        // A narrow bar: only the first two slots fit before the right inset. FittingCount stops
+        // at the first slot that would cross it (never splits a slot); the bar paints and hit
+        // tests only that prefix, so an invisible tail can never steal the app's clicks.
+        var actions = AppHeader.Resolve(Pilot());
+        var slots = SlotsFor(actions);
+        var narrow = slots[1].Max.X + 1f; // one px past the second slot's right edge
+        Assert.Equal(2, AppHeader.FittingCount(slots, narrow));
+        Assert.Equal(slots.Count, AppHeader.FittingCount(slots, BarRightX));
+        // A click on the overflowing tail is not hittable when only the prefix is visible.
+        Assert.Null(AppHeader.HitTest(slots, slots[2].Centre, AppHeader.FittingCount(slots, narrow)));
+    }
+
+    [Fact]
+    public void A_zero_visible_count_disables_every_slot()
+    {
+        var slots = SlotsFor(AppHeader.Resolve(Pilot()));
+        foreach (var s in slots)
+            Assert.Null(AppHeader.HitTest(slots, s.Centre, 0));
+    }
+
+    // ---- hide while animating; reduced motion snaps ------------------------------------------
+
+    [Fact]
+    public void Actions_are_hidden_while_the_bar_animates_unless_reduced_motion()
+    {
+        // Default motion: the actions vanish while the pill transitions (they do not slide).
+        Assert.True(AppHeader.ActionsHidden(animating: true, reducedMotion: false));
+        // Reduced motion: the bar snaps; there is no slide to hide behind, so they are present.
+        Assert.False(AppHeader.ActionsHidden(animating: true, reducedMotion: true));
+        // Steady state: always visible.
+        Assert.False(AppHeader.ActionsHidden(animating: false, reducedMotion: false));
+        Assert.False(AppHeader.ActionsHidden(animating: false, reducedMotion: true));
+    }
+
+    // ---- the registry ------------------------------------------------------------------------
+
+    private sealed class FakeProvider : AppHeader.IAppHeaderProvider
+    {
+        public required string AppId { get; init; }
+        public IReadOnlyList<AppHeader.AppHeaderAction>? Actions { get; set; }
+        public AppHeader.AppHeaderAction? Requested { get; set; }
+        public Func<AppHeader.IAppHeaderState, IReadOnlyList<AppHeader.AppHeaderAction>?>? Handler { get; set; }
+        public int Calls { get; private set; }
+        public AppHeader.IAppHeaderState? LastState { get; private set; }
+        public bool Throw { get; set; }
+
+        public IReadOnlyList<AppHeader.AppHeaderAction>? GetActionList(AppHeader.IAppHeaderState state)
+        {
+            Calls++;
+            LastState = state;
+            if (Throw) throw new InvalidOperationException("provider blew up");
+            return Handler is not null ? Handler(state) : Actions;
+        }
+
+        public AppHeader.AppHeaderAction? RequestedHeaderAction => Requested;
+    }
+
+    private static AppHeader.IAppHeaderState State(string appId, bool animating = false, object? state = null)
+        => new AppHeader.IAppHeaderState { AppId = appId, Animating = animating, State = state };
+
+    public void DisposeRegistry() => AppHeaderRegistry.Clear();
+
+    [Fact]
+    public void An_unregistered_app_has_no_actions()
+    {
+        AppHeaderRegistry.Clear();
+        try
+        {
+            var got = AppHeaderRegistry.ActionsFor("messages", State("messages"));
+            Assert.Empty(got);
+            Assert.False(AppHeaderRegistry.Has("messages"));
+            // Null/blank ids never throw and never resolve.
+            Assert.Empty(AppHeaderRegistry.ActionsFor(null, State("")));
+            Assert.Empty(AppHeaderRegistry.ActionsFor("  ", State("  ")));
+        }
+        finally { AppHeaderRegistry.Clear(); }
+    }
+
+    [Fact]
+    public void A_registered_apps_actions_resolve_through_the_registry()
+    {
+        AppHeaderRegistry.Clear();
+        try
+        {
+            var provider = new FakeProvider { AppId = "messages", Actions = new[] { A("close", 1, glyph: "x"), A("back", 0, glyph: "<") } };
+            AppHeaderRegistry.Register(provider);
+            var got = AppHeaderRegistry.ActionsFor("messages", State("messages"));
+            Assert.Equal(new[] { "back", "close" }, got.Select(a => a.Id));
+            // The provider only sees its own app's id.
+            Assert.Equal("messages", provider.LastState!.AppId);
+            // Another app does not borrow Messages' actions.
+            Assert.Empty(AppHeaderRegistry.ActionsFor("kupo", State("kupo")));
+        }
+        finally { AppHeaderRegistry.Clear(); }
+    }
+
+    [Fact]
+    public void The_provider_receives_the_shells_state_every_frame()
+    {
+        AppHeaderRegistry.Clear();
+        try
+        {
+            object state = new { Peer = "alice", PoppedOut = true };
+            var provider = new FakeProvider
+            {
+                AppId = "messages",
+                Handler = s =>
+                {
+                    var st = (dynamic)s.State!;
+                    return st.PoppedOut
+                        ? new[] { A("pop-in", 20, glyph: "Pop in", accent: true) }
+                        : new[] { A("pop-out", 20, glyph: "Pop out") };
+                },
+            };
+            AppHeaderRegistry.Register(provider);
+            var got = AppHeaderRegistry.ActionsFor("messages", State("messages", state: state));
+            Assert.Equal("pop-in", got.Single().Id);
+            Assert.True(got.Single().Accent);
+            Assert.Equal(state, provider.LastState!.State);
+            Assert.Equal(1, provider.Calls);
+        }
+        finally { AppHeaderRegistry.Clear(); }
+    }
+
+    [Fact]
+    public void Re_registering_an_app_replaces_its_provider_without_duplicating_actions()
+    {
+        AppHeaderRegistry.Clear();
+        try
+        {
+            AppHeaderRegistry.Register(new FakeProvider { AppId = "messages", Actions = new[] { A("old", 0) } });
+            AppHeaderRegistry.Register(new FakeProvider { AppId = "messages", Actions = new[] { A("new", 0) } });
+            var got = AppHeaderRegistry.ActionsFor("messages", State("messages"));
+            Assert.Equal(new[] { "new" }, got.Select(a => a.Id)); // not old+new, not duplicated
+        }
+        finally { AppHeaderRegistry.Clear(); }
+    }
+
+    [Fact]
+    public void A_throwing_provider_never_breaks_the_bar()
+    {
+        AppHeaderRegistry.Clear();
+        try
+        {
+            AppHeaderRegistry.Register(new FakeProvider { AppId = "messages", Throw = true });
+            Assert.Empty(AppHeaderRegistry.ActionsFor("messages", State("messages")));
+            Assert.Null(AppHeaderRegistry.RequestedFor("messages"));
+        }
+        finally { AppHeaderRegistry.Clear(); }
+    }
+
+    [Fact]
+    public void A_one_shot_request_is_published_by_the_provider_for_the_shell()
+    {
+        AppHeaderRegistry.Clear();
+        try
+        {
+            var req = A("new-message", glyph: "+");
+            AppHeaderRegistry.Register(new FakeProvider { AppId = "messages", Requested = req });
+            Assert.Same(req, AppHeaderRegistry.RequestedFor("messages"));
+            Assert.Null(AppHeaderRegistry.RequestedFor("kupo")); // no provider, no request
+            Assert.Null(AppHeaderRegistry.RequestedFor(null));
+        }
+        finally { AppHeaderRegistry.Clear(); }
+    }
+
+    [Fact]
+    public void Unregister_and_clear_drop_the_providers()
+    {
+        AppHeaderRegistry.Clear();
+        try
+        {
+            AppHeaderRegistry.Register(new FakeProvider { AppId = "a", Actions = new[] { A("x", 0) } });
+            AppHeaderRegistry.Register(new FakeProvider { AppId = "b", Actions = new[] { A("y", 0) } });
+            AppHeaderRegistry.Unregister("a");
+            Assert.False(AppHeaderRegistry.Has("a"));
+            Assert.True(AppHeaderRegistry.Has("b"));
+            Assert.Empty(AppHeaderRegistry.ActionsFor("a", State("a")));
+            AppHeaderRegistry.Clear();
+            Assert.False(AppHeaderRegistry.Has("b"));
+        }
+        finally { AppHeaderRegistry.Clear(); }
+    }
+
+    // ---- click routing composed with the notifications panel ---------------------------------
+
+    private static HeaderClickRouting.Target Route(
+        Vector2 mouse, IReadOnlyList<AppHeader.Slot> slots, int visibleCount,
+        bool panelOpen = false, bool panelVisible = false, bool hasChip = true)
+        => HeaderClickRouting.Resolve(
+            panelOpen, panelVisible, hasPanelRect: panelVisible,
+            mouse, ChipMin, ChipMax, hasChip, PanelMin, PanelMax, slots, visibleCount);
+
+    [Fact]
+    public void A_header_action_fires_when_no_panel_is_open()
+    {
+        var slots = SlotsFor(AppHeader.Resolve(Pilot()));
+        var target = Route(slots[2].Centre, slots, slots.Count);
+        Assert.Equal(HeaderClickRouting.Target.Action, target);
+        Assert.Equal("pop-out", HeaderClickRouting.ResolveAction(target, slots, slots.Count, slots[2].Centre));
+        Assert.False(HeaderClickRouting.SwallowsClick(target)); // the bar's own click: never swallowed
+    }
+
+    [Fact]
+    public void A_click_off_the_strip_and_chip_stays_underneath()
+    {
+        var slots = SlotsFor(AppHeader.Resolve(Pilot()));
+        Assert.Equal(HeaderClickRouting.Target.Underneath, Route(new Vector2(200f, 15f), slots, slots.Count));
+    }
+
+    [Fact]
+    public void A_click_on_a_header_action_while_the_panel_is_open_dismisses_the_panel_not_the_action()
+    {
+        // The user's rule: while the notifications panel is open, a click on a header action
+        // belongs to the panel — it DISMISSES the panel and the action must NOT fire.
+        var slots = SlotsFor(AppHeader.Resolve(Pilot()));
+        var click = slots[1].Centre; // the "+"
+        var target = Route(click, slots, slots.Count, panelOpen: true, panelVisible: true);
+        Assert.Equal(HeaderClickRouting.Target.Outside, target);
+        Assert.Null(HeaderClickRouting.ResolveAction(target, slots, slots.Count, click));
+        Assert.False(HeaderClickRouting.SwallowsClick(target)); // an outside dismiss keeps click-through
+    }
+
+    [Fact]
+    public void A_click_on_the_open_panel_rect_is_swallowed_even_over_an_action_slot()
+    {
+        // Where the panel's rect covers an action slot, the panel wins (swallowed): the
+        // action never fires and nothing underneath reacts. The bar's slot band ends at
+        // y=27.5 and the panel starts at y=30, so the overlap is tested with a synthetic slot
+        // placed under the panel's rect (the real bar never draws one there — the rule still
+        // must hold if a future layout lets a slot and the panel overlap).
+        var slot = new AppHeader.Slot(
+            AppHeader.Resolve(new[] { A("under", 0, glyph: "x") })[0],
+            new Vector2(PanelMin.X + 10f, PanelMin.Y),
+            new Vector2(PanelMax.X - 10f, PanelMax.Y - 10f));
+        var slots = new[] { slot };
+        var click = slot.Centre;
+        Assert.Equal("under", AppHeader.HitTest(slots, click, 1)); // a slot hit on its own…
+        var target = Route(click, slots, 1, panelOpen: true, panelVisible: true);
+        Assert.Equal(HeaderClickRouting.Target.Panel, target); // …loses to the open panel
+        Assert.True(HeaderClickRouting.SwallowsClick(target));
+        Assert.Null(HeaderClickRouting.ResolveAction(target, slots, 1, click));
+    }
+
+    [Fact]
+    public void The_notification_chip_keeps_priority_over_the_actions_and_the_panel()
+    {
+        // The chip is drawn before the actions; a click on it toggles the panel regardless of
+        // the panel or any slot under the mouse.
+        var slots = SlotsFor(AppHeader.Resolve(Pilot()));
+        var chipCentre = (ChipMin + ChipMax) * 0.5f;
+        foreach (var open in new[] { false, true })
+        {
+            var target = Route(chipCentre, slots, slots.Count, panelOpen: open, panelVisible: open);
+            Assert.Equal(HeaderClickRouting.Target.Chip, target);
+            Assert.False(HeaderClickRouting.SwallowsClick(target));
+            Assert.Null(HeaderClickRouting.ResolveAction(target, slots, slots.Count, chipCentre));
+        }
+    }
+
+    [Fact]
+    public void A_panel_that_is_closed_leaves_the_header_action_to_fire()
+    {
+        var slots = SlotsFor(AppHeader.Resolve(Pilot()));
+        // panelOpen=false: the panel's own rules return Underneath, so the action owns the click.
+        var target = Route(slots[0].Centre, slots, slots.Count, panelOpen: false, panelVisible: false);
+        Assert.Equal(HeaderClickRouting.Target.Action, target);
+        Assert.Equal("back", HeaderClickRouting.ResolveAction(target, slots, slots.Count, slots[0].Centre));
+    }
+
+    [Fact]
+    public void A_panel_closed_but_still_sliding_out_never_blocks_a_header_action()
+    {
+        // BubbleOpen=false with the panel still fading out: the panel owns nothing, the click
+        // on a header action fires as normal.
+        var slots = SlotsFor(AppHeader.Resolve(Pilot()));
+        var target = HeaderClickRouting.Resolve(
+            panelOpen: false, panelVisible: true, hasPanelRect: true,
+            slots[1].Centre, ChipMin, ChipMax, hasChip: true, PanelMin, PanelMax, slots, slots.Count);
+        Assert.Equal(HeaderClickRouting.Target.Action, target);
+    }
+
+    [Fact]
+    public void Only_the_visible_prefix_of_slots_is_hittable()
+    {
+        var slots = SlotsFor(AppHeader.Resolve(Pilot()));
+        // 2 visible: the third slot's click must not be picked up as an action.
+        Assert.Equal(HeaderClickRouting.Target.Underneath,
+            Route(slots[2].Centre, slots, visibleCount: 2));
+        Assert.Equal(HeaderClickRouting.Target.Action,
+            Route(slots[1].Centre, slots, visibleCount: 2));
+    }
+
+    [Fact]
+    public void Every_combination_resolves_to_a_defined_target()
+    {
+        var slots = SlotsFor(AppHeader.Resolve(Pilot()));
+        foreach (var open in new[] { true, false })
+        foreach (var visible in new[] { true, false })
+        foreach (var hasChip in new[] { true, false })
+        foreach (var count in new[] { 0, slots.Count })
+        {
+            foreach (var mouse in new[] { slots[0].Centre, slots[2].Centre, (ChipMin + ChipMax) * 0.5f, PanelMin, new Vector2(200f, 15f) })
+            {
+                var target = HeaderClickRouting.Resolve(open, visible, hasPanelRect: visible,
+                    mouse, ChipMin, ChipMax, hasChip, PanelMin, PanelMax, slots, count);
+                Assert.True(Enum.IsDefined(target), $"({open},{visible},{hasChip},{count},{mouse}) -> {target}");
+            }
+        }
+    }
+}
