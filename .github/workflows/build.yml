@@ -23,7 +23,9 @@ jobs:
       - name: Download Dalamud
         run: |
           mkdir -p "$HOME/.xlcore/dalamud/Hooks/dev"
-          curl -fsSL -o dalamud.zip https://goatcorp.github.io/dalamud-distrib/latest.zip
+          # stg channel: stock latest.zip (15.0.5) predates the 26 Dec IAudioProvider
+          # commit the Radio app needs; stg ships it (Dalamud.Audio.*, verified).
+          curl -fsSL -o dalamud.zip https://goatcorp.github.io/dalamud-distrib/stg/latest.zip
           unzip -q -o dalamud.zip -d "$HOME/.xlcore/dalamud/Hooks/dev"
           ls "$HOME/.xlcore/dalamud/Hooks/dev" | head -5
 
