@@ -888,7 +888,6 @@ internal sealed class MessagesScreen
         var stackFlowH = visCount > 0 ? heights.Sum() + itemSp * (visCount - 1) : 0f;
         var flow = _chatFlow.TryGetValue(peer, out var f) ? f : _chatFlow[peer] = new ChatFlow();
         var offsets = flow.Step(ids, heights, itemSp, messagesH, ImGui.GetIO().DeltaTime);
-        var settled = offsets.All(o => MathF.Abs(o) < 0.5f);
 
         // Latch re-measurement, AFTER the flow step and only on SETTLED frames (mid-slide the
         // geometry is transient and would misread as "scrolled up", unlocking the follow).
@@ -898,9 +897,19 @@ internal sealed class MessagesScreen
         // can drop the first frame's SetScrollY and a naive latch would measure the unapplied
         // state as "scrolled up" and never re-attach (exact bug: "snapping to the top when you
         // open the app").
+        // Skip the measure on the frame right after growth: the content grew THIS frame, the
+        // applied scroll is still against the PREVIOUS content size, so GetScrollY reads low
+        // and a naive check would clear the latch — leaving the new message half below the
+        // fold. The flow gives us the settled signal: non-zero max offset = mid-motion.
+        var maxOff = offsets.Length > 0 ? offsets.Max(MathF.Abs) : 0f;
+        var grewThisFrame = flow.LastGrowStamp == Environment.TickCount64;
         if (forced)
             stuck = true;
-        else if (settled)
+        else if (maxOff > 0.5f || grewThisFrame)
+        {
+            // Mid-motion or just grew: HOLD the latch as-is (trust it until settled).
+        }
+        else
             stuck = ImGui.GetScrollY() >= ImGui.GetScrollMaxY() - 2f * scale;
         _stickLatch[peer] = stuck;
 
@@ -923,10 +932,14 @@ internal sealed class MessagesScreen
         for (var i = 0; i < visCount; i++)
         {
             // Every element draws at its settled slot; its per-message offset (usually 0)
-            // supplies the eased slide. The fade-in alpha is keyed off the same element's
-            // motion so the newest bubble materialises as it rises.
+            // supplies the eased slide. The fade-in alpha is FRESH-ONLY: keyed off the flow
+            // element's birth state (entry.Fresh), so old messages gliding to their new slots
+            // stay fully opaque — driving it off |offset| made every bubble flash on send.
             var off = offsets[i];
-            var t = 1f - Math.Clamp(MathF.Abs(off) / (14f * scale), 0f, 1f);
+            var entry = i < flow.Entries.Count ? flow.Entries[i] : null;
+            var t = entry is { Fresh: true } && entry.BirthDrop > 1f
+                ? 1f - Math.Clamp(MathF.Abs(off) / entry.BirthDrop, 0f, 1f)
+                : 1f;
             DrawMessage(chatDl, list[firstVis + i], size.X, bubbleMaxW, scale, t, off);
         }
         ImGui.EndGroup();
@@ -1116,17 +1129,16 @@ internal sealed class MessagesScreen
     {
         var lineH = ImGui.GetTextLineHeight();
         var pad = 8f * scale;
-        // Arrival slide: enter 0 -> 14px·scale low and fully transparent; 1 -> settled. Applied
-        // to the draw positions and alphas only, never the Dummy layout height, so the flow
-        // never rewraps mid-animation. colOff is the arrival slide's whole-column draw offset
-        // (decays to 0): the newest bubble rides it down, and the whole stack shifts so the
-        // push reads as the stack sliding up out of the composer.
-        var dy = (1f - enter) * 14f * scale + colOff;
+        // Arrival fade: alpha only — enter 0 -> fully transparent, 1 -> opaque. The slide
+        // motion is solely colOff (the element's eased draw offset); keeping the two separate
+        // means an OLD message gliding to its new slot never fades, only fresh arrivals do.
+        var dy = colOff;
+        var alpha = enter;
         var ea = TabletChrome.GuiColor(TabletChrome.Accent); byte eaA = 0xFF;
         var sa = TabletChrome.GuiColor(TabletChrome.Surface); byte saA = 0xFF;
-        if (enter < 1f)
+        if (alpha < 1f)
         {
-            eaA = saA = (byte)(255f * enter);
+            eaA = saA = (byte)(255f * alpha);
             ea = (ea & 0x00FFFFFFu) | ((uint)eaA << 24);
             sa = (sa & 0x00FFFFFFu) | ((uint)saA << 24);
         }
@@ -1137,7 +1149,7 @@ internal sealed class MessagesScreen
             var tw = ImGui.CalcTextSize(text).X;
             var p = ImGui.GetCursorScreenPos();
             var col = TabletChrome.GuiColor(TabletChrome.Muted);
-            if (enter < 1f) col = (col & 0x00FFFFFFu) | ((uint)(byte)(255f * enter) << 24);
+            if (alpha < 1f) col = (col & 0x00FFFFFFu) | ((uint)(byte)(255f * alpha) << 24);
             dl.AddText(new Vector2(p.X + MathF.Max(0f, (width - tw) * 0.5f), p.Y + 4f * scale + dy), col, text);
             var wrap = MathF.Max(1f, MathF.Ceiling(tw / MathF.Max(40f, width - 16f * scale)));
             // Full-height slot from frame one: the arrival motion is the whole column's offset
@@ -1161,7 +1173,7 @@ internal sealed class MessagesScreen
                 var w = MathF.Min(bubbleMaxW, boxH * frame.Width / frame.Height);
                 var bMinG = new Vector2(isOut ? originG.X + width - w - 2f * scale : originG.X + 2f * scale, originG.Y + dy);
                 var tint = 0xFFFFFFFFu;
-                if (enter < 1f) tint = (0x00FFFFFFu & tint) | ((uint)(byte)(255f * enter) << 24);
+                if (alpha < 1f) tint = (0x00FFFFFFu & tint) | ((uint)(byte)(255f * alpha) << 24);
                 dl.AddImageRounded(frame.Handle, bMinG, bMinG + new Vector2(w, boxH), Vector2.Zero, Vector2.One, tint, 10f * scale);
                 ImGui.Dummy(new Vector2(width, boxH + 6f * scale));
             }
@@ -1191,7 +1203,7 @@ internal sealed class MessagesScreen
             dl.AddRectFilled(eMin, eMax, isOut ? ea : sa, 10f * scale);
             var tintE = isOut ? TabletChrome.Body : TabletChrome.Text;
             var tintU32 = TabletChrome.GuiColor(tintE);
-            if (enter < 1f) tintU32 = (tintU32 & 0x00FFFFFFu) | ((uint)(byte)(255f * enter) << 24);
+            if (alpha < 1f) tintU32 = (tintU32 & 0x00FFFFFFu) | ((uint)(byte)(255f * alpha) << 24);
             // Fall through to the text path when the atlas is unavailable: Draw returns false
             // without emitting anything, so the bubble keeps drawing the glyph as text.
             if (_emojiAtlas.Draw(dl, eMin + new Vector2(pad, pad * 0.8f), emojiSize, bodyTrim, tintU32))
@@ -1214,7 +1226,7 @@ internal sealed class MessagesScreen
         dl.AddRectFilled(bMin, bMax, isOut ? ea : sa, 10f * scale);
         var textColor = isOut ? TabletChrome.Body : TabletChrome.Text;
         var textCol = TabletChrome.GuiColor(textColor);
-        if (enter < 1f) textCol = (textCol & 0x00FFFFFFu) | ((uint)(byte)(255f * enter) << 24);
+        if (alpha < 1f) textCol = (textCol & 0x00FFFFFFu) | ((uint)(byte)(255f * alpha) << 24);
         for (var i = 0; i < lines.Length; i++)
             dl.AddText(new Vector2(bMin.X + pad, bMin.Y + pad * 0.8f + i * lineH), textCol, lines[i]);
 

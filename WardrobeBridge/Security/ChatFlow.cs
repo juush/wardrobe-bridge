@@ -136,6 +136,9 @@ public sealed class ChatFlow
         var wholesale = take > 0 && _entries.Count > 0 && fresh.All(e => e.Fresh) && carryLastFrom < 0;
         _entries.Clear();
         _entries.AddRange(fresh);
+        // Any genuinely new element (incl. the very first draw of a conversation — the birth
+        // pose is only wanted for arrivals into an ALREADY-VISIBLE chat, see BirthOnOpen) ?
+        var anyBorn = fresh.Any(e => e.Fresh);
 
         // Settled targets: the stack anchors to the BOTTOM of the viewport (free space above
         // the first bubble), exactly like the layout it mirrors.
@@ -186,6 +189,13 @@ public sealed class ChatFlow
             }
             offsets[i] = e.Offset;
         }
+        // Grow stamp: marks the Step in which any element was born (or evicted/reconciled in),
+        // so the caller can skip one latch re-measure across the stale-geometry frame.
+        LastGrowStamp = anyBorn ? Environment.TickCount64 : LastGrowStamp;
         return offsets;
     }
+
+    /// <summary>TickCount64 of the last Step in which an element was born; the caller compares
+    /// it to its own clock to detect "content changed this frame" without extra state.</summary>
+    public long LastGrowStamp { get; private set; }
 }
