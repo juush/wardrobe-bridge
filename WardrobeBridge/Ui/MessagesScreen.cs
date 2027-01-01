@@ -957,12 +957,16 @@ internal sealed class MessagesScreen
         // Bottom lock (user spec): while the latch is set the view stays glued to the bottom —
         // new messages arrive above the composer, and a new message NEVER unlocks (the latch
         // carries through growth). The latch is cleared only by the user wheeling up while
-        // settled, and re-set by wheeling back to the bottom. Pin target is slide-aware:
-        // during the slide the column sits topOffset below settled, so aim at (max − topOffset)
-        // and let the decaying offset supply the motion.
+        // settled, and re-set by wheeling back to the bottom. Pin target is computed from THIS
+        // frame's own numbers (content height and slide offset) rather than GetScrollMaxY():
+        // SetScrollY only takes effect at the next BeginChild and is clamped against the
+        // previous frame's content size, so a target derived from the stale max lands one
+        // frame behind the settle (topOffset → 0) and the thumb visibly hops. Writing
+        // stackFlowH + topOffset - messagesH is the exact bottom-of-content target for every
+        // frame, slide or settled; when the stack is shorter than the viewport it clamps to 0.
         if (stuck)
         {
-            ImGui.SetScrollY(ImGui.GetScrollMaxY() - (animT < 1f ? topOffset : 0f));
+            ImGui.SetScrollY(MathF.Max(0f, stackFlowH + topOffset - messagesH));
             if (forced)
                 _forceBottomFrames--;
         }
