@@ -2,6 +2,7 @@ using Dalamud.Bindings.ImGui;
 using Dalamud.Interface.Textures;
 using Dalamud.Plugin.Services;
 using System.Numerics;
+using WardrobeBridge.Security;
 
 namespace WardrobeBridge.Ui;
 

@@ -2,6 +2,7 @@ using Dalamud.Bindings.ImGui;
 using Dalamud.Interface.Textures;
 using Dalamud.Plugin.Services;
 using System.Numerics;
+using WardrobeBridge.Security;
 
 namespace WardrobeBridge.Ui;
 
@@ -46,7 +47,8 @@ internal static class AetherLensFeed
         // Tie-stable order (createdAt desc, id desc): the app sorts by created_at alone, so an
         // equal-timestamp tie can arrive in a different order every poll and the cards would
         // visibly trade places. See Security/FeedOrder.cs.
-        lock (Gate) _posts = FeedOrder.Ordered(posts, p => p.Id, p => p.CreatedAt);
+        var list = posts as IReadOnlyList<AetherLensPost> ?? posts.ToArray();
+        lock (Gate) _posts = FeedOrder.Ordered(list, p => p.Id, p => p.CreatedAt);
     }
 
     public static void Clear()
