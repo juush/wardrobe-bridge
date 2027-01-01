@@ -162,6 +162,8 @@ internal sealed class MpegFrameReader : IDisposable
             // from the next byte of the stream. Keeping it made the next NextFrame() re-read
             // the previous header and build a frame with the stale header glued to the
             // following frame's bytes (NLayer then decodes garbage or throws).
+            _windowLen = 0;
+
             // LoadFromStream over the in-memory frame gives us a fully parsed Mp3Frame.
             var parsed = Mp3Frame.LoadFromStream(new MemoryStream(_frame, 0, length, writable: false), readData: true);
             if (parsed is not null)

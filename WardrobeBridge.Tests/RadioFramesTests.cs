@@ -86,7 +86,86 @@ public class RadioFramesTests
     }
 
 
+    private static readonly int[] FixtureFrameOffsets = { 0, 1044, 2089, 3134 };
+    private const int FixtureFrameCount = 4;
     private const int FixtureFirstFrameLength = 1044;
+
+    // ---- MpegFrameReader: consecutive frames ---------------------------------------------
+
+    [Fact]
+    public void Reads_four_consecutive_frames_without_shifting_the_payload()
+    {
+        var raw = FixtureMp3();
+        using var reader = new MpegFrameReader(new MemoryStream(raw));
+        for (var i = 0; i < FixtureFrameCount; i++)
+        {
+            var frame = reader.NextFrame();
+            Assert.NotNull(frame);
+            var start = FixtureFrameOffsets[i];
+            // The full frame payload matches the bytes at this frame's offset. Before the window
+            // reset, frame 1 started with the previous header glued to the next frame's bytes
+            // (FF FB E0 64 FF FB E2 44 instead of FF FB E2 44 …).
+            Assert.Equal(raw.AsSpan(start, 4).ToArray(), frame!.RawData.AsSpan(0, 4).ToArray());
+            Assert.Equal(raw.AsSpan(start, frame.FrameLength).ToArray(), frame.RawData);
+            Assert.Equal(0xFF, frame.RawData[0]);
+            Assert.Equal(0xFB, frame.RawData[1]);
+        }
+        Assert.Equal(FixtureFrameCount, reader.FramesDecoded);
+        Assert.Null(reader.NextFrame()); // end of stream after the last frame
+    }
+
+    [Fact]
+    public void Skips_leading_garbage_until_the_first_frame_header()
+    {
+        var raw = FixtureMp3();
+        var garbage = new byte[27]; // constant 0x11s: no 0xFF, no false sync
+        Array.Fill(garbage, (byte)0x11);
+        var stream = new MemoryStream();
+        stream.Write(garbage);
+        stream.Write(raw);
+        stream.Position = 0;
+
+        using var reader = new MpegFrameReader(stream);
+        var frame = reader.NextFrame();
+        Assert.NotNull(frame);
+        Assert.Equal(raw.AsSpan(0, 4).ToArray(), frame!.RawData.AsSpan(0, 4).ToArray());
+    }
+
+    [Fact]
+    public void Logs_first_frame_sync_once_with_the_skipped_byte_count()
+    {
+        var raw = FixtureMp3();
+        var stream = new MemoryStream();
+        stream.Write(new byte[] { 0x01, 0x02, 0x03, 0x04, 0x05 }); // 5 skipped bytes
+        stream.Write(raw);
+        stream.Position = 0;
+        var lines = new List<string>();
+        using var reader = new MpegFrameReader(stream, lines.Add);
+
+        Assert.NotNull(reader.NextFrame());
+        Assert.NotNull(reader.NextFrame());
+        var line = Assert.Single(lines);
+        Assert.Contains("[radio] first frame synced after 5 skipped bytes", line);
+        Assert.Contains($"frame len {FixtureFirstFrameLength}", line);
+    }
+
+    // ---- Mp3PcmStream: decode to PCM ----------------------------------------------------
+
+    [Fact]
+    public void Mp3PcmStream_decodes_the_fixture_to_float_pcm()
+    {
+        var raw = FixtureMp3();
+        using var pcm = new Mp3PcmStream(new MemoryStream(raw));
+        var buf = new byte[16384];
+        var total = 0;
+        int n;
+        while ((n = pcm.Read(buf, 0, buf.Length)) > 0) total += n;
+        // MPEG-1 Layer III 44.1 kHz stereo: 1152 samples * 2 channels * 4 bytes (float32) per
+        // frame. The first frame (mid-stream join, empty bit reservoir) decodes to 0 samples,
+        // so at least 3 frames' worth must come out.
+        Assert.True(total >= 3 * 1152 * 2 * 4, $"expected >= 3 frames of float stereo PCM, got {total} bytes");
+        Assert.Equal(0, total % 8); // whole stereo float sample pairs
+    }
 
     // ---- RadioStreamLease: response lifetime --------------------------------------------
 
