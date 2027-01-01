@@ -667,22 +667,17 @@ internal sealed class MessagesScreen
                 rowDl.AddText(new Vector2(textX, p.Y + 28f * scale), TabletChrome.GuiColor(TabletChrome.Muted), last);
             }
 
-            // Right rail: time of the last message at the top, unread count under it.
+            // Right rail: unread count only. The per-conversation clock stamp (last message's
+            // time at the top right) is not drawn — rows show name + snippet/side only.
             var rightX = p.X + rowW - 10f * scale;
-            if (c.Messages.Count > 0)
-            {
-                // Clock time follows the Settings 12/24-hour preference (shared rule).
-                var stamp = ClockFormat.FormatTime(c.Messages[^1].AtUtc.ToLocalTime());
-                var sw = ImGui.CalcTextSize(stamp).X;
-                rowDl.AddText(new Vector2(rightX - sw, p.Y + 9f * scale), TabletChrome.GuiColor(TabletChrome.Muted), stamp);
-            }
             if (c.Unread > 0)
             {
                 var label = c.Unread > 9 ? "9+" : c.Unread.ToString();
                 var tw = ImGui.CalcTextSize(label).X;
                 var badgeW = MathF.Max(18f * scale, tw + 10f * scale);
                 var badgeH = 18f * scale;
-                var pp = new Vector2(rightX - badgeW, p.Y + 30f * scale);
+                // Vertically centred in the row now that the time stamp above it is gone.
+                var pp = new Vector2(rightX - badgeW, p.Y + (rowH - badgeH) * 0.5f);
                 rowDl.AddCircleFilled(pp + new Vector2(badgeW * 0.5f, badgeH * 0.5f), badgeH * 0.5f, TabletChrome.GuiColor(TabletChrome.Accent));
                 rowDl.AddText(pp + new Vector2((badgeW - tw) * 0.5f, (badgeH - ImGui.GetTextLineHeight()) * 0.5f),
                     TabletChrome.GuiColor(TabletChrome.Body), label);
