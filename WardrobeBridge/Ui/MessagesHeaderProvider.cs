@@ -40,8 +40,6 @@ internal sealed class MessagesHeaderProvider : AppHeader.IAppHeaderProvider
         public Action? PopOut { get; init; }
         /// <summary>Pop a floating conversation back in.</summary>
         public Action? PopIn { get; init; }
-        /// <summary>Close the app (same as back today).</summary>
-        public Action? Close { get; init; }
     }
 
     private readonly Callbacks _callbacks;
@@ -52,10 +50,15 @@ internal sealed class MessagesHeaderProvider : AppHeader.IAppHeaderProvider
     public State Current { get; set; } = new();
 
     /// <summary>
-    /// The pilot's actions, in bar order: back (10) · "+" (20) · pop out / pop in (30) ·
-    /// close (40). "Pop out" is only enabled while a conversation is selected and not already
-    /// floating; when it floats the same slot reads "Pop in" (accent, active) and pops back in.
-    /// A disabled action holds its space/zone — the bar paints it muted and a click is a no-op.
+    /// The pilot's actions, in bar order: back (10) · "+" (20) · pop out / pop in (30).
+    ///
+    /// Layout rules (user directive): the back action rides LEFT of the app-name pill (the
+    /// strip reads [&lt;] [messages] [+] [Pop out]); "+" stays to the right. The pop-out/pop-in
+    /// action is only PRESENT while a conversation is open — it is returned as no action at all
+    /// (not a disabled pill) when no peer is selected, so no slot and no gap remains; when the
+    /// conversation floats the same slot reads "Pop in" (accent, active) and pops back in.
+    /// There is no close pill in the strip: the app still closes via the strip's outside-click
+    /// and the centre pill.
     /// </summary>
     public IReadOnlyList<AppHeader.AppHeaderAction>? GetActionList(AppHeader.IAppHeaderState state)
     {
@@ -63,9 +66,9 @@ internal sealed class MessagesHeaderProvider : AppHeader.IAppHeaderProvider
         var selected = st.SelectedPeer;
         var popped = st.PoppedOut;
 
-        return new[]
+        var actions = new List<AppHeader.AppHeaderAction>
         {
-            new AppHeader.AppHeaderAction
+            new()
             {
                 Id = AppHeader.BackId,
                 Glyph = "<",
@@ -74,7 +77,7 @@ internal sealed class MessagesHeaderProvider : AppHeader.IAppHeaderProvider
                 Tooltip = "Back to home",
                 Invoked = _callbacks.Back,
             },
-            new AppHeader.AppHeaderAction
+            new()
             {
                 Id = "new-message",
                 Glyph = "+",
@@ -84,14 +87,18 @@ internal sealed class MessagesHeaderProvider : AppHeader.IAppHeaderProvider
                 Tooltip = selected is null ? "New message" : "Write a message",
                 Invoked = _callbacks.NewMessage,
             },
-            popped
+        };
+
+        // Pop out / pop in only while a conversation is actually open.
+        if (selected is not null)
+        {
+            actions.Add(popped
                 ? new AppHeader.AppHeaderAction
                 {
                     Id = "pop-in",
                     Glyph = "Pop in",
                     Kind = AppHeader.ActionKind.Toggle,
                     Order = 30,
-                    Enabled = selected is not null,
                     Tone = AppHeader.ActionTone.Emphasised,
                     Tooltip = "Bring the chat back into the tablet",
                     Invoked = _callbacks.PopIn,
@@ -102,19 +109,11 @@ internal sealed class MessagesHeaderProvider : AppHeader.IAppHeaderProvider
                     Glyph = "Pop out",
                     Kind = AppHeader.ActionKind.Toggle,
                     Order = 30,
-                    Enabled = selected is not null,
                     Tooltip = "Open the chat in its own window",
                     Invoked = _callbacks.PopOut,
-                },
-            new AppHeader.AppHeaderAction
-            {
-                Id = AppHeader.CloseId,
-                Glyph = "x",
-                Kind = AppHeader.ActionKind.Close,
-                Order = 40,
-                Tooltip = "Close",
-                Invoked = _callbacks.Close,
-            },
-        };
+                });
+        }
+
+        return actions;
     }
 }

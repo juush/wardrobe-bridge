@@ -173,8 +173,14 @@ internal sealed class StatusBar
             var textWidths = new float[actions.Count];
             for (var i = 0; i < actions.Count; i++)
                 textWidths[i] = ImGui.CalcTextSize(actions[i].Text).X;
-            headerSlots = AppHeader.Layout(actions, textWidths, pos.Y, h, miniMax.X,
+            // Side-aware: the back action rides LEFT of the app-name pill (miniMin.X is its
+            // left edge), the rest flow RIGHT from miniMax.X — the strip reads
+            // [<] [app name] [+] [Pop out].
+            headerSlots = AppHeader.Layout(actions, textWidths, pos.Y, h, miniMin.X, miniMax.X,
                 pillH, 14f * scale, 6f * scale);
+            // The visible prefix: the left-side slot always fits (it's left of the centre), the
+            // right-side slots fit while they stay inside the bar — FittingCount's Max.X test
+            // works on the action-ordered list (left slots have Max.X < centre, so count).
             headerVisible = AppHeader.FittingCount(headerSlots, pos.X + width - 6f * scale);
         }
         // Publish the FITTED prefix (the pills actually drawn/hittable this frame) for the

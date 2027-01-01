@@ -485,20 +485,15 @@ internal sealed class MessagesScreen
         var x = pos.X;
         var y = pos.Y;
 
-        // Header row: "Messages" pill + the "+" pill (opens the friend dropdown anchored under
-        // it). Both draw through DrawHeaderPill so they match the chat header's pills exactly.
+        // Header row: the "Messages" title pill and the "+" new-message pill are GONE — the
+        // status bar's header strip carries the app name and the "+" now (the app must not
+        // duplicate them inside its card). The band's height is kept as a small spacer so the
+        // list's first row keeps its old breathing room; the friend picker still anchors to
+        // the (invisible) top-right corner where the "+" used to sit.
         var headerH = ImGui.GetFrameHeight() * PillShrink(scale);
-        var msgPillW = ImGui.CalcTextSize("Messages").X * PillShrink(scale) + 10f * scale;
-        var msgPillP = new Vector2(x + 2f * scale, y);
-        DrawHeaderPill(dl, msgPillP, msgPillW, headerH, "Messages", scale, hovered: false, accent: false);
         var pillW = headerH + 8f * scale;
         var pillP = new Vector2(x + size.X - pillW - 2f * scale, y);
-        var pillRect = new Vector2(pillW, headerH);
-        ImGui.SetCursorScreenPos(pillP);
-        var pillClicked = ImGui.InvisibleButton("##msgs-new-chat", pillRect);
-        if (pillClicked)
-            _showNewChat = !_showNewChat;
-        DrawHeaderPill(dl, pillP, pillW, headerH, "+", scale, ImGui.IsItemHovered(), _showNewChat);
+        var pillClicked = false; // the "+" lives in the status bar; the picker opens from there
 
         // The list always starts right under the header and keeps its full height: the friend
         // dropdown is a pure overlay drawn after the rows, so opening it never shifts the list.
@@ -706,10 +701,11 @@ internal sealed class MessagesScreen
         var h = ImGui.GetFrameHeight() * PillShrink(scale);
         var dl = ImGui.GetWindowDrawList();
         var backW = ImGui.CalcTextSize("< Messages").X * PillShrink(scale) + 10f * scale;
-        var popW = ImGui.CalcTextSize("Pop out").X * PillShrink(scale) + 10f * scale;
         var p = new Vector2(chatPos.X + 10f * scale, chatPos.Y + 10f * scale);
-        var popP = new Vector2(chatPos.X + chatW - popW - 10f * scale, chatPos.Y + 10f * scale);
 
+        // The phone's in-app "< Messages" pill stays (it clears the selected conversation — the
+        // way BACK TO THE LIST, distinct from the status bar's back-to-home). The "Pop out" pill
+        // is gone: the status bar's header strip carries pop out / pop in now.
         ImGui.SetCursorScreenPos(p);
         if (ImGui.InvisibleButton("##msgs-phone-back", new Vector2(backW, h)))
         {
@@ -717,11 +713,7 @@ internal sealed class MessagesScreen
             return;
         }
         var backHovered = ImGui.IsItemHovered();
-        ImGui.SetCursorScreenPos(popP);
-        if (ImGui.InvisibleButton("##msgs-phone-popout", new Vector2(popW, h)) && _peer is not null)
-            PopOutRequested?.Invoke(_peer);
         DrawHeaderPill(dl, p, backW, h, "< Messages", scale, backHovered, accent: false);
-        DrawHeaderPill(dl, popP, popW, h, "Pop out", scale, ImGui.IsItemHovered(), accent: false);
     }
 
     /// <summary>Vertical space the phone header pills occupy at the top of the full-screen chat
@@ -832,23 +824,9 @@ internal sealed class MessagesScreen
             return;
         }
 
-        // Pop-out control on the right of the header: moves this chat into its own floating
-        // window. On the phone shape it lives up on the "< Messages" line instead
-        // (DrawPhoneBackPill), so the header row here is just the name + peer.
-        if (!TabletPanel.NarrowLayout)
-        {
-            // Same painter as the "Messages" / "+" / phone pills: scaled text, pill-rounded
-            // fill+stroke, identical sizing formula (+10 padding like DrawPhoneBackPill).
-            var popLabel = "Pop out";
-            var popW = ImGui.CalcTextSize(popLabel).X * PillShrink(scale) + 10f * scale;
-            var popP = new Vector2(pos.X + size.X - popW - 2f * scale, pos.Y);
-            var popSize = new Vector2(popW, headerH);
-            ImGui.SetCursorScreenPos(popP);
-            if (ImGui.InvisibleButton("##msgs-popout", popSize))
-                PopOutRequested?.Invoke(peer);
-            DrawHeaderPill(dl, popP, popW, headerH, popLabel, scale, ImGui.IsItemHovered(), accent: false);
-        }
-
+        // No in-card "Pop out" pill: the status bar's header strip carries it now (the strip
+        // only shows pop out/pop in while a conversation is open). The header row here is just
+        // the name + peer.
         DrawChatView(pos, size, scale, peer);
     }
 

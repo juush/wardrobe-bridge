@@ -154,7 +154,6 @@ public sealed class TabletPanel : IUiPanel
             NewMessage = () => _messages.OpenComposerOrNewChat(),
             PopOut = () => { if (_messages.SelectedPeer is { } p) PopOut(p); },
             PopIn = () => { if (_messages.SelectedPeer is { } p) PopIn(p); },
-            Close = CloseApp,
         });
         AppHeaderRegistry.Register(_messagesHeader);
         if (messenger is not null)
