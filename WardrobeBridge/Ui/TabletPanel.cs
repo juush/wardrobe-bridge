@@ -56,6 +56,27 @@ public sealed class TabletPanel : IUiPanel
     /// <summary>True while an open app is zooming back into its home tile (reverse of opening).</summary>
     private bool _closingApp;
     private Vector2 _appOpenFrom;
+
+    // ---- Open/close zoom (ZoomTransition) ------------------------------------------------
+    // The tablet window eases between the mini device's rect and its full rect instead of
+    // popping. Three phases:
+    //   Idle          — no transition; Draw()'s normal branch logic applies.
+    //   Growing       — opening from closed/minimised: the tablet content is drawn in the
+    //                   animating rect and fades in while the frame zooms out to full size.
+    //   Shrinking     — minimising/closing: the tablet content is drawn in the shrinking rect
+    //                   and fades out; only when Done does the state swap (mini device, or
+    //                   nothing at all for close), so the full tablet never pops into the mini
+    //                   (or into nothing) mid-rect.
+    private enum ZoomPhase { Idle, Growing, Shrinking }
+    private ZoomPhase _zoomPhase;
+    private double _zoomStartMs;      // Stopwatch-based (monotonic), not DateTime: a clock jump must not freeze or skip the phase
+    private bool _zoomInitialised;    // first Draw() after construction: the restored TabletOpen=true must NOT animate
+    // The rect the window occupied when the transition started, in SCREEN coordinates (absolute),
+    // so the animating window never jumps between frames and (for a grow out of the mini device)
+    // starts exactly where the mini device was last drawn.
+    private Vector2 _zoomSmallMin, _zoomSmallMax;
+    private Vector2 _zoomFullMin, _zoomFullMax;
+
     private readonly StatusBar _statusBar = new();    private readonly AetherLensScreen _aetherLens;
     private readonly KupoScreen _kupo;
     private readonly MessagesScreen _messages;
@@ -112,6 +133,10 @@ public sealed class TabletPanel : IUiPanel
         _messages.PopInRequested = PopIn;
         _statusBar.MinimizeRequested += () =>
         {
+            // Minimise: shrink to the mini device's rect, THEN swap to the mini (the swap lives
+            // at the end of the shrinking phase in Draw()).
+            if (!_config.TabletMinimized)
+                BeginZoomShrink(toMini: true);
             _config.TabletMinimized = true;
             _config.Save(Plugin.PluginInterface);
         };
@@ -160,15 +185,136 @@ public sealed class TabletPanel : IUiPanel
         {
             _config.TabletOpen = true;
             _config.TabletMinimized = false;
+            BeginZoomGrow(fromMini: false);
         }
         else if (_config.TabletMinimized)
         {
             _config.TabletMinimized = false;
+            BeginZoomGrow(fromMini: true);
         }
         else
         {
             _config.TabletOpen = false;
+            BeginZoomShrink(toMini: false);
         }
+    }
+
+    // ---- Open/close zoom geometry ---------------------------------------------------------
+
+    /// <summary>Monotonic milliseconds (only differences are used, so the epoch is irrelevant).</summary>
+    private static double NowMs() => System.Diagnostics.Stopwatch.GetTimestamp() * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+
+    /// <summary>True when the user prefers reduced motion. There is no config switch today; the
+    /// codebase honours the preference the way RadioScreen does (short fade only, no motion), so
+    /// this is the single place a future preference would hook in.</summary>
+    private static bool ReducedMotion => false;
+
+    /// <summary>The device's full rect for the current shape/scale: where the default open
+    /// position (centred) is derived from. Used to seed a grow-from-closed's small start rect and
+    /// to keep the animating rect anchored to the shape the user configured.</summary>
+    private Vector2 FullBaseSize()
+    {
+        var shape = DeviceLayout.Of((int)_config.Shape);
+        return DeviceLayout.BaseSize(shape, TabletBaseSize);
+    }
+
+    /// <summary>The mini device's body size (matches DrawMinimizedBar's `MiniDevice.Width/Height`
+    /// × scale), so a grow out of the minimised state starts exactly from the mini's rect.</summary>
+    private static Vector2 MiniSize(float scale) => new(MiniDevice.Width * scale, MiniDevice.Height * scale);
+
+    /// <summary>The mini device's screen rect: where DrawMinimizedBar put (or would put) the
+    /// mini body. Same anchor rule as DrawMinimizedBar: the saved TabletMiniX/Y when set, else
+    /// the viewport's bottom-left corner inset 24px. Computed without touching config so a grow
+    /// from closed and a grow from the mini share the same start point.</summary>
+    private (Vector2 Min, Vector2 Max) MiniRect()
+    {
+        var size = MiniSize(TabletBaseSize);
+        Vector2 pos;
+        if (_config.TabletMiniX >= 0f && _config.TabletMiniY >= 0f)
+            pos = new Vector2(_config.TabletMiniX, _config.TabletMiniY);
+        else
+        {
+            var vp = ImGui.GetMainViewport();
+            pos = new Vector2(vp.Pos.X + 24f, vp.Pos.Y + vp.Size.Y - size.Y - 24f);
+        }
+        return (pos, pos + size);
+    }
+
+    /// <summary>The tablet window's full rect: the saved per-shape position when set, else the
+    /// viewport centre (the same anchor rule Draw() applies to SetNextWindowPos).</summary>
+    private (Vector2 Min, Vector2 Max) FullRect()
+    {
+        var size = FullBaseSize();
+        var (posX, posY) = _config.ShapePos;
+        Vector2 min;
+        if (posX >= 0f && posY >= 0f)
+            min = new Vector2(posX, posY);
+        else
+        {
+            var c = ImGui.GetMainViewport().GetCenter();
+            min = c - size * 0.5f;
+        }
+        return (min, min + size);
+    }
+
+    /// <summary>The small start rect for a grow from FULLY CLOSED: there is no mini device on
+    /// screen to grow out of, so the tablet opens around the centre of its full rect — the
+    /// natural point the window spawns at (centred when it has no saved position). A quarter
+    /// of the full size (0.25 linear = 1/16 area), which reads as "the tablet zooms out of its
+    /// own middle".</summary>
+    private (Vector2 Min, Vector2 Max) ClosedSmallRect(Vector2 fullMin, Vector2 fullMax)
+    {
+        var c = (fullMin + fullMax) * 0.5f;
+        var half = (fullMax - fullMin) * 0.125f; // half of a quarter-size box
+        return (c - half, c + half);
+    }
+
+    /// <summary>Begins a grow (small → full). Called from every path that un-minimises or
+    /// re-opens the tablet. Sets <paramref name="fromMini"/> true when the mini device was on
+    /// screen (its rect is the start), false when the tablet was fully closed (a small rect
+    /// around the centre instead).</summary>
+    private void BeginZoomGrow(bool fromMini)
+    {
+        var full = FullRect();
+        var small = fromMini ? MiniRect() : ClosedSmallRect(full.Min, full.Max);
+        _zoomSmallMin = small.Min;
+        _zoomSmallMax = small.Max;
+        _zoomFullMin = full.Min;
+        _zoomFullMax = full.Max;
+        _zoomPhase = ZoomPhase.Growing;
+        _zoomStartMs = NowMs();
+    }
+
+    /// <summary>Begins a shrink (full → small): the tablet content is drawn in the shrinking rect
+    /// and fades out; when Done, the caller's final state (mini device for minimise, nothing for
+    /// close) takes over. Target is the mini device for minimise — so the tablet visibly folds
+    /// into the mini's spot — and a quarter-size box around its centre for close.</summary>
+    private void BeginZoomShrink(bool toMini)
+    {
+        var full = FullRect();
+        var small = toMini ? MiniRect() : ClosedSmallRect(full.Min, full.Max);
+        _zoomSmallMin = small.Min;
+        _zoomSmallMax = small.Max;
+        _zoomFullMin = full.Min;
+        _zoomFullMax = full.Max;
+        _zoomPhase = ZoomPhase.Shrinking;
+        _zoomStartMs = NowMs();
+    }
+
+    /// <summary>One frame of the active zoom: elapsed since the phase began. Keeps the phase
+    /// time-based (not frame-count) so a hitch never speeds it up or stalls it.</summary>
+    private ZoomTransition.Result ZoomFrame(out bool finished)
+    {
+        var elapsed = (float)(NowMs() - _zoomStartMs);
+        var r = ZoomTransition.Evaluate(
+            (_zoomSmallMin, _zoomSmallMax),
+            (_zoomFullMin, _zoomFullMax),
+            growing: _zoomPhase == ZoomPhase.Growing,
+            elapsedMs: elapsed,
+            durationMs: ZoomTransition.DurationMs,
+            reducedMotion: ReducedMotion);
+        finished = r.Done;
+        return r;
     }
 
     /// <summary>The peer whose conversation is open in the messenger (null = none/other screen).</summary>
@@ -182,8 +328,10 @@ public sealed class TabletPanel : IUiPanel
         // (an in-flight popup click is a no-op instead of resurrecting the Messages screen).
         if (!MessagingGate.ShouldShowTile(MessagingGate.AppId, _config.MessagingEnabled))
             return;
+        var wasMini = _config.TabletMinimized;
         _config.TabletOpen = true;
         _config.TabletMinimized = false;
+        BeginZoomGrow(fromMini: wasMini);
         _screen = Screen.Messages;
         _messages.OpenConversation(peer);
     }
@@ -199,20 +347,73 @@ public sealed class TabletPanel : IUiPanel
             ApplyMessagingGate();
         if (!_config.RadioEnabled)
             ApplyRadioGate();
+
+        // First Draw after construction: the config was restored, so a persisted TabletOpen=true
+        // is the tablet being ON, not the user opening it — no surprise zoom on login. The flag
+        // is consumed here exactly once, so every later transition (Toggle, status-pill
+        // minimise, mini click) animates. Consequence: if the config restored TabletOpen=true
+        // AND TabletMinimized=true, the mini device simply appears without a reverse zoom (the
+        // right call: nobody asked for a transition, they just logged in).
+        if (!_zoomInitialised)
+        {
+            _zoomInitialised = true;
+            _zoomPhase = ZoomPhase.Idle;
+        }
+
+        // A shrink in flight keeps drawing the tablet content in the shrinking rect — the
+        // flag-driven state (mini device) only takes over once the zoom reports Done, so the
+        // window never pops from full tablet to mini mid-shrink. Done is consumed here.
+        if (_zoomPhase == ZoomPhase.Shrinking)
+        {
+            var zoomDone = ZoomFrame(out var zoomFinished);
+            if (zoomFinished)
+            {
+                _zoomPhase = ZoomPhase.Idle;
+                if (!_config.TabletOpen)
+                    return;
+                if (_config.TabletMinimized)
+                {
+                    DrawMinimizedBar(TabletBaseSize);
+                    return;
+                }
+            }
+            // Still shrinking: draw the tablet in the zoom's rect (the state it shrinks to is
+            // reached on the Done frame above).
+            DrawTablet(zoomDone, contentAlpha: zoomDone.ContentAlpha);
+            return;
+        }
+
         if (!_config.TabletOpen)
             return;
 
-        // The tablet draws at its shape's fixed design size — no user scaling. The free-size
-        // slider is gone: uniform scaling shrank text without re-flowing the layout, which is
-        // what made the UI look off at non-design sizes. Tablet and Phone each render at the
-        // size every layout constant was tuned for; users pick a shape in Settings instead.
-        var scale = TabletBaseSize;
-        if (_config.TabletMinimized)
+        // A grow in flight draws the tablet content in the growing rect (the caller that
+        // un-minimised started it with BeginZoomGrow); once it reports Done the normal full-rect
+        // path below takes over with the exact full rect. Reduced motion: the first Evaluate
+        // comes back Done at the full rect, so the grow snaps with no intermediate frames.
+        if (_zoomPhase == ZoomPhase.Growing)
         {
-            // Collapsed: a miniature phone device (see DrawMinimizedBar) instead of the tablet.
-            DrawMinimizedBar(scale);
+            var zoom = ZoomFrame(out var zoomFinished);
+            if (zoomFinished)
+                _zoomPhase = ZoomPhase.Idle;
+            DrawTablet(zoom, contentAlpha: zoom.ContentAlpha);
             return;
         }
+
+        // Idle: the steady-state full-rect draw, unchanged.
+        DrawTablet(null, contentAlpha: 1f);
+    }
+
+    /// <summary>
+    /// Draws the tablet window (the full shell: chrome, status bar, screens, drawer). When
+    /// <paramref name="zoom"/> is non-null the window is placed/sized at the zoom's animating
+    /// rect and the content is faded by <paramref name="contentAlpha"/> — the zoom frame is the
+    /// only thing that changes the window's rect or content alpha; the steady-state call (zoom
+    /// null) is exactly the old behaviour (saved position / centred, base size).
+    /// </summary>
+    private void DrawTablet(ZoomTransition.Result? zoom, float contentAlpha, bool zoomFinished = true)
+    {
+        // The tablet draws at its shape's fixed design size — no user scaling.
+        var scale = TabletBaseSize;
         // Publish the layout mode for the screens (Messages reads it for stacked list/chat).
         NarrowLayout = _config.Shape == DeviceShape.Phone;
         // Device shape: Tablet keeps its landscape 760×520 base; Phone switches to a portrait
@@ -234,7 +435,33 @@ public sealed class TabletPanel : IUiPanel
         // The tablet window itself is a fixed size: apps live inside it, and the mod settings
         // sheet is drawn in its own separate window attached below the tablet instead of growing
         // the tablet window.
+        //
+        // Zoom: while a transition is active the window is placed at the zoom's animating rect
+        // (absolute screen coords, so the rect never jumps between frames and a grow out of the
+        // mini device starts exactly where the mini was). Idle keeps the old anchor rule.
         var size = baseSize;
+        Vector2 windowPos;
+        Vector2 windowSize;
+        var zooming = zoom is not null;
+        if (zoom is { } z)
+        {
+            windowPos = z.Min;
+            windowSize = z.Size;
+        }
+        else
+        {
+            windowSize = size;
+            var (posX, posY) = _config.ShapePos;
+            var pos = new Vector2(posX, posY);
+            if (pos.X >= 0f && pos.Y >= 0f)
+                ImGui.SetNextWindowPos(pos, ImGuiCond.Always);
+            else
+            {
+                var center = ImGui.GetMainViewport().GetCenter();
+                ImGui.SetNextWindowPos(center, ImGuiCond.Always, new Vector2(0.5f, 0.5f));
+            }
+            windowPos = default; // unused when zoom==null
+        }
 
         EnsureWallpaper();
 
@@ -242,18 +469,9 @@ public sealed class TabletPanel : IUiPanel
         ImGui.PushStyleVar(ImGuiStyleVar.WindowRounding, TabletChrome.Radius * scale);
         ImGui.PushStyleColor(ImGuiCol.WindowBg, TabletChrome.GuiColor(TabletChrome.WithAlpha(TabletChrome.Surface, 0f)));
         var flags = ImGuiWindowFlags.NoDecoration | ImGuiWindowFlags.NoBackground | ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse;
-        ImGui.SetNextWindowSize(size, ImGuiCond.Always);
-        // Per-shape window position: phone and tablet remember separate placements, so each
-        // mode can use its own spot (e.g. the phone parked wherever it fits best).
-        var (posX, posY) = _config.ShapePos;
-        var pos = new Vector2(posX, posY);
-        if (pos.X >= 0f && pos.Y >= 0f)
-            ImGui.SetNextWindowPos(new Vector2(pos.X, pos.Y), ImGuiCond.Always);
-        else
-        {
-            var center = ImGui.GetMainViewport().GetCenter();
-            ImGui.SetNextWindowPos(center, ImGuiCond.Always, new Vector2(0.5f, 0.5f));
-        }
+        ImGui.SetNextWindowSize(windowSize, ImGuiCond.Always);
+        if (zooming)
+            ImGui.SetNextWindowPos(windowPos, ImGuiCond.Always);
         // Snapshot the global style stacks BEFORE any push of our own (the first one in the
         // frame is the truth): if a previous panel/frame left pushes behind, the guard below
         // would otherwise leave them on top for the rest of the game.
@@ -278,6 +496,32 @@ public sealed class TabletPanel : IUiPanel
             ImGui.SetWindowFontScale(1f);
             var activeFontPx = MathF.Max(1f, ImGui.GetFontSize());
             var fontScale = scale / TabletBaseSize;
+            // Zoom rect vs full rect: the window (and its chrome) is drawn in a rect that is
+            // smaller than the design size mid-transition. Text must not reflow at that size —
+            // the layout constants are tuned for the full size — so the whole UI keeps its
+            // design metrics and is simply CLIPPED to the animating window rect. The visible
+            // effect is a mask-reveal of the full-size UI inside a zooming frame, which reads
+            // as the window growing, not as text resizing: ImGui cannot scale glyph layout to
+            // an animated factor anyway (font sizes are baked into the atlas).
+            //
+            // Content fade: push the window alpha while zooming. ImGui honours it on every
+            // draw call we do (rects, images, text), so the full-size content fades in on
+            // open and out on close WITHOUT touching any screen code.
+            var alphaPushed = false;
+            if (zoom is not null && contentAlpha < 0.999f)
+            {
+                ImGui.PushStyleVar(ImGuiStyleVar.Alpha, contentAlpha);
+                alphaPushed = true;
+            }
+            // Crop the window's paint to the animating rect: the layout draws at the full design
+            // size while the window is still small (text is baked at one size), and a screen's
+            // own PushClipRect(contentPos, +contentSize) — computed from baseSize — would let
+            // content spill outside the animating frame. An outer draw-list clip bounds it.
+            var zoomClip = zoom is { } zc;
+            if (zoomClip)
+                ImGui.GetWindowDrawList().PushClipRect(zoom!.Value.Min, zoom.Value.Max, true);
+            try
+            {
             ImGui.SetWindowFontScale((20f * fontScale) / activeFontPx);
             _dragRects.Clear();
             var tabletTop = ImGui.GetCursorScreenPos();
@@ -494,6 +738,14 @@ public sealed class TabletPanel : IUiPanel
             }
             finally
             {
+                if (zoomClip)
+                    ImGui.GetWindowDrawList().PopClipRect();
+                if (alphaPushed)
+                    ImGui.PopStyleVar();
+            }
+            }
+            finally
+            {
                 fontPush?.Dispose();
                 // Always pop the tablet style, even when a screen's draw threw: the ImGui style
                 // stack is global, and a leftover push would restyle every later window in the
@@ -627,8 +879,9 @@ public sealed class TabletPanel : IUiPanel
                     }
                     else
                     {
-                        // Clean click: restore the tablet.
+                        // Clean click: restore the tablet (grow out of the mini device's rect).
                         _config.TabletMinimized = false;
+                        BeginZoomGrow(fromMini: true);
                         _config.Save(Plugin.PluginInterface);
                     }
                 }
@@ -719,7 +972,10 @@ public sealed class TabletPanel : IUiPanel
         ImGui.SameLine(w - closeW);
         var closeP = ImGui.GetCursorScreenPos();
         if (ImGui.InvisibleButton("##close", new Vector2(closeW, h)))
+        {
             _config.TabletOpen = false;
+            BeginZoomShrink(toMini: false);
+        }
         if (ImGui.IsItemHovered())
             dl.AddRectFilled(closeP, closeP + new Vector2(closeW, h), ImGui.ColorConvertFloat4ToU32(TabletChrome.RowHover), 10f);
         dl.AddText(new Vector2(closeP.X + 12f * scale, closeP.Y + h * 0.5f - ImGui.GetTextLineHeight() * 0.5f), ImGui.ColorConvertFloat4ToU32(TabletChrome.Muted), "x");
