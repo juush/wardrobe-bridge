@@ -21,6 +21,10 @@ public sealed record LinkMeta(LinkMetaState State, string? Title = null, string?
 /// thread reads every frame). Reads are lock-free (Volatile via ConcurrentDictionary); the
 /// store is the single write point for a URL's state.
 ///
+/// <see cref="Shared"/> is the instance the bridge's POST /links/meta route writes into when
+/// the desktop app resolves a queued link in the background — so the same cache backs the
+/// plugin's own fetches and the app-fed results (one source of truth for the chips).
+///
 /// Rules:
 ///  - <see cref="Begin"/>: the draw thread claims a URL for fetching — returns true only when
 ///    the URL is unknown (never fetched) or a FAILED entry is older than
@@ -29,12 +33,18 @@ public sealed record LinkMeta(LinkMetaState State, string? Title = null, string?
 ///    at claim time so the chip draws its progress circle.
 ///  - <see cref="Complete"/>: the fetch thread publishes the outcome (Ready/Failed with a
 ///    short reason). Ready wins over a concurrent re-claim; failures carry a timestamp for TTL.
+///  - <see cref="AbsorbExternal"/>: the desktop app pushed a resolved title (POST /links/meta).
+///    Overwrites absent/Loading/Failed entries with Ready but never a plugin-side Ready result.
 ///  - Failures stay Failed for <see cref="MarketplaceFetchPolicy.FailureTtl"/>; a successful
 ///    entry stays Ready for the session (never re-fetched on re-render).
 /// Pure BCL (ConcurrentDictionary) so WardrobeBridge.Tests can drive it with a fake clock.
 /// </summary>
 public sealed class LinkMetaCache
 {
+    /// <summary>The process-wide cache backing the messenger's chips (plugin fetches and the
+    /// bridge's POST /links/meta app-fed results share it).</summary>
+    public static LinkMetaCache Shared { get; } = new();
+
     private sealed record Entry(LinkMeta Meta, DateTime CompletedUtc)
     {
         public bool IsFailedExpired(DateTime nowUtc, TimeSpan ttl)
@@ -79,6 +89,25 @@ public sealed class LinkMetaCache
         if (string.IsNullOrWhiteSpace(url))
             return;
         _byUrl[url] = new Entry(meta, nowUtc);
+    }
+
+    /// <summary>Absorbs a title the desktop app resolved in the background (POST /links/meta):
+    /// strips control characters, clamps to 200 characters, and stores Ready — but ONLY when the
+    /// entry is absent, Loading, or Failed (a plugin-side Ready result is never overwritten).
+    /// A title that is empty after cleanup is ignored (the plugin's own fetch can still try).
+    /// Returns true when the entry was absorbed.</summary>
+    public bool AbsorbExternal(string? url, string? title, DateTime nowUtc)
+    {
+        if (string.IsNullOrWhiteSpace(url) || string.IsNullOrWhiteSpace(title))
+            return false;
+        var cleaned = new string(title.Where(c => !char.IsControl(c)).ToArray()).Trim();
+        if (cleaned.Length > 200) cleaned = cleaned[..200];
+        if (cleaned.Length == 0)
+            return false;
+        if (_byUrl.TryGetValue(url, out var existing) && existing.Meta.State == LinkMetaState.Ready)
+            return false;
+        _byUrl[url] = new Entry(LinkMeta.Ready(cleaned, null), nowUtc);
+        return true;
     }
 
     /// <summary>Drops everything (test reset / session end).</summary>

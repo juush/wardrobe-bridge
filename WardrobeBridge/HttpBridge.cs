@@ -450,6 +450,26 @@ public sealed class HttpBridge : IDisposable
             }
             catch { return new(400, new { error = "Invalid JSON body." }); }
         }
+        // The desktop app resolved a queued link in the background (page title from the page's
+        // OG tags) — feed it to the chip's metadata cache so the chip shows the title without
+        // the plugin fetching the page itself. Each entry's URL is validated against the
+        // marketplace policy before anything reaches the cache.
+        if (req.Method == "POST" && req.Path == "/links/meta")
+        {
+            try
+            {
+                var doc = JObject.Parse(req.Body ?? "{}");
+                foreach (var entry in (doc["entries"] as JArray) ?? new JArray())
+                {
+                    var url = entry["url"]?.ToString();
+                    var title = entry["title"]?.ToString();
+                    if (MarketplaceFetchPolicy.ValidatePage(url) is not null)
+                        LinkMetaCache.Shared.AbsorbExternal(url, title, DateTime.UtcNow);
+                }
+                return new(200, new { ok = true });
+            }
+            catch { return new(400, new { error = "Invalid JSON body." }); }
+        }
         if (req.Method == "GET" && req.Path == "/outfits")
             return HandleOutfitsList();
         if (req.Method == "POST" && req.Path == "/outfits")

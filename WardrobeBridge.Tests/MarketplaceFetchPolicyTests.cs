@@ -188,4 +188,48 @@ public class LinkMetaCacheTests
         cache.Clear();
         Assert.Null(cache.Peek(Url));
     }
+
+    [Fact]
+    public void AbsorbExternal_stores_a_ready_title_when_the_url_is_unknown()
+    {
+        var cache = new LinkMetaCache();
+        Assert.True(cache.AbsorbExternal(Url, "Cool Mod", T0));
+        var meta = cache.Peek(Url);
+        Assert.Equal(LinkMetaState.Ready, meta?.State);
+        Assert.Equal("Cool Mod", meta?.Title);
+        Assert.Null(meta?.ImageUrl);
+        // A Ready entry from the app suppresses the plugin's own fetch.
+        Assert.False(cache.Begin(Url, T0));
+    }
+
+    [Fact]
+    public void AbsorbExternal_cleans_the_title_and_rejects_garbage()
+    {
+        var cache = new LinkMetaCache();
+        // Control characters are stripped and the result trimmed...
+        Assert.True(cache.AbsorbExternal(Url, "Co\x00ol\x1bMod ", T0));
+        Assert.Equal("CoolMod", cache.Peek(Url)?.Title);
+        // ...overlong titles are clamped to 200 characters...
+        var longTitle = new string('x', 250);
+        Assert.True(cache.AbsorbExternal(Url + "/2", longTitle, T0));
+        Assert.Equal(200, cache.Peek(Url + "/2")?.Title?.Length);
+        // ...and empty/whitespace-only results are refused.
+        Assert.False(cache.AbsorbExternal(Url + "/3", "   ", T0));
+        Assert.Null(cache.Peek(Url + "/3"));
+        Assert.False(cache.AbsorbExternal(null, "Title", T0));
+        Assert.False(cache.AbsorbExternal("", "Title", T0));
+    }
+
+    [Fact]
+    public void AbsorbExternal_overrides_loading_but_never_a_plugin_side_ready_result()
+    {
+        var cache = new LinkMetaCache();
+        cache.Begin(Url, T0); // plugin fetch in flight (Loading)
+        Assert.True(cache.AbsorbExternal(Url, "From the app", T0));
+        Assert.Equal("From the app", cache.Peek(Url)?.Title);
+        // A plugin-side Ready result wins over a later app push.
+        cache.Complete(Url, LinkMeta.Ready("From the plugin", null), T0);
+        Assert.False(cache.AbsorbExternal(Url, "Late app push", T0));
+        Assert.Equal("From the plugin", cache.Peek(Url)?.Title);
+    }
 }

@@ -166,7 +166,7 @@ internal sealed class MessagesScreen
     // feeds the chip's og:title label and its loading spinner. The scan runs from the chat draw
     // so nothing per-frame regexes.
     private readonly Dictionary<(string Id, float Width, float BubbleW, float Scale), ChatLink[]> _linkCache = new();
-    private readonly LinkMetaCache _linkMeta = new();
+    private readonly LinkMetaCache _linkMeta = LinkMetaCache.Shared;
     private readonly HttpClient _linkHttp = WardrobeBridge.Security.RemoteFetch.NewClient(MarketplaceFetchPolicy.FetchTimeout);
     private readonly ConcurrentQueue<(string Url, LinkMeta Meta)> _linkMetaDone = new();
     /// <summary>Links the user clicked this session: their chip shows the "Queued" feedback.</summary>
