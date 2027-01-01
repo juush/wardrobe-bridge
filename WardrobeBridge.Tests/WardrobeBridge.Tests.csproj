@@ -54,6 +54,8 @@
     <Compile Include="../WardrobeBridge/Security/MiniDevice.cs" Link="MiniDevice.cs" />
     <!-- Tablet remote images: WebP decode (ImageSharp) for post pictures and avatars. Pure. -->
     <Compile Include="../WardrobeBridge/Security/WebpDecoder.cs" Link="WebpDecoder.cs" />
+    <!-- AetherLens "crop as geometry" post images: crop fractions -> UV rect + crop cover-fit. Pure. -->
+    <Compile Include="../WardrobeBridge/Security/ImageCrop.cs" Link="ImageCrop.cs" />
   </ItemGroup>
 
 </Project>

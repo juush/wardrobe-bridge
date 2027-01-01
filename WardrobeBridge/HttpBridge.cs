@@ -564,6 +564,10 @@ public sealed class HttpBridge : IDisposable
                     DisplayName = item["display_name"]?.ToString() ?? "",
                     ImageUrl = item["image_url"]?.ToString() ?? "",
                     AvatarUrl = item["avatar_url"]?.ToString() ?? "",
+                    CropX = NotifyFloat(item, "crop_x"),
+                    CropY = NotifyFloat(item, "crop_y"),
+                    CropW = NotifyFloat(item, "crop_w"),
+                    CropH = NotifyFloat(item, "crop_h"),
                     CreatedAt = created == default ? DateTime.UtcNow : created.ToUniversalTime(),
                 });
             }
@@ -682,6 +686,29 @@ public sealed class HttpBridge : IDisposable
             }
         }
         return new(200, new { ok = true });
+    }
+
+    /// <summary>The normalized property name: case and underscores ignored, so snake_case
+    /// (notify push: crop_x) and PascalCase (GET /aetherlens/feed serialised by Newtonsoft:
+    /// CropX) both resolve.</summary>
+    private static string NormalizeNotifyKey(string name) => name.Replace("_", "").ToLowerInvariant();
+
+    /// <summary>A nullable float property on a notify item by its snake_case name (null when
+    /// absent, JSON null, or not a number). The crop fractions (crop_x/crop_y/crop_w/crop_h)
+    /// are omitted/null for posts without a crop; validity is checked at draw time by
+    /// Security/ImageCrop.UvRect.</summary>
+    private static float? NotifyFloat(JObject item, string name)
+    {
+        var wanted = NormalizeNotifyKey(name);
+        foreach (var prop in item.Properties())
+        {
+            if (NormalizeNotifyKey(prop.Name) != wanted) continue;
+            var token = prop.Value;
+            if (token.Type == JTokenType.Integer || token.Type == JTokenType.Float)
+                return token.Value<float>();
+            return null;
+        }
+        return null;
     }
 
     private static Ui.KupoPost[] ParseKupoPosts(JArray? array)

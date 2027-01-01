@@ -16,6 +16,14 @@ internal sealed class AetherLensPost
     public string DisplayName { get; init; } = "";
     public string ImageUrl { get; init; } = "";
     public string AvatarUrl { get; init; } = "";
+    /// <summary>"Crop as geometry" from the desktop app: the image is the ORIGINAL picture and
+    /// the card's 4:3 crop is four normalized fractions (0..1 of the original's width/height;
+    /// crop_x/crop_y = top-left, crop_w/crop_h = size). All null = no crop (draw the whole
+    /// image cover-fit). See Security/ImageCrop.cs for the validity rules.</summary>
+    public float? CropX { get; init; }
+    public float? CropY { get; init; }
+    public float? CropW { get; init; }
+    public float? CropH { get; init; }
     public DateTime CreatedAt { get; init; } = DateTime.UtcNow;
 }
 
@@ -107,6 +115,10 @@ internal sealed class AetherLensScreen
                     DisplayName = Str(item, "display_name"),
                     ImageUrl = Str(item, "image_url"),
                     AvatarUrl = Str(item, "avatar_url"),
+                    CropX = Num(item, "crop_x"),
+                    CropY = Num(item, "crop_y"),
+                    CropW = Num(item, "crop_w"),
+                    CropH = Num(item, "crop_h"),
                     CreatedAt = created == default ? DateTime.UtcNow : created.ToUniversalTime(),
                 });
             }
@@ -134,6 +146,14 @@ internal sealed class AetherLensScreen
     private static string Str(System.Text.Json.JsonElement obj, string name)
         => Prop(obj, name) is { ValueKind: System.Text.Json.JsonValueKind.String } v ? v.GetString() ?? "" : "";
 
+    /// <summary>The numeric property by its snake_case name (null when absent/null/not a number;
+    /// the app omits or nulls crop fractions for posts without a crop). Uses the same normalised
+    /// lookup as <see cref="Str"/>, so the bridge's PascalCase (CropX) is accepted too.</summary>
+    private static float? Num(System.Text.Json.JsonElement obj, string name)
+        => Prop(obj, name) is { ValueKind: System.Text.Json.JsonValueKind.Number } v && v.TryGetDouble(out var d)
+            ? (float)d
+            : null;
+
     private static string AuthorOf(AetherLensPost p)
     {
         if (!string.IsNullOrWhiteSpace(p.StoreName)) return p.StoreName;
@@ -145,8 +165,13 @@ internal sealed class AetherLensScreen
     /// Draws the texture cover-fit into [min,max] (scaled up to fill, centered, excess cropped) so it
     /// is never squished; the clip rect keeps it inside the box with the given corner radius.
     /// Falls back to a placeholder rect when the texture is missing.
+    /// When <paramref name="post"/> carries valid "crop as geometry" fractions, only that
+    /// normalized sub-rect of the original is fitted: the UVs are the crop rect and the fit math
+    /// runs on the crop's own pixel size (crop_w*W × crop_h*H), so the card shape is unchanged
+    /// and matches the app's 4:3 card crop. No/null/invalid geometry = whole texture, full UVs,
+    /// the original cover-fit path exactly as before.
     /// </summary>
-    private static void DrawImageCover(ImDrawListPtr dl, Dalamud.Interface.Textures.TextureWraps.IDalamudTextureWrap? wrap, Vector2 min, Vector2 max, float rounding)
+    private static void DrawImageCover(ImDrawListPtr dl, Dalamud.Interface.Textures.TextureWraps.IDalamudTextureWrap? wrap, AetherLensPost? post, Vector2 min, Vector2 max, float rounding)
     {
         if (wrap is null || wrap.Width <= 0 || wrap.Height <= 0)
         {
@@ -154,6 +179,19 @@ internal sealed class AetherLensScreen
             return;
         }
         var box = max - min;
+        var uv = post is null ? null : WardrobeBridge.Security.ImageCrop.UvRect(post.CropX, post.CropY, post.CropW, post.CropH);
+        if (uv is { } rect)
+        {
+            // The crop's pixel size in the source texture; fit that sub-rect cover-style into
+            // the box and sample only the crop's UVs.
+            var cropPxW = MathF.Max(1f, (rect.Uv1.X - rect.Uv0.X) * wrap.Width);
+            var cropPxH = MathF.Max(1f, (rect.Uv1.Y - rect.Uv0.Y) * wrap.Height);
+            var (cropPos, cropSize) = WardrobeBridge.Security.ImageCrop.CoverFit(min, box, cropPxW, cropPxH);
+            dl.PushClipRect(min, max, true);
+            dl.AddImageRounded(wrap.Handle, cropPos, cropPos + cropSize, rect.Uv0, rect.Uv1, 0xFFFFFFFFu, rounding);
+            dl.PopClipRect();
+            return;
+        }
         var scale = MathF.Max(box.X / wrap.Width, box.Y / wrap.Height);
         var drawSize = new Vector2(wrap.Width * scale, wrap.Height * scale);
         var drawPos = min + (box - drawSize) * 0.5f;
@@ -249,7 +287,7 @@ internal sealed class AetherLensScreen
             // caption overlaid at the bottom on a scrim so text never fights a bright image.
             var hovered = _hoverPostId == p.Id;
             dl.PushClipRect(cardMin, cardMax, true);
-            DrawImageCover(dl, _images.Get(p.ImageUrl), cardMin, cardMax, cardRadius);
+            DrawImageCover(dl, _images.Get(p.ImageUrl), p, cardMin, cardMax, cardRadius);
             // Top scrim: a short fade behind the author row so the name stays readable on a
             // bright image header; the media itself is untouched everywhere else.
             dl.AddRectFilled(cardMin, new Vector2(cardMax.X, cardMin.Y + rowH), 0x4D000000u, cardRadius, ImDrawFlags.RoundCornersTop);
@@ -273,7 +311,7 @@ internal sealed class AetherLensScreen
             var avTex = _images.Get(p.AvatarUrl);
             if (avTex is not null && avTex.Width > 0 && avTex.Height > 0)
             {
-                DrawImageCover(dl, avTex, ap, ap + new Vector2(avatarS, avatarS), avatarS * 0.5f);
+                DrawImageCover(dl, avTex, null, ap, ap + new Vector2(avatarS, avatarS), avatarS * 0.5f);
             }
             else
             {
@@ -420,7 +458,9 @@ internal sealed class AetherLensScreen
         var leftX = panePos.X + panePad;
         var imgMin = new Vector2(leftX, panePos.Y + panePad);
         var imgMax = imgMin + new Vector2(imgW, imgH);
-        DrawImageCover(ldl, _images.Get(post.ImageUrl), imgMin, imgMax, 12f * scale);
+        // Detail/preview pane: the FULL original picture, no crop — the stored image is the
+        // original and the crop only defines the feed card's thumbnail.
+        DrawImageCover(ldl, _images.Get(post.ImageUrl), null, imgMin, imgMax, 12f * scale);
         ImGui.Dummy(new Vector2(imgW, imgH));
 
         ImGui.SetCursorScreenPos(new Vector2(leftX, panePos.Y + panePad + imgH + 4f * scale));
