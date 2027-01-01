@@ -79,4 +79,17 @@ public class NotifyRowsTests
         foreach (var line in out_.Split('\n'))
             Assert.True(FixedMeasure(line) <= 70f, $"line '{line}' exceeds the width");
     }
+
+    [Fact]
+    public void Ellipsis_shortening_terminates_when_the_marker_itself_overflows()
+    {
+        // Regression: the old trim loop stripped and re-applied the ellipsis without ever
+        // removing a content character — an infinite loop that froze the game render thread on
+        // the first truncated notification. A width that forces the trim (line + ellipsis over
+        // the limit) must terminate and respect the width.
+        var out_ = NotifyRows.WrapClamped("word secondword thirdword fourthword", 65f, FixedMeasure, 2);
+        foreach (var line in out_.Split('\n'))
+            Assert.True(FixedMeasure(line) <= 65f, $"line '{line}' exceeds the width");
+        Assert.True(out_.EndsWith("…"));
+    }
 }

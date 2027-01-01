@@ -64,11 +64,19 @@ internal static class NotifyRows
 
         // Cut means: words never consumed (filled every line and ran out of lines). An ellipsis
         // is appended to the last line, shortened if the marker itself overflows the width.
+        // NB: each iteration must drop one CONTENT character — stripping the trailing ellipsis
+        // and re-applying it would leave the string unchanged and loop forever (the game-freeze
+        // bug this guard exists against).
         if (cursor < words.Length && lines.Count > 0)
         {
             var last = lines[^1] + "…";
             while (last.Length > 1 && measureX(last) > maxWidth)
-                last = last[..^1].TrimEnd() + "…";
+            {
+                var baseText = last[..^1];              // drop the ellipsis…
+                if (baseText.Length > 0)
+                    baseText = baseText[..^1];          // …and one content character
+                last = baseText.TrimEnd() + "…";        // re-apply the ellipsis
+            }
             lines[^1] = last.TrimEnd();
         }
         return string.Join("\n", lines);
