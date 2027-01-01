@@ -15,6 +15,11 @@ namespace WardrobeBridge.Ui;
 /// </summary>
 internal static class TabletFont
 {
+    // TEMP PREVIEW: user wants to see Geist Sans on the tablet — revert to null to restore app-synced fonts.
+    // When non-null, BOTH Request() and EnsureBaseFont() route to this family (weight 500),
+    // reusing the existing Google Fonts download/cache/atlas machinery and emoji merge untouched.
+    private const string? PreviewFamilyOverride = "Geist";
+
     private static readonly HttpClient Http = WardrobeBridge.Security.RemoteFetch.NewClient(TimeSpan.FromSeconds(20));
     private static readonly object Gate = new();
 
@@ -48,6 +53,9 @@ internal static class TabletFont
         if (first.Length == 0)
             return;
         weight = Math.Clamp(weight <= 0 ? 500 : weight, 100, 900);
+        // TEMP PREVIEW: substitute the override family before keying/loading.
+        if (PreviewFamilyOverride is { } preview)
+            first = preview;
         var key = $"{first}|{weight}";
         lock (Gate)
         {
@@ -72,6 +80,27 @@ internal static class TabletFont
             if (_baseRequested || _handle is not null)
                 return;
             _baseRequested = true;
+        }
+        // TEMP PREVIEW: when the override is set, route the base font through LoadAsync for the
+        // override family (same download/cache/atlas/emoji machinery) instead of the default face.
+        if (PreviewFamilyOverride is { } preview)
+        {
+            const int previewWeight = 500;
+            var previewKey = $"{preview}|{previewWeight}";
+            bool skip;
+            lock (Gate)
+            {
+                if (_currentKey == previewKey || _pendingKey == previewKey)
+                    skip = true;
+                else
+                {
+                    _pendingKey = previewKey;
+                    skip = false;
+                }
+            }
+            if (!skip)
+                _ = Task.Run(() => LoadAsync(previewKey, preview, previewWeight));
+            return;
         }
         _ = Task.Run(() => LoadBaseAsync());
     }
