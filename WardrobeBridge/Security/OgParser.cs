@@ -47,7 +47,10 @@ public static class OgParser
             if (prop.Length == 0)
                 continue;
             var isTitle = prop.Equals("og:title", StringComparison.OrdinalIgnoreCase);
-            var isImage = prop.Equals("og:image", StringComparison.OrdinalIgnoreCase);
+            // og:image first; twitter:image is the documented fallback (XMA pages ship only
+            // the twitter card tags — their thumbnails live on static.xivmodarchive.com).
+            var isImage = prop.Equals("og:image", StringComparison.OrdinalIgnoreCase)
+                || (image is null && prop.Equals("twitter:image", StringComparison.OrdinalIgnoreCase));
             if (!isTitle && !isImage)
                 continue;
             var content = FirstGroup(ContentAttr.Match(text));

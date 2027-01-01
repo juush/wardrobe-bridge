@@ -64,6 +64,16 @@ public static class MarketplaceFetchPolicy
         return IsMarketplaceHost(uri.Host) ? uri : null;
     }
 
+    /// <summary>
+    /// Validates an image DOWNLOAD URL for the messenger's embed-card thumbnails: same strict
+    /// https/basic checks as <see cref="ValidateImage"/>. Deliberately separate from the
+    /// tablet's <see cref="UrlValidator"/> (whose allowlist is Supabase storage + Google Fonts
+    /// only): the cards' pictures come from the marketplaces' own CDNs, so this admits
+    /// marketplace hosts instead. Pure, tested.
+    /// </summary>
+    public static Uri? ValidateImageDownload(string? raw)
+        => ValidateImage(raw);
+
     private static Uri? BasicHttps(string? raw)
     {
         if (string.IsNullOrWhiteSpace(raw))

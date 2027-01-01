@@ -95,6 +95,20 @@ public class OgParserTests
     }
 
     [Fact]
+    public void Twitter_image_is_the_fallback_when_og_image_is_absent()
+    {
+        // XMA ships only twitter:* card tags; the thumbnail lives on the static CDN.
+        var html = "<meta name=\"twitter:title\" content=\"Twitter Title\">"
+                 + "<meta name=\"twitter:image\" content=\"https://static.xivmodarchive.com/mod-thumbnails/x.jpg\">";
+        var og = OgParser.Parse(html);
+        Assert.Equal("https://static.xivmodarchive.com/mod-thumbnails/x.jpg", og.ImageUrl);
+        // og:image wins when both are present.
+        var both = "<meta property=\"og:image\" content=\"https://xivmodarchive.com/og.png\">"
+                 + "<meta name=\"twitter:image\" content=\"https://static.xivmodarchive.com/tw.jpg\">";
+        Assert.Equal("https://xivmodarchive.com/og.png", OgParser.Parse(both).ImageUrl);
+    }
+
+    [Fact]
     public void Decodes_html_entities_in_title_and_image()
     {
         var html = "<meta property=\"og:title\" content=\"A &amp; B &#39;C&#39; &quot;D&quot;\" />"

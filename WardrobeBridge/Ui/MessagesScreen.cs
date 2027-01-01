@@ -174,6 +174,10 @@ internal sealed class MessagesScreen
     /// <summary>URLs whose "Download with Wardrobe" button was clicked this session (the chip
     /// draws the button's "Queued" feedback until the app stages the download).</summary>
     private readonly HashSet<string> _queuedDownloads = new(StringComparer.Ordinal);
+
+    /// <summary>The fullscreen image preview (null = closed): the og:image URL whose thumbnail
+    /// was clicked on an embed card. Drawn last in Draw() so it sits over everything.</summary>
+    private string? _previewImage;
     private readonly LinkMetaCache _linkMeta = LinkMetaCache.Shared;
     private readonly HttpClient _linkHttp = WardrobeBridge.Security.RemoteFetch.NewClient(MarketplaceFetchPolicy.FetchTimeout);
     private readonly ConcurrentQueue<(string Url, LinkMeta Meta)> _linkMetaDone = new();
@@ -229,12 +233,74 @@ internal sealed class MessagesScreen
     // text. Lazily loaded on first draw; unavailable atlas -> everything stays text.
     private readonly EmojiAtlas _emojiAtlas;
 
-    /// <summary>HTTP client for the link-card thumbnails (tight timeout; RemoteFetch rules).</summary>
+    /// <summary>HTTP client for the link-card thumbnails (tight timeout; no auto redirects).</summary>
     private readonly System.Net.Http.HttpClient _cardHttp = WardrobeBridge.Security.RemoteFetch.NewClient(TimeSpan.FromSeconds(15));
 
-    /// <summary>The embed cards' item pictures, downloaded once and cached by URL (same infra
-    /// as the AetherLens/Kupo pictures).</summary>
+    /// <summary>The embed cards' item pictures, downloaded once and cached by URL. The download
+    /// path is the marketplace policy (NOT the tablet's Supabase/fonts UrlValidator — a
+    /// marketplace CDN was permanently rejected there, the card's gray box).</summary>
     private readonly RemoteImages _cardImages;
+
+    /// <summary>Marketplace-validated image bytes for a card thumbnail (null = rejected or
+    /// failed). Same redirect-following and size caps as RemoteFetch, but the URL admission is
+    /// MarketplaceFetchPolicy.ValidateImageDownload.</summary>
+    private byte[]? TryGetCardImageBytes(string url, out string? error)
+    {
+        error = null;
+        var current = MarketplaceFetchPolicy.ValidateImageDownload(url);
+        if (current is null)
+        {
+            error = "URL not allowed";
+            return null;
+        }
+        try
+        {
+            var response = _cardHttp.SendAsync(new HttpRequestMessage(HttpMethod.Get, current), HttpCompletionOption.ResponseHeadersRead).GetAwaiter().GetResult();
+            try
+            {
+                var hops = 0;
+                while ((int)response.StatusCode is >= 300 and < 400 && hops < WardrobeBridge.Security.UrlValidator.MaxRedirects)
+                {
+                    var next = response.Headers.Location?.OriginalString;
+                    var resolved = next is null ? null : MarketplaceFetchPolicy.ValidateImageDownload(new Uri(current, next).AbsoluteUri);
+                    if (resolved is null)
+                    {
+                        error = "Redirect not allowed";
+                        return null;
+                    }
+                    current = resolved;
+                    hops++;
+                    response.Dispose();
+                    response = _cardHttp.SendAsync(new HttpRequestMessage(HttpMethod.Get, current), HttpCompletionOption.ResponseHeadersRead).GetAwaiter().GetResult();
+                }
+                if (!response.IsSuccessStatusCode)
+                {
+                    error = $"HTTP {(int)response.StatusCode}";
+                    return null;
+                }
+                if (response.Content.Headers.ContentLength is { } len && len > MarketplaceFetchPolicy.MaxImageBytes)
+                {
+                    error = "Image too large";
+                    return null;
+                }
+                using var ms = new MemoryStream();
+                using var stream = response.Content.ReadAsStream();
+                stream.CopyTo(ms);
+                if (ms.Length > MarketplaceFetchPolicy.MaxImageBytes)
+                {
+                    error = "Image too large";
+                    return null;
+                }
+                return ms.ToArray();
+            }
+            finally { response.Dispose(); }
+        }
+        catch (Exception e)
+        {
+            error = e.Message;
+            return null;
+        }
+    }
 
     public MessagesScreen(ITextureProvider textures, IPluginLog log, Configuration config, MessengerService? messenger)
     {
@@ -243,7 +309,7 @@ internal sealed class MessagesScreen
         _config = config;
         _messenger = messenger;
         _emojiAtlas = new EmojiAtlas(textures, log);
-        _cardImages = new RemoteImages(textures, log, _cardHttp, "wardrobe-linkcards", "[LinkCard]");
+        _cardImages = new RemoteImages(textures, log, _cardHttp, "wardrobe-linkcards", "[LinkCard]", TryGetCardImageBytes);
     }
 
     public void Draw(Vector2 contentPos, Vector2 contentSize, float scale)
@@ -314,6 +380,7 @@ internal sealed class MessagesScreen
                 var pickerP = new Vector2(areaPos.X + areaSize.X - pickerW - 2f * scale, areaPos.Y);
                 DrawFriendDropdown(pickerP, areaSize.X, areaPos.Y, scale);
             }
+            DrawImagePreview(full, fullSize, scale);
             return;
         }
 
@@ -370,6 +437,7 @@ internal sealed class MessagesScreen
             return;
         }
         DrawChatBubble(chatPos, chatSize, scale, _peer, _rootY);
+        DrawImagePreview(cardPos, cardSize, scale);
     }
 
     /// <summary>Screen Y the speech-bubble edge should root at: the selected row's current
@@ -1511,6 +1579,7 @@ internal sealed class MessagesScreen
         dl.AddRect(rMin, rMax, FadeCol(TabletChrome.GuiColor(TabletChrome.WithAlpha(TabletChrome.Track, 1f)), alpha), 8f * scale);
 
         // Thumbnail (square, left). RemoteImages returns null until decoded: placeholder panel.
+        // Clicking it opens the fullscreen image preview (DrawImagePreview draws it last).
         var cardH = rMax.Y - rMin.Y;
         var thumbMin = new Vector2(rMin.X + cardPad, rMin.Y + cardPad);
         var tex = v.ImageUrl is { Length: > 0 } ? _cardImages.Get(v.ImageUrl) : null;
@@ -1520,11 +1589,22 @@ internal sealed class MessagesScreen
         else
             dl.AddRectFilled(thumbMin, thumbMin + new Vector2(size, size),
                 FadeCol(TabletChrome.GuiColor(TabletChrome.WithAlpha(TabletChrome.Muted, 0.25f)), alpha), 6f * scale);
+        if (tex is not null)
+        {
+            ImGui.SetCursorScreenPos(thumbMin);
+            if (ImGui.InvisibleButton($"{MessageIdForId(v)}-{v.Index}##preview", new Vector2(size, size)))
+            {
+                _previewImage = v.ImageUrl;
+                _previewCaption = v.Label;
+            }
+        }
 
         // Name (right of the thumb, top row), vertically centred on the thumb, ellipsized.
+        // Guaranteed inside the card: FitLabel ellipsizes, and the width is clamped to the
+        // card's right padding edge minus the row's own left offset.
         var nameX = thumbMin.X + size + cardRowGap;
-        var nameW = rMax.X - cardPad - nameX;
-        var name = FitLabel(v.Label, MathF.Max(0f, nameW));
+        var nameW = MathF.Max(0f, rMax.X - cardPad - nameX);
+        var name = FitLabel(v.Label, nameW);
         dl.AddText(new Vector2(nameX, thumbMin.Y + (size - ImGui.GetTextLineHeight()) * 0.5f),
             FadeCol(TabletChrome.GuiColor(dim ? TabletChrome.Muted : TabletChrome.Text), alpha), name);
 
@@ -1539,9 +1619,9 @@ internal sealed class MessagesScreen
         var accent = dim ? TabletChrome.WithAlpha(TabletChrome.Accent, 0.5f) : TabletChrome.Accent;
         var btnBg = pressed ? TabletChrome.WithAlpha(TabletChrome.Accent, 0.65f) : dim ? accent : hovered ? TabletChrome.WithAlpha(TabletChrome.Accent, 0.95f) : accent;
         dl.AddRectFilled(btnMin, btnMax, FadeCol(TabletChrome.GuiColor(btnBg), alpha), (btnMax.Y - btnMin.Y) * 0.35f);
-        // On-Accent ink: the theme's Text lifted almost opaque (the codebase's on-Accent
-        // convention — avatar initials, the Post pill label, the compose FAB), never raw white.
-        var ink = FadeCol(TabletChrome.GuiColor(TabletChrome.WithAlpha(TabletChrome.Text, 0.92f)), alpha);
+        // Button label in the CURRENT theme's font colour (same ink as body text everywhere
+        // else on the tablet — the button's fill carries the accent, the text stays on-theme).
+        var ink = FadeCol(TabletChrome.GuiColor(TabletChrome.Text), alpha);
         var bl = ImGui.CalcTextSize(btnLabel).X;
         var bw = btnMax.X - btnMin.X;
         dl.AddText(new Vector2(btnMin.X + (bw - bl) * 0.5f, btnMin.Y + (btnMax.Y - btnMin.Y - ImGui.GetTextLineHeight()) * 0.5f), ink, btnLabel);
@@ -1552,15 +1632,29 @@ internal sealed class MessagesScreen
             _slotEpoch.Clear();
         }
 
-        // Card body (upper region above the button) opens the page like a text chip does.
-        ImGui.SetCursorScreenPos(new Vector2(rMin.X, rMin.Y));
-        if (ImGui.InvisibleButton($"{id}##body", new Vector2(rMax.X - rMin.X, thumbMin.Y + size + cardRowGap - rMin.Y)))
+        // Card body (upper region above the button) opens the page like a text chip does. The
+        // thumbnail has its own preview button ON TOP of this (submitted later in the same
+        // frame? no — earlier: the thumb button was submitted before, so the body button would
+        // steal its clicks). Submitted AFTER the thumb button, an overlapping InvisibleButton
+        // captures clicks in the overlap; so the body button is split around the thumb instead.
+        var bodyTop = rMin.Y;
+        var bodyBottom = thumbMin.Y + size + cardRowGap;
+        var thumbRight = thumbMin.X + size;
+        // Left slice (padding strip, usually zero-width) and right slice of the top row.
+        ImGui.SetCursorScreenPos(new Vector2(rMin.X, bodyTop));
+        if (rMin.X < thumbMin.X)
+            ImGui.InvisibleButton($"{MessageIdForId(v)}-{v.Index}##bodyL", new Vector2(thumbMin.X - rMin.X, bodyBottom - bodyTop));
+        ImGui.SetCursorScreenPos(new Vector2(thumbRight, bodyTop));
+        if (nameW > 0f)
         {
-            PendingLinks.Enqueue(v.Link.Url);
-            if (_queuedLinks.Add(v.Link.Url))
+            if (ImGui.InvisibleButton($"{MessageIdForId(v)}-{v.Index}##bodyR", new Vector2(nameW, bodyBottom - bodyTop)))
             {
-                _slotCache.Clear();
-                _slotEpoch.Clear();
+                PendingLinks.Enqueue(v.Link.Url);
+                if (_queuedLinks.Add(v.Link.Url))
+                {
+                    _slotCache.Clear();
+                    _slotEpoch.Clear();
+                }
             }
         }
         ImGui.SetCursorScreenPos(rMax);
@@ -1568,6 +1662,63 @@ internal sealed class MessagesScreen
 
     /// <summary>Stable id token for the card's widgets (derived from the URL, stable per link).</summary>
     private static string MessageIdForId(in ChipView v) => v.Link.Url.GetHashCode().ToString("x8");
+
+    /// <summary>The fullscreen image preview over the whole Messages area: a dark scrim (click
+    /// anywhere closes), the image fitted (letterboxed) into the area, and the title caption
+    /// under it. Drawn LAST so it overlays cards, pills and the composer. Reduced motion: the
+    /// preview appears instantly (no fade).</summary>
+    private void DrawImagePreview(Vector2 areaPos, Vector2 areaSize, float scale)
+    {
+        if (_previewImage is null) return;
+        var tex = _cardImages.Get(_previewImage);
+        var dl = ImGui.GetWindowDrawList();
+        var areaMax = areaPos + areaSize;
+
+        // Scrim + close-on-click: a fullscreen invisible button eats the click first.
+        dl.AddRectFilled(areaPos, areaMax, TabletChrome.GuiColor(TabletChrome.WithAlpha(TabletChrome.Track, 0.92f)));
+        ImGui.SetCursorScreenPos(areaPos);
+        ImGui.PushStyleColor(ImGuiCol.Button, 0);
+        ImGui.PushStyleColor(ImGuiCol.ButtonHovered, 0);
+        ImGui.PushStyleColor(ImGuiCol.ButtonActive, 0);
+        var closed = ImGui.Button("##preview-close", areaSize);
+        ImGui.PopStyleColor(3);
+
+        var pad = 24f * scale;
+        var boxMin = areaPos + new Vector2(pad, pad);
+        var boxMax = areaMax - new Vector2(pad, pad + ImGui.GetTextLineHeight() * 1.6f);
+        if (tex is not null && boxMax.X > boxMin.X && boxMax.Y > boxMin.Y)
+        {
+            // Letterbox fit: largest centered rect matching the texture's aspect ratio.
+            var box = boxMax - boxMin;
+            var fit = MathF.Min(box.X / tex.Width, box.Y / tex.Height);
+            var draw = new Vector2(tex.Width * fit, tex.Height * fit);
+            var imgMin = boxMin + (box - draw) * 0.5f;
+            dl.AddImage(tex.Handle, imgMin, imgMin + draw);
+        }
+        else
+        {
+            // Still decoding: centred status text (the placeholder path).
+            ImGui.PushStyleColor(ImGuiCol.Text, TabletChrome.GuiColor(TabletChrome.Muted));
+            ImGui.SetCursorScreenPos(boxMin + ((boxMax - boxMin) - new Vector2(0f, ImGui.GetTextLineHeight())) * 0.5f);
+            ImGui.TextUnformatted("Loading image…");
+            ImGui.PopStyleColor();
+        }
+
+        // Caption: the card's title (the preview was opened from that card) — top-centred.
+        var caption = _previewCaption;
+        if (!string.IsNullOrEmpty(caption))
+        {
+            var capSize = ImGui.CalcTextSize(caption);
+            var capPos = new Vector2(areaPos.X + (areaSize.X - capSize.X) * 0.5f, areaPos.Y + 10f * scale);
+            dl.AddText(capPos, TabletChrome.GuiColor(TabletChrome.Text), caption);
+        }
+
+        if (closed) _previewImage = null;
+    }
+
+    /// <summary>The title shown above the open image preview (captured at open time from the
+    /// card's label — never re-derived, so a live chip update cannot change the caption).</summary>
+    private string? _previewCaption;
 
     /// <summary>The small circular progress indicator inside a loading chip: a faint track ring
     /// plus an accent arc sweeping with the shared spinner phase. Reduced motion: a STATIC

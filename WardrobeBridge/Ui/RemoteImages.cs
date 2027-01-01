@@ -39,13 +39,22 @@ internal sealed class RemoteImages
     private readonly LinkedList<string> _order = new(); // insertion order, oldest first
     private readonly HashSet<string> _failed = new(StringComparer.Ordinal);
 
-    public RemoteImages(ITextureProvider textures, IPluginLog log, System.Net.Http.HttpClient http, string dirName, string tag)
+    /// <summary>Optional custom bytes fetcher (URL -> bytes): when set, it replaces the default
+    /// RemoteFetch/UrlValidator download (used by the link cards, whose thumbnails come from
+    /// marketplace CDNs — outside the tablet's Supabase/fonts allowlist). Signature mirrors
+    /// RemoteFetch.TryGetBytes. Throws/returns null on failure as before.</summary>
+    public delegate byte[]? BytesFetcher(string url, out string? error);
+
+    private readonly BytesFetcher? bytesFetcher;
+
+    public RemoteImages(ITextureProvider textures, IPluginLog log, System.Net.Http.HttpClient http, string dirName, string tag, BytesFetcher? fetcher = null)
     {
         _textures = textures;
         _log = log;
         _http = http;
         _dirName = dirName;
         _tag = tag;
+        bytesFetcher = fetcher;
     }
 
     /// <summary>The cached texture for the URL, downloading the file once when needed; null when
@@ -61,8 +70,18 @@ internal sealed class RemoteImages
             var file = FileFor(url);
             if (!File.Exists(file) || new FileInfo(file).Length == 0)
             {
-                var bytes = WardrobeBridge.Security.RemoteFetch.TryGetBytes(_http, url, WardrobeBridge.Security.UrlValidator.DownloadKind.Image, out var err);
-                if (bytes is null) throw new InvalidOperationException("image download rejected: " + err);
+                byte[]? bytes;
+                string? fetchErr;
+                if (bytesFetcher is not null)
+                {
+                    bytes = bytesFetcher(url, out fetchErr);
+                }
+                else
+                {
+                    bytes = WardrobeBridge.Security.RemoteFetch.TryGetBytes(_http, url, WardrobeBridge.Security.UrlValidator.DownloadKind.Image, out var err);
+                    fetchErr = err;
+                }
+                if (bytes is null) throw new InvalidOperationException("image download rejected: " + fetchErr);
                 File.WriteAllBytes(file, bytes);
             }
             var entry = Load(file) ?? throw new InvalidOperationException("image could not be decoded");
