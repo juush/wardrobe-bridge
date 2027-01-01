@@ -453,20 +453,19 @@ public sealed class HttpBridge : IDisposable
         // The desktop app resolved a queued link in the background (page title from the page's
         // OG tags) — feed it to the chip's metadata cache so the chip shows the title without
         // the plugin fetching the page itself. Each entry's URL is validated against the
-        // marketplace policy before anything reaches the cache.
+        // marketplace policy before anything reaches the cache; the image URL is validated too
+        // (audit F-07) so the cache only ever holds marketplace-host image strings, and the
+        // entry count is capped (audit F-08) so a runaway push can't grow the dictionary.
         if (req.Method == "POST" && req.Path == "/links/meta")
         {
             try
             {
                 var doc = JObject.Parse(req.Body ?? "{}");
-                foreach (var entry in (doc["entries"] as JArray) ?? new JArray())
-                {
-                    var url = entry["url"]?.ToString();
-                    var title = entry["title"]?.ToString();
-                    var image = entry["image"]?.ToString();
-                    if (MarketplaceFetchPolicy.ValidatePage(url) is not null)
-                        LinkMetaCache.Shared.AbsorbExternal(url, title, image, DateTime.UtcNow);
-                }
+                var entries = (doc["entries"] as JArray) ?? new JArray();
+                var batch = entries.Select(e =>
+                    ((string? Url, string? Title, string? Image))(e["url"]?.ToString(), e["title"]?.ToString(), e["image"]?.ToString()));
+                foreach (var (url, title, image) in LinkMetaCache.SanitizeBatch(batch))
+                    LinkMetaCache.Shared.AbsorbExternal(url, title, image, DateTime.UtcNow);
                 return new(200, new { ok = true });
             }
             catch { return new(400, new { error = "Invalid JSON body." }); }

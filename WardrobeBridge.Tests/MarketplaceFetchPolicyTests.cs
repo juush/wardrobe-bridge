@@ -255,6 +255,34 @@ public class LinkMetaCacheTests
         Assert.Equal("Hidden", cache.Peek(Url + "/2")?.Title);
     }
 
+    /// POST /links/meta boundary (audits F-07/F-08): image URLs are validated against the
+    /// marketplace policy (invalid → dropped, entry kept), bad page URLs reject the entry, and
+    /// the batch is capped at MaxAbsorbBatch so a runaway push can't grow the cache unboundedly.
+    [Fact]
+    public void SanitizeBatch_validates_images_caps_entries_and_keeps_clean_pages()
+    {
+        var batch = new List<(string? Url, string? Title, string? Image)>
+        {
+            (Url, "Cool Mod", "https://static.xivmodarchive.com/a.jpg"), // all good
+            (Url + "/2", "Bad image", "javascript:alert(1)"),           // image dropped, entry kept
+            (Url + "/3", "Bad image 2", "https://evil.example/a.jpg"),  // non-marketplace image dropped
+            (Url + "/4", "No image", null),                             // image-less entry fine
+            ("https://evil.example/modid/1", "Bad page", null),         // whole entry rejected
+            (null, "Null url", null),                                   // rejected
+        };
+        var kept = LinkMetaCache.SanitizeBatch(batch);
+        Assert.Equal(4, kept.Count);
+        Assert.Equal(("https://xivmodarchive.com/modid/1", "Cool Mod", "https://static.xivmodarchive.com/a.jpg"), kept[0]);
+        Assert.Null(kept[1].Image);
+        Assert.Null(kept[2].Image);
+        Assert.Equal("https://xivmodarchive.com/modid/1/4", kept[3].Url);
+
+        // Over the cap: first MaxAbsorbBatch entries win, the tail is discarded.
+        var flood = Enumerable.Range(0, LinkMetaCache.MaxAbsorbBatch + 10)
+            .Select(i => ((string? Url, string? Title, string? Image))($"https://xivmodarchive.com/modid/{i}", $"T{i}", null));
+        Assert.Equal(LinkMetaCache.MaxAbsorbBatch, LinkMetaCache.SanitizeBatch(flood).Count);
+    }
+
     [Fact]
     public void AbsorbExternal_overrides_loading_but_never_a_plugin_side_ready_result()
     {

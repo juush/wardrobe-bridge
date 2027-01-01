@@ -152,6 +152,31 @@ public sealed class LinkMetaCache
         return true;
     }
 
+    /// <summary>Max entries accepted per POST /links/meta batch (audit F-08): the app's drain
+    /// sends a handful at a time; anything beyond this is a runaway push, not a real workload.</summary>
+    public const int MaxAbsorbBatch = 32;
+
+    /// <summary>Pure admission rules for an app-pushed metadata batch (POST /links/meta): at
+    /// most <see cref="MaxAbsorbBatch"/> entries (first-come, audit F-08), each kept only when
+    /// its page URL passes <see cref="MarketplaceFetchPolicy.ValidatePage"/> AND its image URL —
+    /// when present — passes <see cref="MarketplaceFetchPolicy.ValidateImage"/> (invalid images
+    /// are dropped to null, not the whole entry, audit F-07). The bridge maps JSON to tuples
+    /// and feeds the result to <see cref="AbsorbExternal"/>; this method is pure so the
+    /// boundary can be tested without sockets.</summary>
+    public static IReadOnlyList<(string Url, string? Title, string? Image)> SanitizeBatch(
+        IEnumerable<(string? Url, string? Title, string? Image)> entries)
+    {
+        var kept = new List<(string, string?, string?)>();
+        foreach (var (url, title, image) in entries.Take(MaxAbsorbBatch))
+        {
+            if (MarketplaceFetchPolicy.ValidatePage(url) is null)
+                continue;
+            var imageUri = MarketplaceFetchPolicy.ValidateImage(image);
+            kept.Add((url!, title, imageUri?.ToString()));
+        }
+        return kept;
+    }
+
     /// <summary>Drops everything (test reset / session end).</summary>
     public void Clear() => _byUrl.Clear();
 }
