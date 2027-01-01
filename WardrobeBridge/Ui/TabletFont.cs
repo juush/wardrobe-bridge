@@ -383,6 +383,18 @@ internal static class TabletFont
     {
         try
         {
+            // Same face+weight already registered and healthy: rebuilding would create a new
+            // delegate font handle, rebuild the font atlas and dispose the old handle — a
+            // one-frame whole-tablet flicker. The app's periodic tablet_font sync beacon used
+            // to trigger exactly that every ~12s ("random" full-tablet redraws), so dedup on
+            // the key before any work. A FAILED build leaves the key unset here only if the
+            // exception fires before registration; atlas build failures surface later via
+            // LogIfFailed and are not retried by beacons (they log a Warning instead).
+            lock (Gate)
+            {
+                if (_currentKey == key && _handle is { Available: true })
+                    return;
+            }
             var dir = _dir ?? Path.Combine(Path.GetTempPath(), "WardrobeBridge");
             var fonts = Path.Combine(dir, "fonts");
             System.IO.Directory.CreateDirectory(fonts);
