@@ -822,17 +822,26 @@ internal sealed class MessagesScreen
         _messenger.ActivePeer = peer;
         _messenger.MarkRead(peer);
 
-        // Chat header row: its height IS the pill height, so the row and the pills stay in
-        // step if the pill size changes again.
-        var headerH = ImGui.GetFrameHeight() * PillShrink(scale);
-        var name = conv is null || string.IsNullOrWhiteSpace(conv.Name) ? MessengerService.NameOnly(peer) : conv.Name;
-        dl.AddText(new Vector2(pos.X + 4f * scale, pos.Y + 2f * scale), TabletChrome.GuiColor(TabletChrome.Text), name);
-        var peerText = $"{peer}";
-        dl.AddText(new Vector2(pos.X + 4f * scale + ImGui.CalcTextSize(name).X + 8f * scale, pos.Y + 2f * scale),
-            TabletChrome.GuiColor(TabletChrome.Muted), peerText);
+        // Title row (name + Name@World): PHONE shape only. On the tablet shape the user asked
+        // for both texts to go ("at the top of the message window in tablet mode, get rid of
+        // the name and name@world text") — and the row was only ever there for those texts, so
+        // the band's height is reclaimed too: the chat starts clean at the top (headerH = 0,
+        // DrawChatView drops its reserved band and the message area gains that height).
+        // The phone keeps the row (the tiny screen needs the name).
+        var showTitleRow = TabletPanel.NarrowLayout;
+        var headerH = showTitleRow ? ImGui.GetFrameHeight() * PillShrink(scale) : 0f;
+        if (showTitleRow)
+        {
+            var name = conv is null || string.IsNullOrWhiteSpace(conv.Name) ? MessengerService.NameOnly(peer) : conv.Name;
+            dl.AddText(new Vector2(pos.X + 4f * scale, pos.Y + 2f * scale), TabletChrome.GuiColor(TabletChrome.Text), name);
+            var peerText = $"{peer}";
+            dl.AddText(new Vector2(pos.X + 4f * scale + ImGui.CalcTextSize(name).X + 8f * scale, pos.Y + 2f * scale),
+                TabletChrome.GuiColor(TabletChrome.Muted), peerText);
+        }
 
-        // That chat is floating in its own window: keep the header, show a muted placeholder
-        // instead of the message list and the (dead) composer. The row click pops it back in.
+        // That chat is floating in its own window: show a muted placeholder instead of the
+        // message list and the (dead) composer. The row click pops it back in. With the tablet
+        // title row gone (headerH 0) the placeholder simply centres in the whole chat pane.
         if (IsPoppedOut?.Invoke(peer) == true)
         {
             var line = "This conversation is popped out.";
@@ -844,9 +853,8 @@ internal sealed class MessagesScreen
         }
 
         // No in-card "Pop out" pill: the status bar's header strip carries it now (the strip
-        // only shows pop out/pop in while a conversation is open). The header row here is just
-        // the name + peer.
-        DrawChatView(pos, size, scale, peer);
+        // only shows pop out/pop in while a conversation is open).
+        DrawChatView(pos, size, scale, peer, reserveHeader: showTitleRow);
     }
 
     /// <summary>
@@ -855,15 +863,18 @@ internal sealed class MessagesScreen
     /// Used by the in-tablet chat and by the popped-out floating window so both look and behave
     /// the same. The caller draws its own frame/header around it.
     /// </summary>
-    private void DrawChatView(Vector2 pos, Vector2 size, float scale, string peer)
+    private void DrawChatView(Vector2 pos, Vector2 size, float scale, string peer, bool reserveHeader = true)
     {
         var conv = _messenger!.Get(peer);
         var dl = ImGui.GetWindowDrawList();
         _messenger.ActivePeer = peer;
         _messenger.MarkRead(peer);
 
-        // Chat header row (DrawChatView): pill-height, matching the shrunken pills.
-        var headerH = ImGui.GetFrameHeight() * PillShrink(scale);
+        // The title band above the message list: a pill-height row that used to hold the
+        // name + peer texts (the tablet chat pane no longer shows them, so it passes
+        // reserveHeader: false and the band is reclaimed — messages start at the top). The
+        // phone chat and the popped-out floating window keep the band (default true).
+        var headerH = reserveHeader ? ImGui.GetFrameHeight() * PillShrink(scale) : 0f;
         // The composer controls use the same height the text input itself renders at (its
         // ImGui frame height), so the emoji/send pills and the input box line up exactly.
         var inputH = ImGui.GetFrameHeight();
