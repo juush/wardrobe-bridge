@@ -1,0 +1,119 @@
+using WardrobeBridge.Security;
+using Xunit;
+
+namespace WardrobeBridge.Tests;
+
+/// <summary>
+/// The messenger's link-chip pure rules: the host+path snippet label (truncation, scheme/www
+/// strip), the flow layout that wraps chips inside the bubble column, and the block-height sum.
+/// No ImGui, no game assemblies.
+/// </summary>
+public class LinkChipTests
+{
+    [Fact]
+    public void Snippet_drops_scheme_and_www_and_keeps_host_and_path()
+    {
+        Assert.Equal("xivmodarchive.com/modid/123", LinkChip.Snippet("https://www.xivmodarchive.com/modid/123"));
+        Assert.Equal("heliosphere.app/mod/x", LinkChip.Snippet("https://heliosphere.app/mod/x"));
+        Assert.Equal("unvaulted.lol/mod/9", LinkChip.Snippet("https://unvaulted.lol/mod/9/"));
+    }
+
+    [Fact]
+    public void Snippet_drops_query_and_fragment()
+    {
+        Assert.Equal("xivmodarchive.com/modid/1", LinkChip.Snippet("https://xivmodarchive.com/modid/1?ref=abc#top"));
+    }
+
+    [Fact]
+    public void Snippet_keeps_a_bare_host_when_there_is_no_path()
+    {
+        Assert.Equal("glamourdresser.com", LinkChip.Snippet("https://glamourdresser.com"));
+    }
+
+    [Fact]
+    public void Snippet_truncates_long_paths_with_an_ellipsis_within_the_cap()
+    {
+        var url = "https://xivmodarchive.com/modid/123/" + new string('a', 80);
+        var s = LinkChip.Snippet(url);
+        Assert.True(s.Length <= LinkChip.MaxSnippetChars);
+        Assert.EndsWith("…", s);
+        Assert.StartsWith("xivmodarchive.com/modid/123/", s);
+    }
+
+    [Fact]
+    public void Snippet_of_empty_or_junk_is_empty_prefix_safe()
+    {
+        Assert.Equal("", LinkChip.Snippet(""));
+        Assert.Equal("", LinkChip.Snippet(null));
+        Assert.Equal("", LinkChip.Snippet("   "));
+    }
+
+    [Fact]
+    public void Truncate_respects_the_cap_including_the_ellipsis()
+    {
+        Assert.Equal("abc", LinkChip.Truncate("abc", 5));
+        Assert.Equal("abcd…", LinkChip.Truncate("abcdefgh", 5));
+        Assert.Equal("…", LinkChip.Truncate("abcdefgh", 1));
+        Assert.Equal("", LinkChip.Truncate("abcdefgh", 0));
+    }
+
+    [Fact]
+    public void Flow_keeps_fitting_chips_on_one_line()
+    {
+        var (places, lines) = LinkChip.Flow(new[] { 100f, 100f, 100f }, maxRowW: 400f, gap: 4f);
+        Assert.Equal(1, lines);
+        Assert.Equal(3, places.Count);
+        Assert.Equal(0f, places[0].X);
+        Assert.Equal(104f, places[1].X);
+        Assert.Equal(208f, places[2].X);
+        Assert.All(places, p => Assert.Equal(0, p.Line));
+    }
+
+    [Fact]
+    public void Flow_wraps_a_chip_that_does_not_fit_onto_the_next_line()
+    {
+        var (places, lines) = LinkChip.Flow(new[] { 150f, 150f, 150f }, maxRowW: 320f, gap: 4f);
+        Assert.Equal(2, lines);
+        // chip 0 at 0, chip 1 at 154 (fits: 154+150=304<=320), chip 2 wraps to line 1 at 0.
+        Assert.Equal(0f, places[0].X);
+        Assert.Equal(154f, places[1].X);
+        Assert.Equal(1, places[2].Line);
+        Assert.Equal(0f, places[2].X);
+    }
+
+    [Fact]
+    public void Flow_clamps_a_chip_wider_than_the_row_and_never_overflows()
+    {
+        var (places, lines) = LinkChip.Flow(new[] { 900f }, maxRowW: 200f, gap: 4f);
+        Assert.Equal(1, lines);
+        Assert.Equal(200f, Assert.Single(places).Width);
+    }
+
+    [Fact]
+    public void Flow_of_nothing_is_zero_lines()
+    {
+        var (places, lines) = LinkChip.Flow(Array.Empty<float>(), 200f, 4f);
+        Assert.Empty(places);
+        Assert.Equal(0, lines);
+    }
+
+    [Fact]
+    public void Block_height_counts_lines_gaps_and_the_waiting_subtitle_only_when_waiting()
+    {
+        var chipH = 20f;
+        var gap = 4f;
+        var sub = 14f;
+        Assert.Equal(0f, LinkChip.BlockHeight(0, chipH, gap, sub, true));
+        Assert.Equal(20f, LinkChip.BlockHeight(1, chipH, gap, sub, false));
+        Assert.Equal(44f, LinkChip.BlockHeight(2, chipH, gap, sub, false));
+        // Waiting adds the subtitle line plus one gap (20 + 4 + 14).
+        Assert.Equal(20f + 4f + 14f, LinkChip.BlockHeight(1, chipH, gap, sub, true));
+    }
+
+    [Fact]
+    public void Waiting_subtitle_and_queued_label_are_pinned_strings()
+    {
+        Assert.Equal("Waiting for Wardrobe", LinkChip.WaitingSubtitle);
+        Assert.Equal("Queued", LinkChip.QueuedLabel);
+    }
+}

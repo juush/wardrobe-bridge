@@ -101,6 +101,8 @@
     <!-- Tablet -> app marketplace link queue + app-alive heartbeat. Pure BCL. -->
     <Compile Include="../WardrobeBridge/Security/PendingLinkQueue.cs" Link="PendingLinkQueue.cs" />
     <Compile Include="../WardrobeBridge/Security/AppHeartbeat.cs" Link="AppHeartbeat.cs" />
+    <!-- Messenger link chips: host+path snippet + flow layout + block height. Pure. -->
+    <Compile Include="../WardrobeBridge/Security/LinkChip.cs" Link="LinkChip.cs" />
   </ItemGroup>
 
 </Project>
