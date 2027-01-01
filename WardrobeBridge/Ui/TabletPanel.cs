@@ -562,7 +562,13 @@ public sealed class TabletPanel : IUiPanel
             TabletChrome.PushColors();
             try
             {
-                TabletChrome.BeginScreen("tablet-screen", baseSize, out contentPos, out contentSize, wallpaperBg, 0f, statusH, tile: _screen != Screen.Home);
+            // The app window card is painted on THIS list (the shell's), not the screen child's:
+            // the child is clipped to the padded content rect, which discards the card's ±3px
+            // overhang, the outline's outward half and the +4px shadow entirely (the "no
+            // outline visible on any app" regression). Commands appended here render after the
+            // wallpaper but BEFORE the child content, so the card fill sits behind the app UI.
+            var shellDl = ImGui.GetWindowDrawList();
+            TabletChrome.BeginScreen("tablet-screen", baseSize, out contentPos, out contentSize, wallpaperBg, 0f, statusH, tile: _screen != Screen.Home);
                 // The screen's own content rect: BeginAppContent below rewrites contentPos/contentSize
                 // to the app's padded child area, so the shell (status bar, nav bar) must keep these.
                 (screenPos, screenSize) = (contentPos, contentSize);
@@ -576,7 +582,7 @@ public sealed class TabletPanel : IUiPanel
                 var animMax = default(Vector2);
                 if (hasAppWin)
                 {
-                    var appDl = ImGui.GetWindowDrawList();
+                    var appDl = shellDl;
                     var winMin = new Vector2(contentPos.X - 3f, contentPos.Y - 3f);
                     var winMax = contentPos + contentSize + new Vector2(3f, 3f);
                     var openT = _appOpenT;
@@ -611,10 +617,11 @@ public sealed class TabletPanel : IUiPanel
                     var appOutline = TabletChrome.OutlineFor();
                     appDl.AddRect(animMin, animMax, ImGui.ColorConvertFloat4ToU32(appOutline.Hairline), radiusPx, ImDrawFlags.RoundCornersAll, 3f * scale);
                     appDl.AddRect(animMin, animMax, ImGui.ColorConvertFloat4ToU32(appOutline.Stroke), radiusPx, ImDrawFlags.RoundCornersAll, 1.5f * scale);
-                    // Clip the app content to the animated window while it is still small: the
-                    // child's own clip (BeginAppContent) uses this rect, so the app UI is cut to
-                    // the growing/shrinking card instead of staying full-size underneath it.
-                    ImGui.PushClipRect(new Vector2(MathF.Max(winMin.X, animMin.X), MathF.Max(winMin.Y, animMin.Y)), new Vector2(MathF.Min(winMax.X, animMax.X), MathF.Min(winMax.Y, animMax.Y)), true);
+                    // NOTE: no outer clip is pushed for the animation here. The app content is
+                    // bounded to the animating rect by the explicit clipMin/clipMax handed to
+                    // BeginAppContent (a push on the INNER child's stack); an outer ImGui.PushClipRect
+                    // on this child would leak (it was never popped) and would also clip the card's
+                    // own outline strokes on this list to the animating rect mid-zoom.
                     appWinMin = winMin;
                     appWinMax = winMax;
                     appWinRadius = 14f * scale;
