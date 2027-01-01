@@ -236,6 +236,12 @@ public sealed class Configuration : IPluginConfiguration
     /// <summary>Show the tablet clock in 24-hour format (off = 12-hour with AM/PM).</summary>
     public bool TabletClock24Hour { get; set; } = true;
 
+    /// <summary>The global "Reduced motion" accessibility switch (Settings → Accessibility):
+    /// false by default. On, every animation in the tablet, the phone and the floating panels
+    /// snaps to its end state instead of easing/sliding/zooming (see Security/ReducedMotionPolicy,
+    /// which the shell publishes every frame). Additive optional field for old configs.</summary>
+    public bool ReducedMotion { get; set; } = Security.ReducedMotionPolicy.DefaultEnabled;
+
     /// <summary>The tablet Messenger feature (the Messages app, its home tile, the popped-out
     /// chats and the new-message popup). True by default; the Settings switch is an opt-out that
     /// hides the tile, closes an open Messages screen and stops all message polling/sending.</summary>

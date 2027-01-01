@@ -86,6 +86,10 @@
     <Compile Include="../WardrobeBridge/Ui/MessagesHeaderProvider.cs" Link="MessagesHeaderProvider.cs" />
     <!-- Clock time formatting: single 12/24-hour rule shared by the bar, mini device and apps. Pure. -->
     <Compile Include="../WardrobeBridge/Security/ClockFormat.cs" Link="ClockFormat.cs" />
+    <!-- Global "Reduced motion" preference: the snap/keep rule every animation consumer uses. Pure. -->
+    <Compile Include="../WardrobeBridge/Security/ReducedMotionPolicy.cs" Link="ReducedMotionPolicy.cs" />
+    <!-- Friend picker cache policy + friend filtering: TTL, empty-read retry, online-first order. Pure. -->
+    <Compile Include="../WardrobeBridge/Security/FriendListCache.cs" Link="FriendListCache.cs" />
   </ItemGroup>
 
 </Project>

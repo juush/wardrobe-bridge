@@ -54,6 +54,10 @@ public sealed class Plugin : IDalamudPlugin
         // The user's Settings "Font" pick (null = default Geist Sans) decides the tablet font;
         // a pick wins over the app's font sync (Security/TabletFontPolicy.cs).
         Ui.TabletFont.UserPick = _configuration.TabletFontFamily;
+        // The global "Reduced motion" preference (Settings → Accessibility) is a static the
+        // whole UI reads; seed it from the stored config at startup so the first frames (before
+        // the tablet's first Draw publishes it) already honour it.
+        Security.ReducedMotionPolicy.Enabled = _configuration.ReducedMotion;
         // Build a base tablet font so the tablet and the messenger's emoji work before/without
         // the desktop app syncing a font: Geist Sans by default, Dalamud default + emoji merge
         // when the user picked Legacy.

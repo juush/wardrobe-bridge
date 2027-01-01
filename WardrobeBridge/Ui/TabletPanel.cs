@@ -220,10 +220,11 @@ public sealed class TabletPanel : IUiPanel
     /// <summary>Monotonic milliseconds (only differences are used, so the epoch is irrelevant).</summary>
     private static double NowMs() => System.Diagnostics.Stopwatch.GetTimestamp() * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
 
-    /// <summary>True when the user prefers reduced motion. There is no config switch today; the
-    /// codebase honours the preference the way RadioScreen does (short fade only, no motion), so
-    /// this is the single place a future preference would hook in.</summary>
-    private static bool ReducedMotion => false;
+    /// <summary>True when the user prefers reduced motion: the global Settings → Accessibility
+    /// switch (Configuration.ReducedMotion), read live from Security/ReducedMotionPolicy.Enabled
+    /// — the shell publishes the stored value into that static every frame. Every animation
+    /// consumer in the shell and the app screens honours it (snaps, never eases).</summary>
+    private static bool ReducedMotion => ReducedMotionPolicy.Enabled;
 
     /// <summary>The device's full rect for the current shape/scale: where the default open
     /// position (centred) is derived from. Used to seed a grow-from-closed's small start rect and
@@ -736,6 +737,10 @@ public sealed class TabletPanel : IUiPanel
 
                 // Notification/status bar across the top of the screen (Pixel-style).
                 StatusBar.Use24Hour = _config.TabletClock24Hour;
+                // The global "Reduced motion" preference is published every frame so every UI
+                // class (StatusBar, the app screens, the pop-outs) reads one static without a
+                // config dependency — the same sync pattern as Use24Hour above.
+                ReducedMotionPolicy.Enabled = _config.ReducedMotion;
                 // The centre pill names the open app (lowercase); empty on the home screen.
                 StatusBar.AppLabel =
                     _screen == Screen.Folders || _screen == Screen.Mods || _screen == Screen.Detail ? "penumbra"
@@ -1485,6 +1490,17 @@ public sealed class TabletPanel : IUiPanel
         TabletFont.SetUserFont(choice);
     }
 
+    /// <summary>The Settings "Reduced motion" switch changed: persist the global preference and
+    /// publish it to the static every UI class reads (Security/ReducedMotionPolicy.Enabled). The
+    /// shell re-publishes from the config every frame too, so a config edit picked up on load
+    /// behaves the same as a flip here.</summary>
+    private void SetReducedMotion(bool enabled)
+    {
+        _config.ReducedMotion = enabled;
+        _config.Save(Plugin.PluginInterface);
+        ReducedMotionPolicy.Enabled = enabled;
+    }
+
     /// <summary>The Settings "Messaging" switch changed: hide the tile (or bring it back) and close
     /// an open Messages screen / float. Saves through the standard config save.</summary>
     private void SetMessagingEnabled(bool enabled)
@@ -1813,6 +1829,34 @@ public sealed class TabletPanel : IUiPanel
             _config.Save(Plugin.PluginInterface);
         }
         y += clockCardH + 26f * scale;
+
+        // --- Section: Accessibility ---
+        // The global "Reduced motion" switch (Configuration.ReducedMotion). On, EVERY animation
+        // in the tablet, the phone and the floating panels snaps to its end state instead of
+        // easing/sliding/zooming (Security/ReducedMotionPolicy.Enabled, published by the shell
+        // every frame; the consumers read that static). Styled like the Clock/Messaging rows:
+        // one card, title + muted subtitle, TabletChrome.Toggle on the right.
+        y = DrawSettingsSection(dl, "Accessibility", x, y, w, scale);
+        var rmRowH = 56f * scale;
+        var rmCardH = rmRowH + 8f * scale;
+        dl.AddRectFilled(new Vector2(x, y), new Vector2(x + w, y + rmCardH), TabletChrome.GuiColor(TabletChrome.Surface), 16f * scale);
+        ImGui.SetCursorScreenPos(new Vector2(x + 8f * scale, y + 4f * scale));
+        var rmHit = ImGui.InvisibleButton("##settings-reduced-motion", new Vector2(w - 16f * scale, rmRowH));
+        if (ImGui.IsItemHovered())
+            dl.AddRectFilled(new Vector2(x + 8f * scale, y + 4f * scale), new Vector2(x + w - 8f * scale, y + 4f * scale + rmRowH), TabletChrome.GuiColor(TabletChrome.RowHover), 12f * scale);
+        dl.AddText(new Vector2(x + 24f * scale, y + 4f * scale + 10f * scale), TabletChrome.GuiColor(TabletChrome.Text), "Reduced motion");
+        var rmSub = ReducedMotionPolicy.Subtitle(_config.ReducedMotion);
+        var rmSubMaxW = w - 24f * scale - 44f * scale;
+        while (rmSub.Length > 4 && ImGui.CalcTextSize(rmSub).X > rmSubMaxW)
+            rmSub = rmSub[..^4] + "...";
+        dl.AddText(new Vector2(x + 24f * scale, y + 4f * scale + 32f * scale), TabletChrome.GuiColor(TabletChrome.Muted), rmSub);
+        var rmLh = ImGui.GetTextLineHeight();
+        ImGui.SetCursorScreenPos(new Vector2(x + w - 92f * scale, y + 4f * scale + (rmRowH - rmLh) * 0.5f));
+        if (TabletChrome.Toggle("##settings-reduced-motion-toggle", _config.ReducedMotion))
+            SetReducedMotion(!_config.ReducedMotion);
+        if (rmHit)
+            SetReducedMotion(!_config.ReducedMotion);
+        y += rmCardH + 26f * scale;
 
         // --- Section: Features ---
         // Master switch for the tablet's messenger: off hides the Messages tile, blocks the app
