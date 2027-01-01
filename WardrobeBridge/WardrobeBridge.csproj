@@ -10,11 +10,19 @@
     <RootNamespace>WardrobeBridge</RootNamespace>
     <Authors>Wardrobe</Authors>
     <Description>Local HTTP bridge between the Wardrobe desktop app and Penumbra.</Description>
+    <!-- ImageSharp 3.1.12 is flagged by NuGet's audit for advisories in codecs/paths we never
+         reach (TIFF encoder/decoder, histogram equalisation, ICC): the plugin only calls the
+         WebP decoder. 3.2+ requires a paid Six Labors licence key at build time. -->
+    <NoWarn>$(NoWarn);NU1902;NU1903</NoWarn>
   </PropertyGroup>
 
   <ItemGroup>
     <PackageReference Include="Glamourer.Api" Version="2.8.2" />
     <PackageReference Include="Penumbra.Api" Version="5.19.2" />
+    <!-- WebP decode for remote tablet pictures/avatars (Security/WebpDecoder.cs): Dalamud's
+         texture loader cannot decode WebP and the desktop app uploads WebP for PNG/WebP
+         sources, so the tablet decodes those itself. Pure managed, no extra dependencies. -->
+    <PackageReference Include="SixLabors.ImageSharp" Version="3.1.12" />
   </ItemGroup>
 
   <ItemGroup>

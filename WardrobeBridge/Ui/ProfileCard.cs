@@ -13,49 +13,16 @@ namespace WardrobeBridge.Ui;
 /// </summary>
 internal sealed class ProfileCard
 {
-    private readonly ITextureProvider _textures;
-    private readonly IPluginLog _log;
     private readonly System.Net.Http.HttpClient _http = WardrobeBridge.Security.RemoteFetch.NewClient(TimeSpan.FromSeconds(15));
-    private readonly Dictionary<string, ISharedImmediateTexture?> _avatarCache = new(StringComparer.Ordinal);
-    private readonly HashSet<string> _failedAvatars = new(StringComparer.Ordinal);
+    /// <summary>The card's avatar picture, downloaded once and cached by URL.</summary>
+    private readonly RemoteImages _images;
 
     public ProfileCard(ITextureProvider textures, IPluginLog log)
     {
-        _textures = textures;
-        _log = log;
+        _images = new RemoteImages(textures, log, _http, "wardrobe-profiles", "[Profile]");
     }
 
-    private ISharedImmediateTexture? AvatarFor(string url)
-    {
-        if (string.IsNullOrWhiteSpace(url)) return null;
-        if (_avatarCache.TryGetValue(url, out var cached)) return cached;
-        if (_failedAvatars.Contains(url)) return null;
-        _avatarCache[url] = null;
-        try
-        {
-            var dir = Path.Combine(Path.GetTempPath(), "wardrobe-profiles");
-            Directory.CreateDirectory(dir);
-            var hash = Convert.ToHexString(System.Security.Cryptography.SHA1.HashData(System.Text.Encoding.UTF8.GetBytes(url))).ToLowerInvariant();
-            var ext = Path.GetExtension(new Uri(url).AbsolutePath);
-            if (string.IsNullOrEmpty(ext) || ext.Length > 5) ext = ".img";
-            var file = Path.Combine(dir, hash + ext);
-            if (!File.Exists(file) || new FileInfo(file).Length == 0)
-            {
-                var bytes = WardrobeBridge.Security.RemoteFetch.TryGetBytes(_http, url, WardrobeBridge.Security.UrlValidator.DownloadKind.Image, out var err);
-                if (bytes is null) throw new InvalidOperationException("avatar download rejected: " + err);
-                File.WriteAllBytes(file, bytes);
-            }
-            var tex = _textures.GetFromFile(file);
-            _avatarCache[url] = tex;
-            return tex;
-        }
-        catch (Exception e)
-        {
-            _failedAvatars.Add(url);
-            _log.Debug(e, "[Profile] could not load avatar");
-            return null;
-        }
-    }
+    private Dalamud.Interface.Textures.TextureWraps.IDalamudTextureWrap? AvatarFor(string url) => _images.Get(url);
 
     /// <summary>Draws the profile card over the tablet screen. Call after the app screen is drawn.</summary>
     public void Draw(Vector2 screenPos, Vector2 screenSize, float scale)
@@ -216,7 +183,7 @@ internal sealed class ProfileCard
             void BlockAvatar()
             {
                 var avatarX = cardMin.X + (cardW - avatarS) * 0.5f;
-                var avTex = AvatarFor(profile.AvatarUrl)?.GetWrapOrDefault();
+                var avTex = AvatarFor(profile.AvatarUrl);
                 var avatarCentre = new Vector2(avatarX + avatarS * 0.5f, y + avatarS * 0.5f);
                 if (avTex is not null && avTex.Width > 0 && avTex.Height > 0)
                 {

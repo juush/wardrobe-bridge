@@ -51,7 +51,6 @@ internal static class AetherLensFeed
 /// </summary>
 internal sealed class AetherLensScreen
 {
-    private readonly ITextureProvider _textures;
     private readonly IPluginLog _log;
     private readonly System.Net.Http.HttpClient _http = WardrobeBridge.Security.RemoteFetch.NewClient(TimeSpan.FromSeconds(15));
 
@@ -60,17 +59,18 @@ internal sealed class AetherLensScreen
     private DateTime _lastPull = DateTime.MinValue;
     private readonly Configuration _config;
 
-    private readonly Dictionary<string, ISharedImmediateTexture?> _texturesByUrl = new(StringComparer.Ordinal);
-    private readonly HashSet<string> _failed = new(StringComparer.Ordinal);
+    /// <summary>Post pictures and author avatars, downloaded once and cached by URL.</summary>
+    private readonly RemoteImages _images;
+
     private string? _openPostId;
     private string? _hoverPostId;
     private string _commentDraft = string.Empty;
 
     public AetherLensScreen(ITextureProvider textures, IPluginLog log, Configuration config)
     {
-        _textures = textures;
         _log = log;
         _config = config;
+        _images = new RemoteImages(textures, log, _http, "wardrobe-aetherlens", "[AetherLens]");
     }
 
     public bool IsOpenPost => _openPostId is not null;
@@ -81,41 +81,10 @@ internal sealed class AetherLensScreen
         _commentDraft = string.Empty;
     }
 
-    /// <summary>Downloads (once) a local file for the remote image URL and returns it as a texture.</summary>
-    private ISharedImmediateTexture? ImageFor(string url)
-    {
-        if (string.IsNullOrWhiteSpace(url)) return null;
-        if (_texturesByUrl.TryGetValue(url, out var cached)) return cached;
-        if (_failed.Contains(url)) return null;
-        _texturesByUrl[url] = null; // mark in-flight
-
-        try
-        {
-            var dir = Path.Combine(Path.GetTempPath(), "wardrobe-aetherlens");
-            Directory.CreateDirectory(dir);
-            var hash = Convert.ToHexString(System.Security.Cryptography.SHA1.HashData(System.Text.Encoding.UTF8.GetBytes(url))).ToLowerInvariant();
-            var ext = Path.GetExtension(new Uri(url).AbsolutePath);
-            if (string.IsNullOrEmpty(ext) || ext.Length > 5) ext = ".img";
-            var file = Path.Combine(dir, hash + ext);
-            if (!File.Exists(file) || new FileInfo(file).Length == 0)
-            {
-                var bytes = WardrobeBridge.Security.RemoteFetch.TryGetBytes(_http, url, WardrobeBridge.Security.UrlValidator.DownloadKind.Image, out var err);
-                if (bytes is null) throw new InvalidOperationException("image download rejected: " + err);
-                File.WriteAllBytes(file, bytes);
-            }
-            var tex = _textures.GetFromFile(file);
-            _texturesByUrl[url] = tex;
-            return tex;
-        }
-        catch (Exception e)
-        {
-            _failed.Add(url);
-            _log.Debug(e, $"[AetherLens] could not load image {url}");
-            return null;
-        }
-    }
-
-    /// <summary>Fallback: GET /aetherlens/feed from the bridge (the app also pushes the same data).</summary>
+    /// <summary>Fallback: GET /aetherlens/feed from the bridge (the app also pushes the same data).
+    /// The bridge serializes AetherLensPost with Newtonsoft's default names (PascalCase) while the
+    /// notify payload is snake_case, so property names are compared normalised (case and
+    /// underscores ignored) to accept either shape.</summary>
     private void PullFeedFromBridge()
     {
         try
@@ -123,19 +92,21 @@ internal sealed class AetherLensScreen
             var port = _config.Port;
             var resp = _http.GetStringAsync($"http://127.0.0.1:{port}/aetherlens/feed").GetAwaiter().GetResult();
             var json = System.Text.Json.JsonDocument.Parse(resp);
-            if (!json.RootElement.TryGetProperty("posts", out var arr) || arr.ValueKind != System.Text.Json.JsonValueKind.Array) return;
+            if (Prop(json.RootElement, "posts") is not { } arr || arr.ValueKind != System.Text.Json.JsonValueKind.Array) return;
             var posts = new List<AetherLensPost>();
             foreach (var item in arr.EnumerateArray())
             {
-                DateTime.TryParse(item.TryGetProperty("created_at", out var c) ? c.GetString() : null, out var created);
+                DateTime.TryParse(Str(item, "created_at"), out var created);
                 posts.Add(new AetherLensPost
                 {
-                    Id = item.TryGetProperty("id", out var id) ? id.GetString() ?? "" : "",
-                    Body = item.TryGetProperty("body", out var b) ? b.GetString() ?? "" : "",
-                    StoreName = item.TryGetProperty("store_name", out var sn) ? sn.GetString() ?? "" : "",
-                    Username = item.TryGetProperty("username", out var un) ? un.GetString() ?? "" : "",
-                    DisplayName = item.TryGetProperty("display_name", out var dn) ? dn.GetString() ?? "" : "",
-                    ImageUrl = item.TryGetProperty("image_url", out var iu) ? iu.GetString() ?? "" : "",
+                    Id = Str(item, "id"),
+                    AuthorId = Str(item, "author_id"),
+                    Body = Str(item, "body"),
+                    StoreName = Str(item, "store_name"),
+                    Username = Str(item, "username"),
+                    DisplayName = Str(item, "display_name"),
+                    ImageUrl = Str(item, "image_url"),
+                    AvatarUrl = Str(item, "avatar_url"),
                     CreatedAt = created == default ? DateTime.UtcNow : created.ToUniversalTime(),
                 });
             }
@@ -146,6 +117,22 @@ internal sealed class AetherLensScreen
             // bridge not reachable; the pushed feed will show up when the app sends it
         }
     }
+
+    private static string NormalizeName(string name) => name.Replace("_", "").ToLowerInvariant();
+
+    /// <summary>The property named <paramref name="name"/> (snake_case) on any casing/spelling of
+    /// the same name (camelCase, PascalCase), or null when absent.</summary>
+    private static System.Text.Json.JsonElement? Prop(System.Text.Json.JsonElement obj, string name)
+    {
+        if (obj.ValueKind != System.Text.Json.JsonValueKind.Object) return null;
+        var wanted = NormalizeName(name);
+        foreach (var p in obj.EnumerateObject())
+            if (NormalizeName(p.Name) == wanted) return p.Value;
+        return null;
+    }
+
+    private static string Str(System.Text.Json.JsonElement obj, string name)
+        => Prop(obj, name) is { ValueKind: System.Text.Json.JsonValueKind.String } v ? v.GetString() ?? "" : "";
 
     private static string AuthorOf(AetherLensPost p)
     {
@@ -159,9 +146,8 @@ internal sealed class AetherLensScreen
     /// is never squished; the clip rect keeps it inside the box with the given corner radius.
     /// Falls back to a placeholder rect when the texture is missing.
     /// </summary>
-    private static void DrawImageCover(ImDrawListPtr dl, ISharedImmediateTexture? tex, Vector2 min, Vector2 max, float rounding)
+    private static void DrawImageCover(ImDrawListPtr dl, Dalamud.Interface.Textures.TextureWraps.IDalamudTextureWrap? wrap, Vector2 min, Vector2 max, float rounding)
     {
-        var wrap = tex?.GetWrapOrDefault();
         if (wrap is null || wrap.Width <= 0 || wrap.Height <= 0)
         {
             dl.AddRectFilled(min, max, TabletChrome.GuiColor(TabletChrome.Track), rounding);
@@ -263,7 +249,7 @@ internal sealed class AetherLensScreen
             // caption overlaid at the bottom on a scrim so text never fights a bright image.
             var hovered = _hoverPostId == p.Id;
             dl.PushClipRect(cardMin, cardMax, true);
-            DrawImageCover(dl, ImageFor(p.ImageUrl), cardMin, cardMax, cardRadius);
+            DrawImageCover(dl, _images.Get(p.ImageUrl), cardMin, cardMax, cardRadius);
             // Top scrim: a short fade behind the author row so the name stays readable on a
             // bright image header; the media itself is untouched everywhere else.
             dl.AddRectFilled(cardMin, new Vector2(cardMax.X, cardMin.Y + rowH), 0x4D000000u, cardRadius, ImDrawFlags.RoundCornersTop);
@@ -278,20 +264,24 @@ internal sealed class AetherLensScreen
             if (hovered)
                 dl.AddRectFilled(cardMin, cardMax, TabletChrome.GuiColor(TabletChrome.WithAlpha(TabletChrome.Text, 0.06f)), cardRadius);
 
-            // Author row overlaid at the top: avatar (real profile picture when the app sent one,
-            // accent dot otherwise), name, age on the right.
+            // Author row overlaid at the top: avatar (the author's profile picture when the app
+            // sent one, an accent disc with the name's initial otherwise), name, age on the right.
+            var lineH = ImGui.GetTextLineHeight();
+            var author = AuthorOf(p);
             var ap = new Vector2(cardMin.X + 10f * scale, cardMin.Y + (rowH - avatarS) * 0.5f);
-            var avTex = ImageFor(p.AvatarUrl)?.GetWrapOrDefault();
+            var avatarCentre = ap + new Vector2(avatarS, avatarS) * 0.5f;
+            var avTex = _images.Get(p.AvatarUrl);
             if (avTex is not null && avTex.Width > 0 && avTex.Height > 0)
             {
-                DrawImageCover(dl, ImageFor(p.AvatarUrl), ap, ap + new Vector2(avatarS, avatarS), avatarS * 0.5f);
+                DrawImageCover(dl, avTex, ap, ap + new Vector2(avatarS, avatarS), avatarS * 0.5f);
             }
             else
             {
-                dl.AddCircleFilled(ap + new Vector2(avatarS, avatarS) * 0.5f, avatarS * 0.5f, TabletChrome.GuiColor(TabletChrome.Accent));
+                dl.AddCircleFilled(avatarCentre, avatarS * 0.5f, TabletChrome.GuiColor(TabletChrome.Accent));
+                var initial = string.IsNullOrEmpty(author) ? "?" : author[..1].ToUpperInvariant();
+                var iw = ImGui.CalcTextSize(initial).X;
+                dl.AddText(avatarCentre - new Vector2(iw * 0.5f, lineH * 0.5f), TabletChrome.GuiColor(TabletChrome.Text), initial);
             }
-            var lineH = ImGui.GetTextLineHeight();
-            var author = AuthorOf(p);
             var authorNameW = ImGui.CalcTextSize(author).X;
             dl.AddText(new Vector2(ap.X + avatarS + 8f * scale, cardMin.Y + (rowH - lineH) * 0.5f), TabletChrome.GuiColor(TabletChrome.Text), author);
             var date = p.CreatedAt.ToLocalTime().ToString("MMM d");
@@ -430,7 +420,7 @@ internal sealed class AetherLensScreen
         var leftX = panePos.X + panePad;
         var imgMin = new Vector2(leftX, panePos.Y + panePad);
         var imgMax = imgMin + new Vector2(imgW, imgH);
-        DrawImageCover(ldl, ImageFor(post.ImageUrl), imgMin, imgMax, 12f * scale);
+        DrawImageCover(ldl, _images.Get(post.ImageUrl), imgMin, imgMax, 12f * scale);
         ImGui.Dummy(new Vector2(imgW, imgH));
 
         ImGui.SetCursorScreenPos(new Vector2(leftX, panePos.Y + panePad + imgH + 4f * scale));

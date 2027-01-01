@@ -214,8 +214,8 @@ internal sealed class KupoScreen
     private readonly IPluginLog _log;
     private readonly System.Net.Http.HttpClient _http = WardrobeBridge.Security.RemoteFetch.NewClient(TimeSpan.FromSeconds(15));
     private readonly Configuration _config;
-    private readonly Dictionary<string, ISharedImmediateTexture?> _avatarCache = new(StringComparer.Ordinal);
-    private readonly HashSet<string> _failedAvatars = new(StringComparer.Ordinal);
+    /// <summary>Author avatars, downloaded once and cached by URL.</summary>
+    private readonly RemoteImages _avatars;
     private ISharedImmediateTexture? _likeIcon;
     private bool _likeIconTried;
 
@@ -255,6 +255,7 @@ internal sealed class KupoScreen
         _textures = textures;
         _log = log;
         _config = config;
+        _avatars = new RemoteImages(textures, log, _http, "wardrobe-kupo", "[Kupo]");
     }
 
     // =====================================================================================
@@ -418,7 +419,7 @@ internal sealed class KupoScreen
     /// busy wallpapers, or a Track disc with the author's initial when there is no image.</summary>
     private void DrawAvatar(ImDrawListPtr dl, KupoPost post, string author, Vector2 ap, float avatarS, float scale)
     {
-        var tex = AvatarFor(post.AvatarUrl)?.GetWrapOrDefault();
+        var tex = _avatars.Get(post.AvatarUrl);
         if (tex is not null && tex.Width > 0 && tex.Height > 0)
         {
             var uv = CoverUv(tex.Width, tex.Height);
@@ -458,38 +459,6 @@ internal sealed class KupoScreen
         catch (Exception e)
         {
             _log.Debug(e, "[Kupo] could not load the like icon");
-            return null;
-        }
-    }
-
-    private ISharedImmediateTexture? AvatarFor(string url)
-    {
-        if (string.IsNullOrWhiteSpace(url)) return null;
-        if (_avatarCache.TryGetValue(url, out var cached)) return cached;
-        if (_failedAvatars.Contains(url)) return null;
-        _avatarCache[url] = null;
-        try
-        {
-            var dir = Path.Combine(Path.GetTempPath(), "wardrobe-kupo");
-            Directory.CreateDirectory(dir);
-            var hash = Convert.ToHexString(System.Security.Cryptography.SHA1.HashData(System.Text.Encoding.UTF8.GetBytes(url))).ToLowerInvariant();
-            var ext = Path.GetExtension(new Uri(url).AbsolutePath);
-            if (string.IsNullOrEmpty(ext) || ext.Length > 5) ext = ".img";
-            var file = Path.Combine(dir, hash + ext);
-            if (!File.Exists(file) || new FileInfo(file).Length == 0)
-            {
-                var bytes = WardrobeBridge.Security.RemoteFetch.TryGetBytes(_http, url, WardrobeBridge.Security.UrlValidator.DownloadKind.Image, out var err);
-                if (bytes is null) throw new InvalidOperationException("avatar download rejected: " + err);
-                File.WriteAllBytes(file, bytes);
-            }
-            var tex = _textures.GetFromFile(file);
-            _avatarCache[url] = tex;
-            return tex;
-        }
-        catch (Exception e)
-        {
-            _failedAvatars.Add(url);
-            _log.Debug(e, $"[Kupo] could not load avatar {url}");
             return null;
         }
     }

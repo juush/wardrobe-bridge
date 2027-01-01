@@ -7,12 +7,16 @@
     <IsPackable>false</IsPackable>
     <IsTestProject>true</IsTestProject>
     <RootNamespace>WardrobeBridge.Tests</RootNamespace>
+    <!-- ImageSharp 3.1.12 audit warnings: see the plugin csproj (only the WebP decoder is used). -->
+    <NoWarn>$(NoWarn);NU1902;NU1903</NoWarn>
   </PropertyGroup>
 
   <ItemGroup>
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.1" />
     <PackageReference Include="xunit" Version="2.9.2" />
     <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2" />
+    <!-- The WebP decoder itself uses ImageSharp; the tests drive it directly. -->
+    <PackageReference Include="SixLabors.ImageSharp" Version="3.1.12" />
   </ItemGroup>
 
   <!-- Test the pure helpers without pulling in Dalamud / the plugin SDK. -->
@@ -44,6 +48,8 @@
     <Compile Include="../WardrobeBridge/Security/OutfitStore.cs" Link="OutfitStore.cs" />
     <Compile Include="../WardrobeBridge/Security/WhatsNew.cs" Link="WhatsNew.cs" />
     <Compile Include="../WardrobeBridge/Security/MessagingGate.cs" Link="MessagingGate.cs" />
+    <!-- Tablet remote images: WebP decode (ImageSharp) for post pictures and avatars. Pure. -->
+    <Compile Include="../WardrobeBridge/Security/WebpDecoder.cs" Link="WebpDecoder.cs" />
   </ItemGroup>
 
 </Project>
