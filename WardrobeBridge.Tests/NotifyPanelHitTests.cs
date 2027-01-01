@@ -204,20 +204,20 @@ public class NotifyPanelHitTests
     [Fact]
     public void The_docked_rect_is_the_panels_rest_geometry()
     {
-        // Full screen height, docked to the right edge, ~1/4 screen wide (min 180*scale), inset
-        // 6*scale from the right — the same numbers StatusBar.DrawNotificationsPanel eases to.
+        // Full screen height, docked FLUSH to the right edge (no inset), ~1/4 screen wide
+        // (min 180*scale) — the same numbers StatusBar.DrawNotificationsPanel eases to.
         var min = new Vector2(20f, 30f);
         var max = new Vector2(980f, 700f); // 960 wide
         var (dMin, dMax) = NotifyPanelHit.DockedRect(hasBounds: true, min, max, width: 900f, scale: 1f);
-        Assert.Equal(980f - 240f - 6f, dMin.X, 3);
+        Assert.Equal(980f - 240f, dMin.X, 3);
         Assert.Equal(min.Y, dMin.Y, 3);
         Assert.Equal(max.X, dMax.X, 3);
         Assert.Equal(max.Y, dMax.Y, 3);
         // Narrow screens: the 180*scale floor wins over the 25% width.
         var (nMin, _) = NotifyPanelHit.DockedRect(true, new Vector2(0f, 0f), new Vector2(400f, 600f), 400f, 1f);
-        Assert.Equal(400f - 180f - 6f, nMin.X, 3);
+        Assert.Equal(400f - 180f, nMin.X, 3);
         // No bounds: falls back to the passed width for the 25% measure (max(180*scale, 25%)).
         var (uMin, _) = NotifyPanelHit.DockedRect(false, new Vector2(0f, 0f), new Vector2(0f, 0f), 800f, 2f);
-        Assert.Equal(0f - 360f - 12f, uMin.X, 3);
+        Assert.Equal(0f - 360f, uMin.X, 3);
     }
 }

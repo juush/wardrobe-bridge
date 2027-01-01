@@ -119,8 +119,8 @@ public static class NotifyPanelHit
 
     /// <summary>
     /// Where the notifications panel DOCKS: the full screen height at the screen's right edge,
-    /// ~1/4 of the screen width (at least 180 units), inset 6 units from the right edge — the
-    /// same numbers <see cref="StatusBar.DrawNotificationsPanel"/> eases the panel to. The shell
+    /// ~1/4 of the screen width (at least 180 units), FLUSH against the screen's right edge —
+    /// the same numbers <see cref="StatusBar.DrawNotificationsPanel"/> eases the panel to. The shell
     /// computes its "click outside the app window closes the app" test BEFORE the bar draws in
     /// the frame, so this deterministic docked rect (not the animated mid-slide one) is the
     /// stable safe zone it subtracts while the panel is open.
@@ -130,7 +130,7 @@ public static class NotifyPanelHit
     {
         var screenW = hasBounds ? boundsMax.X - boundsMin.X : width;
         var panelW = MathF.Max(180f * scale, screenW * 0.25f);
-        var restMinX = boundsMax.X - panelW - 6f * scale;
+        var restMinX = boundsMax.X - panelW;
         return (new Vector2(restMinX, boundsMin.Y), new Vector2(boundsMax.X, boundsMax.Y));
     }
 
