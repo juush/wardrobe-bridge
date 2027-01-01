@@ -983,7 +983,11 @@ internal sealed class MessagesScreen
         // full-width input (Enter sends), the emoji toggle nested INSIDE the box at its right
         // edge (submitted after the input so the button wins hover in its corner), no send
         // pill — the input's hint doubles as the send affordance ("Write a message... ↵").
-        var compY = pos.Y + size.Y - inputH - compLift;
+        // IN-TABLET ONLY: the composer sits 4px higher than the card's bottom inset puts it —
+        // the user wants breathing room between the input and the card edge (the popped-out
+        // window's composer is NOT shifted; its own bottom padding already reads right).
+        var composerShiftUp = IsPoppedOut?.Invoke(peer) == true ? 0f : 4f * scale;
+        var compY = pos.Y + size.Y - inputH - compLift - composerShiftUp;
         var emojiW = inputH;
         var inputW = size.X - 4f * scale;
         ImGui.SetCursorScreenPos(new Vector2(pos.X + 2f * scale, compY));
