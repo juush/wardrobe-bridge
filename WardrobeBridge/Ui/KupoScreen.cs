@@ -226,6 +226,12 @@ internal sealed class KupoScreen
     private readonly Dictionary<string, float> _rowHoverT = new(StringComparer.Ordinal);   // hover wash 0..1
     private readonly Dictionary<string, float> _likePulseT = new(StringComparer.Ordinal);  // heart pulse 0..1
 
+    // Last-pruned feed array identities: steady frames (same three references) skip the
+    // rebuild entirely — see PruneFeedState.
+    private KupoPost[]? _prunedFollowing;
+    private KupoPost[]? _prunedCommunity;
+    private KupoPost[]? _prunedTrending;
+
     private int _tab; // 0 = Following, 1 = Community, 2 = Trending
     private float _underlineT; // underline slide travel timer 0..1 between _underlineFrom and _tab
     private float _underlineFrom; // tab-index the underline is sliding FROM
@@ -344,9 +350,19 @@ internal sealed class KupoScreen
     }
 
     /// <summary>Drops the per-post animation state for posts that are no longer in any feed tab
-    /// (keeps the dictionaries bounded as the app pushes fresh feeds).</summary>
+    /// (keeps the dictionaries bounded as the app pushes fresh feeds). Gated on feed-array
+    /// identity: the feed setters publish fresh immutable arrays, so identical references mean
+    /// identical ids — the per-frame HashSet rebuild is skipped on steady frames.</summary>
     private void PruneFeedState(KupoPost[] following, KupoPost[] community, KupoPost[] trending)
     {
+        if (ReferenceEquals(following, _prunedFollowing)
+            && ReferenceEquals(community, _prunedCommunity)
+            && ReferenceEquals(trending, _prunedTrending))
+            return;
+        _prunedFollowing = following;
+        _prunedCommunity = community;
+        _prunedTrending = trending;
+
         var live = new HashSet<string>(StringComparer.Ordinal);
         foreach (var list in new[] { following, community, trending })
             foreach (var p in list) live.Add(p.Id);
