@@ -260,7 +260,16 @@ internal sealed class StatusBar
             }
         }
 
-        // Right: chips from providers, laid out right-to-left.
+        // Right: chips from providers, laid out right-to-left. The rightmost chip's gap to the
+        // screen's right edge mirrors the clock pill's gap to the screen's left edge — the bar's
+        // origin carries ScreenContentInset.X (10) which the clock inherits (its left gap reads
+        // 10 + 6*scale), so the chip row must end at boundsMax minus the SAME compound inset;
+        // starting at pos.X + width - 6*scale would push the chips past the screen edge (the
+        // bar's width spans the full screen but its origin is inset) — asymmetric against the
+        // tablet frame (user request: chip right gap == clock left gap).
+        var chipRightX = hasBounds
+            ? boundsMax.X - TabletChrome.ScreenContentInset.X - 6f * scale
+            : pos.X + width - 6f * scale;
         var items = new List<StatusItem>();
         foreach (var p in _providers)
         {
@@ -272,7 +281,7 @@ internal sealed class StatusBar
             catch { /* a bad provider must not break the bar */ }
         }
 
-        var x = pos.X + width - 6f * scale;
+        var x = chipRightX;
         var chipH = 25f * scale;
         Vector2 chipMin = default, chipMax = default;
         var haveChip = false;
