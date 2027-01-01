@@ -82,3 +82,68 @@ public sealed class PendingLinkQueue
             _items.Clear();
     }
 }
+
+/// <summary>One "Download with Wardrobe" request from an embed card's button: the marketplace
+/// page URL the card resolves (the app scans it for the archive with the same flow the
+/// browser's Download button uses).</summary>
+public sealed record PendingDownload(string Id, string Url, DateTime RequestedAtUtc);
+
+/// <summary>
+/// Pure in-memory queue of download requests (same contract as <see cref="PendingLinkQueue"/>):
+/// the embed card's button enqueues, the desktop app drains GET /downloads/pending and acks
+/// with POST /downloads/pending/ack. Consecutive-tail dedupe so spamming the button doesn't
+/// stack duplicates; ring-buffer capacity; in-memory (drops on plugin reload — a request is a
+/// nudge, nothing durable).
+/// </summary>
+public sealed class PendingDownloadQueue
+{
+    /// <summary>Max queued requests; the oldest is dropped when a ninth arrives.</summary>
+    public const int Capacity = 8;
+
+    private readonly object _gate = new();
+    private readonly List<PendingDownload> _items = new();
+
+    /// <summary>Queues <paramref name="url"/> (a repeat of the tail returns that entry
+    /// unchanged). Returns null for a blank URL.</summary>
+    public PendingDownload? Enqueue(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url)) return null;
+        lock (_gate)
+        {
+            if (_items.Count > 0 && string.Equals(_items[^1].Url, url, StringComparison.Ordinal))
+                return _items[^1];
+            var entry = new PendingDownload(Guid.NewGuid().ToString("N"), url.Trim(), DateTime.UtcNow);
+            _items.Add(entry);
+            if (_items.Count > Capacity)
+                _items.RemoveRange(0, _items.Count - Capacity);
+            return entry;
+        }
+    }
+
+    /// <summary>Every queued request, oldest first — a COPY (ack removes entries).</summary>
+    public IReadOnlyList<PendingDownload> Snapshot()
+    {
+        lock (_gate)
+            return _items.ToArray();
+    }
+
+    /// <summary>Removes the queue entries with the given ids. Returns true when at least one
+    /// entry was removed.</summary>
+    public bool Ack(IEnumerable<string>? ids)
+    {
+        if (ids is null)
+            return false;
+        var set = new HashSet<string>(ids.Where(i => !string.IsNullOrEmpty(i)), StringComparer.Ordinal);
+        if (set.Count == 0)
+            return false;
+        lock (_gate)
+            return _items.RemoveAll(p => set.Contains(p.Id)) > 0;
+    }
+
+    /// <summary>Drops everything (test reset / plugin dispose).</summary>
+    public void Clear()
+    {
+        lock (_gate)
+            _items.Clear();
+    }
+}

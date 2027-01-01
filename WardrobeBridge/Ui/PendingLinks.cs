@@ -16,6 +16,7 @@ namespace WardrobeBridge.Ui;
 internal static class PendingLinks
 {
     private static readonly PendingLinkQueue Queue = new();
+    private static readonly PendingDownloadQueue Downloads = new();
 
     /// <summary>The wire DTO for GET /links/pending: { links: [ { id, url, shared_at } ] }.</summary>
     internal sealed class PendingLinkDto
@@ -23,6 +24,14 @@ internal static class PendingLinks
         [JsonProperty("id")] public string Id { get; init; } = "";
         [JsonProperty("url")] public string Url { get; init; } = "";
         [JsonProperty("shared_at")] public DateTime SharedAt { get; init; }
+    }
+
+    /// <summary>The wire DTO for GET /downloads/pending: { downloads: [ { id, url, requested_at } ] }.</summary>
+    internal sealed class PendingDownloadDto
+    {
+        [JsonProperty("id")] public string Id { get; init; } = "";
+        [JsonProperty("url")] public string Url { get; init; } = "";
+        [JsonProperty("requested_at")] public DateTime RequestedAt { get; init; }
     }
 
     /// <summary>Queues a clicked link for the app. Returns the entry (its id is what the app
@@ -36,6 +45,21 @@ internal static class PendingLinks
     /// <summary>Removes the acked ids. Returns true when at least one entry was removed.</summary>
     public static bool Ack(IEnumerable<string>? ids) => Queue.Ack(ids);
 
+    /// <summary>Queues a "Download with Wardrobe" request from an embed card's button (deduped
+    /// against the tail; null for a blank URL).</summary>
+    public static PendingDownload? EnqueueDownload(string? url) => Downloads.Enqueue(url);
+
+    /// <summary>The queued download requests as wire DTOs, oldest first — a COPY.</summary>
+    public static PendingDownloadDto[] DownloadSnapshot()
+        => Downloads.Snapshot().Select(p => new PendingDownloadDto { Id = p.Id, Url = p.Url, RequestedAt = p.RequestedAtUtc }).ToArray();
+
+    /// <summary>Removes the acked download-request ids. True when at least one was removed.</summary>
+    public static bool AckDownloads(IEnumerable<string>? ids) => Downloads.Ack(ids);
+
     /// <summary>Test/reset helper.</summary>
-    public static void Clear() => Queue.Clear();
+    public static void Clear()
+    {
+        Queue.Clear();
+        Downloads.Clear();
+    }
 }

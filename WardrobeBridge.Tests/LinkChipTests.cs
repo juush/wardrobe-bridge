@@ -116,4 +116,67 @@ public class LinkChipTests
         Assert.Equal("Waiting for Wardrobe", LinkChip.WaitingSubtitle);
         Assert.Equal("Queued", LinkChip.QueuedLabel);
     }
+
+    // --- Embed card layout ---
+
+    [Fact]
+    public void CardWidth_spans_the_column_up_to_the_design_cap()
+    {
+        // Wide column: the design width wins (scaled) — needs to exceed the scaled cap.
+        Assert.Equal(240f * 2f, LinkChip.CardWidth(500f, 2f));
+        // Narrow column: clamped to the column.
+        Assert.Equal(90f, LinkChip.CardWidth(90f, 2f));
+        Assert.Equal(0f, LinkChip.CardWidth(0f, 2f));
+    }
+
+    [Fact]
+    public void FlowMixed_gives_cards_exclusive_full_width_lines()
+    {
+        var widths = new float[] { 40f, 100f, 50f };
+        var cards = new[] { false, true, false };
+        var (places, lines, cardLines) = LinkChip.FlowMixed(widths, cards, 200f, 400f, 4f);
+        Assert.Equal(3, lines);
+        Assert.Equal(0, places[0].Line);
+        // The card occupies line 1 alone, full card width, X 0.
+        Assert.Equal(1, places[1].Line);
+        Assert.Equal(0f, places[1].X);
+        Assert.Equal(200f, places[1].Width);
+        Assert.True(cardLines[1]);
+        Assert.False(cardLines[0]);
+        // The trailing text chip starts a fresh text line.
+        Assert.Equal(2, places[2].Line);
+        Assert.False(cardLines[2]);
+    }
+
+    [Fact]
+    public void FlowMixed_wraps_text_chips_without_sharing_card_lines()
+    {
+        var widths = new float[] { 300f, 300f, 100f };
+        var cards = new[] { true, false, false };
+        var (places, lines, cardLines) = LinkChip.FlowMixed(widths, cards, 200f, 400f, 4f);
+        Assert.Equal(3, lines);
+        Assert.True(cardLines[0]);
+        Assert.False(cardLines[1]);
+        Assert.False(cardLines[2]);
+        Assert.Equal(1, places[1].Line);
+        Assert.Equal(2, places[2].Line); // wrapped: 300+4+300 > 400
+    }
+
+    [Fact]
+    public void BlockHeightMixed_sums_per_line_heights_and_subtitle()
+    {
+        var cardLines = new[] { true, false };
+        // card line 40 + gap 4 + chip line 20 = 64; waiting adds gap 4 + subtitle 10.
+        Assert.Equal(64f, LinkChip.BlockHeightMixed(2, cardLines, 20f, 40f, 4f, 10f, false));
+        Assert.Equal(78f, LinkChip.BlockHeightMixed(2, cardLines, 20f, 40f, 4f, 10f, true));
+        Assert.Equal(0f, LinkChip.BlockHeightMixed(0, cardLines, 20f, 40f, 4f, 10f, true));
+    }
+
+    [Fact]
+    public void CardHeight_matches_the_draw_geometry()
+    {
+        // pad + thumb row + row gap + button row (line + 0.6 pad) + pad, all scaled.
+        var expected = (8f + 6f) * 2f + MathF.Max(40f * 2f, 20f) + 0.6f * 8f * 2f + 20f + 8f * 2f;
+        Assert.Equal(expected, LinkChip.CardHeight(40f * 2f, 20f, 2f));
+    }
 }

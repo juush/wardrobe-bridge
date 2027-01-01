@@ -166,6 +166,14 @@ internal sealed class MessagesScreen
     // feeds the chip's og:title label and its loading spinner. The scan runs from the chat draw
     // so nothing per-frame regexes.
     private readonly Dictionary<(string Id, float Width, float BubbleW, float Scale), ChatLink[]> _linkCache = new();
+
+    /// <summary>Per-line "holds a card" flags from the latest LayoutChips (draw and measure must
+    /// agree on which lines are card-height). Invalid between calls — read right after one.</summary>
+    private IReadOnlyList<bool> CardLines = Array.Empty<bool>();
+
+    /// <summary>URLs whose "Download with Wardrobe" button was clicked this session (the chip
+    /// draws the button's "Queued" feedback until the app stages the download).</summary>
+    private readonly HashSet<string> _queuedDownloads = new(StringComparer.Ordinal);
     private readonly LinkMetaCache _linkMeta = LinkMetaCache.Shared;
     private readonly HttpClient _linkHttp = WardrobeBridge.Security.RemoteFetch.NewClient(MarketplaceFetchPolicy.FetchTimeout);
     private readonly ConcurrentQueue<(string Url, LinkMeta Meta)> _linkMetaDone = new();
@@ -221,6 +229,13 @@ internal sealed class MessagesScreen
     // text. Lazily loaded on first draw; unavailable atlas -> everything stays text.
     private readonly EmojiAtlas _emojiAtlas;
 
+    /// <summary>HTTP client for the link-card thumbnails (tight timeout; RemoteFetch rules).</summary>
+    private readonly System.Net.Http.HttpClient _cardHttp = WardrobeBridge.Security.RemoteFetch.NewClient(TimeSpan.FromSeconds(15));
+
+    /// <summary>The embed cards' item pictures, downloaded once and cached by URL (same infra
+    /// as the AetherLens/Kupo pictures).</summary>
+    private readonly RemoteImages _cardImages;
+
     public MessagesScreen(ITextureProvider textures, IPluginLog log, Configuration config, MessengerService? messenger)
     {
         _textures = textures;
@@ -228,6 +243,7 @@ internal sealed class MessagesScreen
         _config = config;
         _messenger = messenger;
         _emojiAtlas = new EmojiAtlas(textures, log);
+        _cardImages = new RemoteImages(textures, log, _cardHttp, "wardrobe-linkcards", "[LinkCard]");
     }
 
     public void Draw(Vector2 contentPos, Vector2 contentSize, float scale)
@@ -1377,11 +1393,12 @@ internal sealed class MessagesScreen
         for (var i = 0; i < lines.Length; i++)
             dl.AddText(new Vector2(bMin.X + pad, bMin.Y + pad * 0.8f + i * lineH), textCol, lines[i]);
 
-        // Marketplace link chips UNDER the bubble: a flowed row of up to 3 rounded chips
-        // (host+path snippet, or the og:title once the metadata landed), with the progress
-        // circle while that metadata is loading. Clicking a chip queues the URL for the
-        // desktop app (Ui.PendingLinks -> GET /links/pending). Rendered here, per message, so
-        // the tablet chat, the popped-out float and the phone shape all get them for free.
+        // Marketplace link chips UNDER the bubble: a flowed row of rounded text chips for
+        // unresolved links, full-width embed cards (thumbnail + name + Download with Wardrobe)
+        // for resolved ones. Clicking a text chip queues the URL for the desktop app
+        // (Ui.PendingLinks -> GET /links/pending); a card's Download button queues a download
+        // request (GET /downloads/pending) and its body opens the page. Rendered here, per
+        // message, so the tablet chat, the popped-out float and the phone shape all get them.
         var chipsBlockH = 0f;
         var chipLinks = LinksFor(m, width, bubbleMaxW, scale);
         if (chipLinks.Length > 0)
@@ -1392,12 +1409,30 @@ internal sealed class MessagesScreen
             var chipPadY = LinkChip.ChipPadY * scale;
             var chipGap = LinkChip.ChipGap * scale;
             var chipH = lineH + 2f * chipPadY;
+            var cardW = LinkChip.CardWidth(bubbleMaxW, scale);
+            var thumb = LinkChip.CardThumb * scale;
+            var cardH = LinkChip.CardHeight(thumb, lineH, scale);
             var blockX = isOut ? bMax.X - MathF.Max(0f, views.Max(v => v.X + v.Width)) : bMin.X;
             var topY = bMax.Y + chipGap;
+            var cardPad = LinkChip.CardPad * scale;
+            var cardRowGap = LinkChip.CardRowGap * scale;
             foreach (var v in views)
             {
-                var rMin = new Vector2(blockX + v.X, topY + v.Line * (chipH + chipGap));
-                var rMax = rMin + new Vector2(v.Width, chipH);
+                var lineH_i = CardLines.Count > v.Line && CardLines[v.Line] ? cardH : chipH;
+                var rMin = new Vector2(blockX + v.X, topY + v.Line * 0f);
+                // Walk the line tops by re-deriving: lines are stacked in order, each line's
+                // height depends on its kind; recompute the Y for this chip's line.
+                var y = topY;
+                for (var l = 0; l < v.Line; l++)
+                    y += (CardLines.Count > l && CardLines[l] ? cardH : chipH) + chipGap;
+                rMin = new Vector2(blockX + v.X, y);
+                var rMax = rMin + new Vector2(v.Width, lineH_i);
+                if (v.Card)
+                {
+                    DrawEmbedCard(v, rMin, rMax, cardPad, cardRowGap, thumb, chipsDim, alpha, scale);
+                    // Card interactions draw their own widgets; keep the cursor bookkeeping below.
+                    continue;
+                }
                 ImGui.SetCursorScreenPos(rMin);
                 var clicked = ImGui.InvisibleButton($"##msgs-link-{m.Id}-{v.Index}", new Vector2(v.Width, chipH));
                 var hovered = ImGui.IsItemHovered();
@@ -1436,11 +1471,13 @@ internal sealed class MessagesScreen
             }
             if (chipsDim && chipLines > 0)
             {
-                var subY = topY + chipLines * chipH + (chipLines - 1) * chipGap + chipGap;
+                var subY = topY;
+                for (var l = 0; l < chipLines; l++)
+                    subY += (CardLines.Count > l && CardLines[l] ? cardH : chipH) + chipGap;
                 dl.AddText(new Vector2(blockX, subY), FadeCol(TabletChrome.GuiColor(TabletChrome.Muted), alpha),
                     LinkChip.WaitingSubtitle);
             }
-            chipsBlockH = chipGap + LinkChip.BlockHeight(chipLines, chipH, chipGap, lineH, chipsDim);
+            chipsBlockH = chipGap + LinkChip.BlockHeightMixed(chipLines, CardLines, chipH, cardH, chipGap, lineH, chipsDim);
             // The chips moved the cursor (InvisibleButtons); put it back on the slot's top-left so
             // the Dummy below reserves the whole message slot from the right place.
             ImGui.SetCursorScreenPos(origin);
@@ -1458,6 +1495,79 @@ internal sealed class MessagesScreen
         var a = (byte)(((col >> 24) & 0xFF) * Math.Clamp(alpha, 0f, 1f));
         return (col & 0x00FFFFFFu) | ((uint)a << 24);
     }
+
+    /// <summary>Draws one resolved link as an embed card: item thumbnail (placeholder when the
+    /// image is missing/undecoded yet), the page's name, and a "Download with Wardrobe" button.
+    /// Card body click = open the page in the app (the normal chip enqueue); Download click =
+    /// enqueue a download request (/downloads/pending). InvisibleButton release = click, so
+    /// press-then-drag never misfires.</summary>
+    private void DrawEmbedCard(in ChipView v, Vector2 rMin, Vector2 rMax, float cardPad, float cardRowGap,
+        float thumb, bool dim, float alpha, float scale)
+    {
+        var dl = ImGui.GetWindowDrawList();
+        var id = $"##msgs-link-card-{MessageIdForId(v)}-{v.Index}";
+        var bg = dim ? TabletChrome.WithAlpha(TabletChrome.Track, 0.5f) : TabletChrome.Track;
+        dl.AddRectFilled(rMin, rMax, FadeCol(TabletChrome.GuiColor(bg), alpha), 8f * scale);
+        dl.AddRect(rMin, rMax, FadeCol(TabletChrome.GuiColor(TabletChrome.WithAlpha(TabletChrome.Track, 1f)), alpha), 8f * scale);
+
+        // Thumbnail (square, left). RemoteImages returns null until decoded: placeholder panel.
+        var cardH = rMax.Y - rMin.Y;
+        var thumbMin = new Vector2(rMin.X + cardPad, rMin.Y + cardPad);
+        var tex = v.ImageUrl is { Length: > 0 } ? _cardImages.Get(v.ImageUrl) : null;
+        var size = cardH - cardPad * 2f - ImGui.GetFrameHeight() * 0.24f; // thumb shares the top row with the name
+        if (tex is not null)
+            dl.AddImage(tex.Handle, thumbMin, thumbMin + new Vector2(size, size));
+        else
+            dl.AddRectFilled(thumbMin, thumbMin + new Vector2(size, size),
+                FadeCol(TabletChrome.GuiColor(TabletChrome.WithAlpha(TabletChrome.Muted, 0.25f)), alpha), 6f * scale);
+
+        // Name (right of the thumb, top row), vertically centred on the thumb, ellipsized.
+        var nameX = thumbMin.X + size + cardRowGap;
+        var nameW = rMax.X - cardPad - nameX;
+        var name = FitLabel(v.Label, MathF.Max(0f, nameW));
+        dl.AddText(new Vector2(nameX, thumbMin.Y + (size - ImGui.GetTextLineHeight()) * 0.5f),
+            FadeCol(TabletChrome.GuiColor(dim ? TabletChrome.Muted : TabletChrome.Text), alpha), name);
+
+        // "Download with Wardrobe" button across the card's lower row.
+        var btnH = (rMax.Y - cardPad) - (thumbMin.Y + size + cardRowGap);
+        var btnMin = new Vector2(rMin.X + cardPad, thumbMin.Y + size + cardRowGap);
+        var btnMax = new Vector2(rMax.X - cardPad, btnMin.Y + MathF.Max(btnH, ImGui.GetTextLineHeight() + cardPad * 0.6f));
+        var btnLabel = _queuedDownloads.Contains(v.Link.Url) ? LinkChip.DownloadQueuedLabel : LinkChip.DownloadLabel;
+        ImGui.SetCursorScreenPos(btnMin);
+        var pressed = ImGui.InvisibleButton($"{id}##btn", btnMax - btnMin);
+        var hovered = ImGui.IsItemHovered();
+        var accent = dim ? TabletChrome.WithAlpha(TabletChrome.Accent, 0.5f) : TabletChrome.Accent;
+        var btnBg = pressed ? TabletChrome.WithAlpha(TabletChrome.Accent, 0.65f) : dim ? accent : hovered ? TabletChrome.WithAlpha(TabletChrome.Accent, 0.95f) : accent;
+        dl.AddRectFilled(btnMin, btnMax, FadeCol(TabletChrome.GuiColor(btnBg), alpha), (btnMax.Y - btnMin.Y) * 0.35f);
+        // On-Accent ink: the theme's Text lifted almost opaque (the codebase's on-Accent
+        // convention — avatar initials, the Post pill label, the compose FAB), never raw white.
+        var ink = FadeCol(TabletChrome.GuiColor(TabletChrome.WithAlpha(TabletChrome.Text, 0.92f)), alpha);
+        var bl = ImGui.CalcTextSize(btnLabel).X;
+        var bw = btnMax.X - btnMin.X;
+        dl.AddText(new Vector2(btnMin.X + (bw - bl) * 0.5f, btnMin.Y + (btnMax.Y - btnMin.Y - ImGui.GetTextLineHeight()) * 0.5f), ink, btnLabel);
+        if (pressed && !dim && _queuedDownloads.Add(v.Link.Url))
+        {
+            PendingLinks.EnqueueDownload(v.Link.Url);
+            _slotCache.Clear();
+            _slotEpoch.Clear();
+        }
+
+        // Card body (upper region above the button) opens the page like a text chip does.
+        ImGui.SetCursorScreenPos(new Vector2(rMin.X, rMin.Y));
+        if (ImGui.InvisibleButton($"{id}##body", new Vector2(rMax.X - rMin.X, thumbMin.Y + size + cardRowGap - rMin.Y)))
+        {
+            PendingLinks.Enqueue(v.Link.Url);
+            if (_queuedLinks.Add(v.Link.Url))
+            {
+                _slotCache.Clear();
+                _slotEpoch.Clear();
+            }
+        }
+        ImGui.SetCursorScreenPos(rMax);
+    }
+
+    /// <summary>Stable id token for the card's widgets (derived from the URL, stable per link).</summary>
+    private static string MessageIdForId(in ChipView v) => v.Link.Url.GetHashCode().ToString("x8");
 
     /// <summary>The small circular progress indicator inside a loading chip: a faint track ring
     /// plus an accent arc sweeping with the shared spinner phase. Reduced motion: a STATIC
@@ -1492,7 +1602,7 @@ internal sealed class MessagesScreen
 
     /// <summary>One chip's laid-out geometry and state (built by <see cref="LayoutChips"/>).</summary>
     private readonly record struct ChipView(int Index, int Line, float X, float Width, string Label,
-        ChatLink Link, bool Loading, bool Queued);
+        ChatLink Link, bool Loading, bool Queued, bool Card, string? ImageUrl, bool DownloadQueued);
 
     /// <summary>
     /// Lays out the link chips for a message: each chip's label (og:title when Ready and
@@ -1507,21 +1617,31 @@ internal sealed class MessagesScreen
         lines = 0;
         dim = !AppHeartbeat.IsRecentlyAliveNow();
         var views = new List<ChipView>(links.Length);
-        if (links.Length == 0) return views;
+        if (links.Length == 0) { CardLines = Array.Empty<bool>(); return views; }
         var padX = LinkChip.ChipPadX * scale;
         var gap = LinkChip.ChipGap * scale;
         var spD = LinkChip.SpinnerDiameter * scale;
         var queuedW = ImGui.CalcTextSize(LinkChip.QueuedLabel).X;
+        // Per-line "this line holds a card" flags from the latest FlowMixed (measure parity).
+        CardLines = Array.Empty<bool>();
         var widths = new float[links.Length];
         var labels = new string[links.Length];
         var loadings = new bool[links.Length];
         var queueds = new bool[links.Length];
+        var cards = new bool[links.Length];
+        var images = new string?[links.Length];
+        var dnQueueds = new bool[links.Length];
         for (var i = 0; i < links.Length; i++)
         {
             var url = links[i].Url;
             var meta = _linkMeta.Peek(url);
             var loading = meta is null || meta.State == LinkMetaState.Loading;
+            // A link with a Ready title draws as an embed card (thumbnail + name + Download);
+            // an untitled/unresolved link keeps the text chip. The image is optional — a card
+            // without a thumbnail still draws (name + button, placeholder thumb).
             var titled = meta is { State: LinkMetaState.Ready, Title: { Length: > 0 } };
+            cards[i] = titled;
+            images[i] = meta?.ImageUrl;
             var label = titled
                 ? LinkChip.Truncate(meta!.Title!, LinkChip.MaxSnippetChars)
                 : LinkChip.Snippet(url);
@@ -1535,11 +1655,15 @@ internal sealed class MessagesScreen
             loadings[i] = loading;
             queueds[i] = queued;
             widths[i] = fixedW + ImGui.CalcTextSize(label).X;
+            dnQueueds[i] = _queuedDownloads.Contains(url);
         }
-        var (places, lineCount) = LinkChip.Flow(widths, bubbleMaxW, gap);
+        var cardW = LinkChip.CardWidth(bubbleMaxW, scale);
+        var (places, lineCount, cardLines) = LinkChip.FlowMixed(widths, cards, cardW, bubbleMaxW, gap);
         lines = lineCount;
+        CardLines = cardLines;
         foreach (var p in places)
-            views.Add(new ChipView(p.Index, p.Line, p.X, p.Width, labels[p.Index], links[p.Index], loadings[p.Index], queueds[p.Index]));
+            views.Add(new ChipView(p.Index, p.Line, p.X, p.Width, labels[p.Index], links[p.Index],
+                loadings[p.Index], queueds[p.Index], cards[p.Index], images[p.Index], dnQueueds[p.Index]));
         return views;
     }
 
@@ -1572,7 +1696,9 @@ internal sealed class MessagesScreen
         var lineH = ImGui.GetTextLineHeight();
         var chipH = lineH + 2f * LinkChip.ChipPadY * scale;
         var gap = LinkChip.ChipGap * scale;
-        return gap + LinkChip.BlockHeight(lines, chipH, gap, lineH, dim);
+        // Card lines are taller: thumb row + button row (the same arithmetic the draw uses).
+        var cardH = LinkChip.CardHeight(LinkChip.CardThumb * scale, lineH, scale);
+        return gap + LinkChip.BlockHeightMixed(lines, CardLines, chipH, cardH, gap, lineH, dim);
     }
 
     /// <summary>Drains background metadata results once per frame, advances the spinner phase

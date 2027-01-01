@@ -463,9 +463,25 @@ public sealed class HttpBridge : IDisposable
                 {
                     var url = entry["url"]?.ToString();
                     var title = entry["title"]?.ToString();
+                    var image = entry["image"]?.ToString();
                     if (MarketplaceFetchPolicy.ValidatePage(url) is not null)
-                        LinkMetaCache.Shared.AbsorbExternal(url, title, DateTime.UtcNow);
+                        LinkMetaCache.Shared.AbsorbExternal(url, title, image, DateTime.UtcNow);
                 }
+                return new(200, new { ok = true });
+            }
+            catch { return new(400, new { error = "Invalid JSON body." }); }
+        }
+        // Embed card "Download with Wardrobe" requests: GET returns a COPY (polling never
+        // drains), POST /ack removes. The app stages the archive and shows its confirm modal.
+        if (req.Method == "GET" && req.Path == "/downloads/pending")
+            return new(200, new { downloads = Ui.PendingLinks.DownloadSnapshot() });
+        if (req.Method == "POST" && req.Path == "/downloads/pending/ack")
+        {
+            try
+            {
+                var doc = JObject.Parse(req.Body ?? "{}");
+                var ids = (doc["ids"] as JArray)?.Select(t => t.ToString()).Where(s => s.Length > 0) ?? Enumerable.Empty<string>();
+                Ui.PendingLinks.AckDownloads(ids);
                 return new(200, new { ok = true });
             }
             catch { return new(400, new { error = "Invalid JSON body." }); }

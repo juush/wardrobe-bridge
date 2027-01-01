@@ -91,11 +91,11 @@ public sealed class LinkMetaCache
         _byUrl[url] = new Entry(meta, nowUtc);
     }
 
-    /// <summary>Absorbs a title the desktop app resolved in the background (POST /links/meta):
-    /// strips control characters, clamps to 200 characters, and stores Ready — but ONLY when the
-    /// entry is absent, Loading, or Failed (a plugin-side Ready result is never overwritten).
-    /// A title that is empty after cleanup is ignored (the plugin's own fetch can still try).
-    /// Returns true when the entry was absorbed.</summary>
+    /// <summary>Absorbs a title (and optional og:image URL) the desktop app resolved in the
+    /// background (POST /links/meta): strips control characters, clamps to 200 characters, and
+    /// stores Ready — but ONLY when the entry is absent, Loading, or Failed (a plugin-side Ready
+    /// result is never overwritten). A title that is empty after cleanup is ignored (the
+    /// plugin's own fetch can still try). Returns true when the entry was absorbed.</summary>
     public bool AbsorbExternal(string? url, string? title, DateTime nowUtc)
     {
         if (string.IsNullOrWhiteSpace(url) || string.IsNullOrWhiteSpace(title))
@@ -107,6 +107,29 @@ public sealed class LinkMetaCache
         if (_byUrl.TryGetValue(url, out var existing) && existing.Meta.State == LinkMetaState.Ready)
             return false;
         _byUrl[url] = new Entry(LinkMeta.Ready(cleaned, null), nowUtc);
+        return true;
+    }
+
+    /// <summary>AbsorbExternal overload carrying the app-resolved og:image URL. The image URL is
+    /// NOT validated here (the caller validates against the marketplace policy before posting;
+    /// the plugin's draw side validates again before fetching) — an invalid URL simply never
+    /// produces a texture and the card keeps its placeholder.</summary>
+    public bool AbsorbExternal(string? url, string? title, string? imageUrl, DateTime nowUtc)
+    {
+        if (string.IsNullOrWhiteSpace(imageUrl))
+            return AbsorbExternal(url, title, nowUtc);
+        if (_byUrl.TryGetValue(url!, out var existing) && existing.Meta.State == LinkMetaState.Ready)
+        {
+            // A plugin-side Ready result wins on title, but a card with no image can still gain
+            // one from the app.
+            if (existing.Meta.ImageUrl is { Length: > 0 })
+                return false;
+            _byUrl[url!] = existing with { Meta = existing.Meta with { ImageUrl = imageUrl } };
+            return true;
+        }
+        var cleaned = new string((title ?? string.Empty).Where(c => !char.IsControl(c)).ToArray()).Trim();
+        if (cleaned.Length > 200) cleaned = cleaned[..200];
+        _byUrl[url!] = new Entry(LinkMeta.Ready(cleaned.Length > 0 ? cleaned : null, imageUrl), nowUtc);
         return true;
     }
 

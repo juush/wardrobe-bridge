@@ -42,6 +42,108 @@ public static class LinkChip
     /// <summary>Diameter of the small progress circle drawn inside a loading chip (scaled).</summary>
     public const float SpinnerDiameter = 10f;
 
+    // --- Embed card (a link whose metadata is Ready draws as a card: thumbnail + name + a
+    // --- "Download with Wardrobe" button) ---
+
+    /// <summary>The embed card's width (scaled): spans the bubble column up to this cap.</summary>
+    public const float CardMaxWidth = 240f;
+
+    /// <summary>Thumbnail's square edge inside the card (scaled).</summary>
+    public const float CardThumb = 40f;
+
+    /// <summary>Inner padding of the card on all sides (scaled).</summary>
+    public const float CardPad = 8f;
+
+    /// <summary>Gap between the card's title row and its download button (scaled).</summary>
+    public const float CardRowGap = 6f;
+
+    /// <summary>The download button's caption.</summary>
+    public const string DownloadLabel = "Download with Wardrobe";
+
+    /// <summary>Trailing feedback on the download button after a click (the staging request is
+    /// queued for the app).</summary>
+    public const string DownloadQueuedLabel = "Queued";
+
+    /// <summary>The embed card's total height for a thumbnail edge of <paramref name="thumb"/>
+    /// and a text line of <paramref name="lineH"/>: top pad + thumb row + row gap + button row
+    /// (text line + 0.6·pad) + bottom pad — the same arithmetic the draw uses, so the slot
+    /// measure and the drawn card agree.</summary>
+    public static float CardHeight(float thumb, float lineH, float scale)
+        => (CardPad + CardRowGap) * scale + MathF.Max(thumb, lineH) + 0.6f * CardPad * scale + lineH + CardPad * scale;
+
+    /// <summary>The card's width inside <paramref name="bubbleMaxW"/>: the design width capped
+    /// by the column (scaled).</summary>
+    public static float CardWidth(float bubbleMaxW, float scale)
+        => Math.Clamp(CardMaxWidth * scale, 0f, MathF.Max(0f, bubbleMaxW));
+
+    /// <summary>
+    /// Flows a message's links where some draw as full-width embed cards and the rest as
+    /// content-sized text chips. Cards get their own exclusive line (width
+    /// <paramref name="cardW"/>, X 0); text chips flow left-to-right and wrap as in
+    /// <see cref="Flow"/> — but never share a line with a card. Returns each link's placement
+    /// (input order), the line count, and per-line flags (true = the line holds a card).
+    /// </summary>
+    public static (IReadOnlyList<ChipPlacement> Places, int Lines, IReadOnlyList<bool> CardLines) FlowMixed(
+        IReadOnlyList<float> widths, IReadOnlyList<bool> cards, float cardW, float maxRowW, float gap)
+    {
+        var places = new List<ChipPlacement>(widths.Count);
+        var lineCards = new List<bool>();
+        var max = MathF.Max(1f, maxRowW);
+        var line = 0;
+        var x = 0f;
+        var curIsCard = false;
+        for (var i = 0; i < widths.Count; i++)
+        {
+            if (cards[i])
+            {
+                // A card needs a fresh exclusive line: finish any open text line first.
+                if (x > 0f) { line++; x = 0f; curIsCard = false; }
+                SetLine(lineCards, line, true);
+                places.Add(new ChipPlacement(i, line, 0f, Math.Clamp(cardW, 0f, max)));
+                line++;
+                x = 0f;
+                curIsCard = false;
+                continue;
+            }
+            // A text chip never joins a card's line.
+            if (curIsCard) { line++; x = 0f; curIsCard = false; }
+            SetLine(lineCards, line, false);
+            var w = Math.Clamp(widths[i], 0f, max);
+            if (x > 0f && x + gap + w > max)
+            {
+                line++;
+                x = 0f;
+                SetLine(lineCards, line, false);
+            }
+            if (x > 0f) x += gap;
+            places.Add(new ChipPlacement(i, line, x, w));
+            x += w;
+        }
+        return (places, places.Count == 0 ? 0 : line + 1, lineCards);
+    }
+
+    /// <summary>Grows the per-line card flags to <paramref name="index"/> (a line with no entry
+    /// yet is a text line; cards set their flag when placed).</summary>
+    private static void SetLine(List<bool> flags, int index, bool isCard)
+    {
+        while (flags.Count <= index) flags.Add(false);
+        flags[index] = isCard || flags[index];
+    }
+
+    /// <summary>Total height of a mixed chip/card block: each line contributes its own height
+    /// (card lines: <paramref name="cardH"/>, text lines: <paramref name="chipH"/>), plus
+    /// <paramref name="gap"/> between lines, plus the waiting subtitle when
+    /// <paramref name="waiting"/>. Returns 0 for a line count &lt;= 0.</summary>
+    public static float BlockHeightMixed(int lines, IReadOnlyList<bool> cardLines, float chipH, float cardH, float gap, float subtitleH, bool waiting)
+    {
+        if (lines <= 0) return 0f;
+        var h = 0f;
+        for (var i = 0; i < lines; i++)
+            h += (i < cardLines.Count && cardLines[i] ? cardH : chipH) + (i > 0 ? gap : 0f);
+        if (waiting) h += gap + subtitleH;
+        return h;
+    }
+
     /// <summary>
     /// The chip's label for a URL: the host plus the first path segment (scheme and a leading
     /// "www." dropped), trailing slash trimmed, truncated to <see cref="MaxSnippetChars"/> with a
