@@ -151,12 +151,9 @@ public sealed class ChatFlow
             _entries[i].Target = y;
             y += heights[first + i] + itemSpacing;
         }
-
-        // Birth drop, captured on the element's first frame (targets are just assigned): how
-        // far below its slot it was born = the distance its slide + fade covers.
-        foreach (var e in _entries)
-            if (e.Fresh && e.BirthDrop <= 0f)
-                e.BirthDrop = MathF.Max(0f, e.Current - e.Target);
+        // The stack's bottom edge in child coords: the composer line. Overflowing stacks put
+        // it below the fold (clipped); that is still the correct birth point.
+        var stackBottom = y - itemSpacing;
 
         if (wholesale)
             foreach (var e in _entries)
@@ -164,6 +161,21 @@ public sealed class ChatFlow
                 e.Current = e.Target;
                 e.Fresh = false; // snapped, not slid: no arrival fade
             }
+        else
+        {
+            // Birth placement for genuinely new elements: at the COMPOSER LINE (the stack's
+            // bottom edge), NOT at the viewport bottom. Spawning at viewportH made every
+            // arrival into an overflowing stack start ABOVE its slot (the newest slot's top
+            // sits below the fold) and slide DOWN into place — the reported "up to down".
+            // From the stack bottom the bubble always rises by ~its own height, the same
+            // distance the older bubbles rise: one cohesive upward slide.
+            foreach (var e in _entries)
+            {
+                if (!e.Fresh || e.BirthDrop > 0f) continue; // birth placement happens once
+                e.Current = stackBottom;
+                e.BirthDrop = MathF.Max(0f, e.Current - e.Target);
+            }
+        }
 
         // Exponential ease toward target: frame-rate independent, monotonic, no overshoot —
         // the "gently slides up" motion. Clamped dt keeps a hitch from teleporting elements.
