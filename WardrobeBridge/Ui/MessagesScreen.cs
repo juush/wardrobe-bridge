@@ -38,18 +38,12 @@ internal sealed class MessagesScreen
     /// shown again (after clicking its conversation row while it floats elsewhere).</summary>
     public Action<string>? PopInRequested { get; set; }
 
-    /// <summary>Opens the new-chat picker / focuses the composer — the status bar's "+" header
-    /// action (the pilot's contextual add). With a conversation open the composer takes the
-    /// caret; on the list-only view the friend picker toggles (same as the app's own "+" pill).</summary>
-    public void OpenComposerOrNewChat()
-    {
-        if (_peer is not null)
-        {
-            _refocusComposer = true;
-            return;
-        }
-        _showNewChat = !_showNewChat;
-    }
+    /// <summary>Opens (or closes) the friend picker — the status bar's "+" header action:
+    /// a text box that slides down from the top of the message area with a dropdown of the
+    /// friends (online first), plus the manual "Name@World" row. Toggles the SAME existing
+    /// picker panel whether a conversation is open or not (the old in-card "+" pill did
+    /// exactly this); it no longer hijacks the composer caret.</summary>
+    public void ToggleFriendPicker() => _showNewChat = !_showNewChat;
 
     /// <summary>
     /// The Messages app's IN-APP back (the status bar's "&lt;" header action): closes the open
@@ -246,6 +240,17 @@ internal sealed class MessagesScreen
             // "< Messages" pill, which is painted last so it stays on top.
             DrawChatFull(full + new Vector2(inset), fullSize - new Vector2(inset * 2f), scale, _peer);
             DrawPhoneBackPill(full, fullSize.X, scale);
+            // Friend picker (status bar "+") over the phone chat: the list column (which hosts
+            // the picker) is not drawn when the phone shows a full-screen chat, so the picker is
+            // anchored to the top-right of the phone's content area here.
+            if (_showNewChat)
+            {
+                var areaPos = full + new Vector2(inset, inset);
+                var areaSize = fullSize - new Vector2(inset * 2f, inset * 2f);
+                var pickerW = ImGui.GetFrameHeight() * PillShrink(scale) + 8f * scale;
+                var pickerP = new Vector2(areaPos.X + areaSize.X - pickerW - 2f * scale, areaPos.Y);
+                DrawFriendDropdown(pickerP, areaSize.X, areaPos.Y, justOpened: false, scale);
+            }
             return;
         }
 
@@ -341,10 +346,12 @@ internal sealed class MessagesScreen
         var panelH = pad + frameH + 4f * scale + rowsVisible * (rowH + 2f * scale) + (manualRow ? rowH + 2f * scale : 0f) + pad;
         var panelMax = panelMin + new Vector2(panelW, panelH);
 
-        // Click outside the panel (or secondary click anywhere) closes it.
+        // Click outside the panel (or secondary click anywhere) closes it. A click on a status
+        // bar header pill (e.g. the "+" that opened this picker) is the bar's, not an outside
+        // click: it must reach the bar's action, which toggles the picker on its release.
         var mouse = ImGui.GetMousePos();
         var insidePanel = mouse.X >= panelMin.X && mouse.X <= panelMax.X && mouse.Y >= panelMin.Y && mouse.Y <= panelMax.Y;
-        if (!justOpened && !insidePanel && ImGui.IsMouseClicked(ImGuiMouseButton.Left))
+        if (!justOpened && !insidePanel && !StatusBar.IsOnHeaderAction(mouse) && ImGui.IsMouseClicked(ImGuiMouseButton.Left))
         {
             _showNewChat = false;
             return;

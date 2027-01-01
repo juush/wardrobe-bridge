@@ -93,6 +93,22 @@ internal sealed class StatusBar
     /// must never also CloseApp). Empty when no actions were drawn.</summary>
     public static IReadOnlyList<AppHeader.Slot> LastHeaderSlots { get; private set; } = Array.Empty<AppHeader.Slot>();
 
+    /// <summary>True when <paramref name="point"/> lies on one of the header-action pills drawn
+    /// last frame (the bar's own widgets). App overlays that dismiss on an outside click (the
+    /// Messages friend picker) consult this so a click on a header pill — e.g. the "+" that
+    /// opens the picker — is treated as the bar's, not as a click outside the overlay.</summary>
+    public static bool IsOnHeaderAction(Vector2 point)
+    {
+        var slots = LastHeaderSlots;
+        for (var i = 0; i < slots.Count; i++)
+        {
+            var s = slots[i];
+            if (point.X >= s.Min.X && point.X <= s.Max.X && point.Y >= s.Min.Y && point.Y <= s.Max.Y)
+                return true;
+        }
+        return false;
+    }
+
     public void Draw(Vector2 pos, float width, float scale, Vector2 boundsMin = default, Vector2 boundsMax = default)
     {
         // The panel's click-swallow flag (NotificationsProvider.ClicksSwallowedThisFrame) is set

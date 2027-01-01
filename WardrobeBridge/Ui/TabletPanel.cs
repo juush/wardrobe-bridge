@@ -153,7 +153,7 @@ public sealed class TabletPanel : IUiPanel
             // IN-APP back (user directive): closes the open conversation / returns to the
             // conversation list. NOT CloseApp — the app stays open.
             Back = () => _messages.CloseConversationOrBack(),
-            NewMessage = () => _messages.OpenComposerOrNewChat(),
+            NewMessage = () => _messages.ToggleFriendPicker(),
             PopOut = () => { if (_messages.SelectedPeer is { } p) PopOut(p); },
             PopIn = () => { if (_messages.SelectedPeer is { } p) PopIn(p); },
         });
