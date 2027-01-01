@@ -817,10 +817,10 @@ internal sealed class MessagesScreen
         // scrolling still works; only the BAR is disabled.
         ImGui.BeginChild("##msgs-list", new Vector2(size.X, listH), false, ImGuiWindowFlags.NoScrollbar);
         var rowDl = ImGui.GetWindowDrawList();
-        // Geometry-resolved ✕ presses remember no item state: clear press memory when the
-        // button is up anywhere (nothing can be mid-press across frames without a hold).
-        if (!ImGui.IsAnyMouseDown())
-            _closePressed.Clear();
+        // NOTE: no blanket "clear press memory when the mouse is up" here — on the RELEASE
+        // frame the mouse is up, and clearing before the row loop would wipe the very press
+        // the release is supposed to consume (the first implementation's click-vanishing
+        // bug). Per-row stale cleanup below handles abandoned presses.
         var convs = _messenger!.Conversations.ToList();
         if (convs.Count == 0)
         {
