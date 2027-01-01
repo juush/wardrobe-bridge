@@ -1,4 +1,3 @@
-using System.Numerics;
 using Dalamud.Interface.Textures;
 using Dalamud.Interface.Textures.TextureWraps;
 using Dalamud.Plugin.Services;
@@ -14,29 +13,41 @@ namespace WardrobeBridge.Ui;
 /// time, so the picture is available immediately on later panel opens / plugin reloads without a
 /// download. The URL is the invalidation key (a changed URL is a new cache entry); the same URL
 /// is re-fetched at most once per ProfileAvatarCache.RefreshHours. Fetch + decode happen on a
-/// worker; the raw-RGBA texture is uploaded on the framework thread by <see cref="Pump"/> (called
-/// once a frame from the bar) — <see cref="Texture"/> is null until then and callers draw their
+/// worker; the texture is created on the framework thread by <see cref="Pump"/> (called once a
+/// frame from the bar) — <see cref="Texture"/> is null until then and callers draw their
 /// placeholder. Only the app's own URL (pushed in the /notify "user" object) is ever fetched,
 /// and it goes through the same RemoteFetch allowlist/size rules as every other remote image.
+///
+/// Formats: WebP is decoded here (WebpDecoder -> raw RGBA uploaded with CreateFromRaw, the GIF
+/// path's pattern); PNG/JPEG/GIF are handed to Dalamud's shared file texture loader
+/// (<c>GetFromFile</c>), exactly like Ui/RemoteImages does for post pictures.
 /// </summary>
 internal sealed class ProfileAvatar
 {
-    /// <summary>The <c>POST /notify</c> "user" object: the signed-in account's own profile.
-    /// Only the display name + avatar URL are read (values the app already has).</summary>
+    /// <summary>The signed-in account's display name (the placeholder disc's initial).</summary>
     public static string DisplayName { get; private set; } = "";
 
     private static readonly object Gate = new();
     private static string _url = "";
     private static string _dir = "";
-    private static byte[]? _decodedRgba;
+    private static ITextureProvider? _textures;
+
+    // The background worker's result: either raw RGBA (WebP) or a file path for Dalamud's file
+    // loader (PNG/JPEG/GIF), plus the URL it belongs to.
+    private static string _resultKey = "";
+    private static byte[]? _decodedRgba;   // WebP only; consumed by Pump
     private static int _decodedW, _decodedH;
     private static bool _pending;
-    private static string? _loadedKey;
-    private static IDalamudTextureWrap? _texture;
-    private static DateTime _failedAtUtc = DateTime.MinValue;
-    private static string _failedKey = "";
+    private static string _pendingFile = "";
 
-    /// <summary>Serialises the background work (one fetch/decode at a time, latest URL wins).</summary>
+    // The uploaded/loaded texture for _resultKey, and the last failure (retried after a pause).
+    private static string _loadedKey = "";
+    private static IDalamudTextureWrap? _rawTexture;       // owned (WebP)
+    private static ISharedImmediateTexture? _fileTexture;  // Dalamud-owned (PNG/JPEG/GIF)
+    private static string _failedKey = "";
+    private static DateTime _failedAtUtc = DateTime.MinValue;
+
+    /// <summary>One fetch/decode at a time; the latest URL wins when the worker finishes.</summary>
     private static int _workerBusy;
 
     /// <summary>Sets (or clears) the signed-in user's avatar URL from the bridge. Blank clears
@@ -50,13 +61,15 @@ internal sealed class ProfileAvatar
         {
             _url = next;
             DisplayName = (displayName ?? "").Trim();
-            // A new URL is a new cache entry: drop the in-memory texture (the disk cache is
-            // keyed by URL hash, so the old entry is simply never asked for again).
             if (!string.Equals(next, _loadedKey, StringComparison.Ordinal))
             {
-                _texture?.Dispose();
-                _texture = null;
-                _loadedKey = null;
+                // A new URL is a new cache entry: drop the in-memory texture (the disk cache is
+                // keyed by URL hash, so the old entry is simply never asked for again).
+                _rawTexture?.Dispose();
+                _rawTexture = null;
+                _fileTexture = null;
+                _loadedKey = "";
+                _pending = false;
                 _decodedRgba = null;
             }
         }
@@ -66,7 +79,14 @@ internal sealed class ProfileAvatar
     /// placeholder disc). Never blocks the draw thread.</summary>
     public static IDalamudTextureWrap? Texture
     {
-        get { lock (Gate) return _texture; }
+        get
+        {
+            lock (Gate)
+            {
+                if (_rawTexture is not null) return _rawTexture;
+                return _fileTexture?.GetWrapOrDefault();
+            }
+        }
     }
 
     /// <summary>The cache folder under the plugin config dir: <c>config/avatars</c> and the
@@ -81,8 +101,6 @@ internal sealed class ProfileAvatar
         }
     }
 
-    private static ITextureProvider? _textures;
-
     /// <summary>Kicks the load/refresh for the current URL if needed (the draw thread calls
     /// this once a frame from the bar, then <see cref="Pump"/> to upload).</summary>
     public static void EnsureLoaded()
@@ -93,8 +111,7 @@ internal sealed class ProfileAvatar
             url = _url;
             dir = _dir;
             if (url.Length == 0 || dir.Length == 0) return;
-            if (_texture is not null) return; // loaded (may still be refreshing on disk)
-            if (_loadedKey == url) return;    // already loaded this URL (or its fetch failed)
+            if (_loadedKey == url) return; // loaded (may still be refreshing on disk)
             if (_failedKey == url && (DateTime.UtcNow - _failedAtUtc).TotalSeconds < 30) return;
         }
         if (Interlocked.CompareExchange(ref _workerBusy, 1, 0) != 0) return;
@@ -137,75 +154,104 @@ internal sealed class ProfileAvatar
             // A failed re-fetch keeps the old file (if any): the stale picture beats none.
         }
         if (!File.Exists(file)) return;
-        var raw = Decode(File.ReadAllBytes(file));
+
+        byte[]? rgba = null;
+        int w = 0, h = 0;
+        var path = "";
+        var bytesOnDisk = ReadBytes(file);
+        if (bytesOnDisk is not null && WebpDecoder.IsWebp(bytesOnDisk))
+        {
+            var img = WebpDecoder.Decode(bytesOnDisk);
+            if (img is not null) { rgba = img.Rgba; w = img.Width; h = img.Height; }
+        }
+        else if (LooksLikeSupportedFile(bytesOnDisk))
+        {
+            path = file; // Dalamud's file texture loader handles PNG/JPEG/GIF
+        }
+
         lock (Gate)
         {
             // The URL may have changed while the worker ran: drop a mismatched result.
             if (!string.Equals(_url, url, StringComparison.Ordinal)) return;
-            if (raw is null)
+            if (rgba is null && path.Length == 0)
             {
                 _failedKey = url; _failedAtUtc = DateTime.UtcNow; _loadedKey = url;
                 return;
             }
-            _decodedRgba = raw.Value.Rgba;
-            _decodedW = raw.Value.Width;
-            _decodedH = raw.Value.Height;
+            _resultKey = url;
+            _decodedRgba = rgba;
+            _decodedW = w;
+            _decodedH = h;
+            _pendingFile = path;
             _pending = true;
         }
     }
 
-    /// <summary>Decodes the cached avatar bytes to raw RGBA (WebP via the bundled ImageSharp
-    /// decoder, PNG via the pure decoder; anything else returns null and the bubble shows the
-    /// placeholder — avatars are tiny, a small raw upload is cheaper than the file-texture path
-    /// and needs no PNG/JPEG/WebP branch in the draw).</summary>
-    private static (byte[] Rgba, int Width, int Height)? Decode(byte[] bytes)
+    private static byte[]? ReadBytes(string file)
     {
-        if (bytes.Length < 8) return null;
-        // WebP: "RIFF"…"WEBP"
-        if (bytes[0] == (byte)'R' && bytes[1] == (byte)'I' && bytes[2] == (byte)'F' && bytes[3] == (byte)'F'
-            && bytes[8] == (byte)'W' && bytes[9] == (byte)'E' && bytes[10] == (byte)'B' && bytes[11] == (byte)'P')
-        {
-            var img = WebpDecoder.Decode(bytes);
-            return img is null ? null : (img.Rgba, img.Width, img.Height);
-        }
-        // PNG (8-bit RGB/RGBA, non-interlaced)
-        if (bytes[0] == 0x89 && bytes[1] == 0x50 && bytes[2] == 0x4E && bytes[3] == 0x47)
-        {
-            var img = PngDecoder.Decode(bytes);
-            return img is null ? null : (img.Rgba, img.Width, img.Height);
-        }
-        return null;
+        try { return File.ReadAllBytes(file); }
+        catch { return null; }
     }
 
-    /// <summary>Uploads a background-decoded avatar on the framework thread (CreateFromRaw must
-    /// stay on it). Called once a frame by the bar before drawing.</summary>
+    /// <summary>True when the bytes look like a format Dalamud's file texture loader decodes
+    /// (PNG / JPEG / GIF); anything else is refused here so the placeholder stays rather than a
+    /// broken texture.</summary>
+    private static bool LooksLikeSupportedFile(byte[]? b)
+    {
+        if (b is null || b.Length < 8) return false;
+        if (b[0] == 0x89 && b[1] == 0x50 && b[2] == 0x4E && b[3] == 0x47) return true;           // PNG
+        if (b[0] == 0xFF && b[1] == 0xD8) return true;                                            // JPEG
+        if (b[0] == (byte)'G' && b[1] == (byte)'I' && b[2] == (byte)'F' && b[3] == (byte)'8') return true; // GIF
+        return false;
+    }
+
+    /// <summary>Creates the framework-thread texture for the worker's last result (CreateFromRaw
+    /// must stay on the framework thread). Called once a frame by the bar before drawing.</summary>
     public static void Pump()
     {
         ITextureProvider? textures;
-        byte[]? rgba = null;
-        int w = 0, h = 0;
-        string url = "";
+        byte[]? rgba;
+        int w, h;
+        var file = "";
+        string url;
         lock (Gate)
         {
-            if (!_pending || _decodedRgba is null) return;
+            if (!_pending) return;
             textures = _textures;
-            rgba = _decodedRgba; w = _decodedW; h = _decodedH; url = _url;
-            _decodedRgba = null; _pending = false;
+            rgba = _decodedRgba;
+            w = _decodedW; h = _decodedH;
+            file = _pendingFile;
+            url = _resultKey;
+            _decodedRgba = null;
+            _pendingFile = "";
+            _pending = false;
         }
-        if (textures is null || rgba is null || w <= 0 || h <= 0) return;
+        if (textures is null) return;
         try
         {
-            var wrap = textures.CreateFromRaw(RawImageSpecification.Rgba32(w, h), rgba, "wb-avatar");
-            lock (Gate)
+            if (rgba is not null && w > 0 && h > 0)
             {
-                if (!string.Equals(_url, url, StringComparison.Ordinal))
+                var wrap = textures.CreateFromRaw(RawImageSpecification.Rgba32(w, h), rgba, "wb-avatar");
+                lock (Gate)
                 {
-                    wrap.Dispose();
-                    return;
+                    if (!string.Equals(_url, url, StringComparison.Ordinal)) { wrap.Dispose(); return; }
+                    _rawTexture?.Dispose();
+                    _rawTexture = wrap;
+                    _fileTexture = null;
+                    _loadedKey = url;
                 }
-                _texture?.Dispose();
-                _texture = wrap;
-                _loadedKey = url;
+            }
+            else if (file.Length > 0)
+            {
+                var shared = textures.GetFromFile(file);
+                lock (Gate)
+                {
+                    if (!string.Equals(_url, url, StringComparison.Ordinal)) return;
+                    _rawTexture?.Dispose();
+                    _rawTexture = null;
+                    _fileTexture = shared;
+                    _loadedKey = url;
+                }
             }
         }
         catch { /* upload failed: placeholder stays */ }

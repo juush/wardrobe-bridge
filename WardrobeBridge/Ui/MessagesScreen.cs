@@ -42,8 +42,16 @@ internal sealed class MessagesScreen
     /// a text box that slides down from the top of the message area with a dropdown of the
     /// friends (online first), plus the manual "Name@World" row. Toggles the SAME existing
     /// picker panel whether a conversation is open or not (the old in-card "+" pill did
-    /// exactly this); it no longer hijacks the composer caret.</summary>
-    public void ToggleFriendPicker() => _showNewChat = !_showNewChat;
+    /// exactly this); it no longer hijacks the composer caret.
+    /// Opening arms <see cref="_friendPickerJustOpened"/> so the picker's first frame forces a
+    /// fresh read of the game's friend list (the picker used to refresh on open; without it an
+    /// empty cached read kept the list blank until the cache expired).</summary>
+    public void ToggleFriendPicker()
+    {
+        _showNewChat = !_showNewChat;
+        if (_showNewChat)
+            _friendPickerJustOpened = true;
+    }
 
     /// <summary>
     /// The Messages app's IN-APP back (the status bar's "&lt;" header action): closes the open
@@ -110,6 +118,9 @@ internal sealed class MessagesScreen
     private string _newPeer = string.Empty;
     private string _friendFilter = string.Empty;
     private bool _showNewChat;
+    /// <summary>One-frame latch: the picker was just opened, so its first draw forces a fresh
+    /// friend-list read and does not treat the opening click as an outside click.</summary>
+    private bool _friendPickerJustOpened;
     private readonly FriendListService _friends = new();
     /// <summary>Per-conversation arrival animation state: how many messages were present last
     /// frame, the newest message id then, wall-clock start (TickCount64 ms), the index of
@@ -249,7 +260,7 @@ internal sealed class MessagesScreen
                 var areaSize = fullSize - new Vector2(inset * 2f, inset * 2f);
                 var pickerW = ImGui.GetFrameHeight() * PillShrink(scale) + 8f * scale;
                 var pickerP = new Vector2(areaPos.X + areaSize.X - pickerW - 2f * scale, areaPos.Y);
-                DrawFriendDropdown(pickerP, areaSize.X, areaPos.Y, justOpened: false, scale);
+                DrawFriendDropdown(pickerP, areaSize.X, areaPos.Y, scale);
             }
             return;
         }
@@ -326,10 +337,14 @@ internal sealed class MessagesScreen
     /// rows underneath). Lists the game's friends (name + online dot), filterable, plus a manual
     /// "Name@World" start row. Closes on picking someone, on a click outside the panel, on a
     /// secondary click, or on the "+" pill again.</summary>
-    private void DrawFriendDropdown(Vector2 pillP, float width, float listTop, bool justOpened, float scale)
+    private void DrawFriendDropdown(Vector2 pillP, float width, float listTop, float scale)
     {
         var pad = 8f * scale;
         var rowH = ImGui.GetFrameHeight();
+        // The frame the picker was opened: force a fresh friend-list read and skip the
+        // outside-click close (the opening click landed on the status bar's "+").
+        var justOpened = _friendPickerJustOpened;
+        _friendPickerJustOpened = false;
 
         // Panel: fixed max height, dark glass Surface with the same outline treatment as the
         // chat cards, anchored under the "+" pill (right-aligned with the pill's right edge,
@@ -399,7 +414,7 @@ internal sealed class MessagesScreen
     private void DrawFriendDropdownBody(Vector2 panelMin, Vector2 panelMax, float panelW, float panelH, float pad, float rowH,
         bool justOpened, float scale, ImDrawListPtr dl)
     {
-        var friends = FriendListService.Filter(_friends.Get(), _friendFilter);
+        var friends = FriendListService.Filter(justOpened ? _friends.Refresh() : _friends.Get(), _friendFilter);
         var manualRow = FriendListService.LooksLikeNameAtWorld(_friendFilter);
         var headerLineH = ImGui.GetTextLineHeight();
         var frameH = ImGui.GetFrameHeight();
@@ -517,8 +532,6 @@ internal sealed class MessagesScreen
         // row. The friend picker still anchors to the top-right corner where the "+" used to sit.
         var pillW = ImGui.GetFrameHeight() * PillShrink(scale) + 8f * scale;
         var pillP = new Vector2(x + size.X - pillW - 2f * scale, y);
-        var pillClicked = false; // the "+" lives in the status bar; the picker opens from there
-
         // The list starts at the content top and keeps its full height: the friend dropdown is
         // a pure overlay drawn after the rows, so opening it never shifts the list.
         var listY = y;
@@ -681,7 +694,7 @@ internal sealed class MessagesScreen
         // Friend picker overlay: painted over the list (never pushing it down). Its widgets are
         // submitted after the rows, so clicks stay with the panel.
         if (_showNewChat)
-            DrawFriendDropdown(pillP, size.X, listY, pillClicked, scale);
+            DrawFriendDropdown(pillP, size.X, listY, scale);
     }
 
     /// <summary>Scale factor for the phone chat's header pills (back + pop out) and the text
@@ -949,7 +962,10 @@ internal sealed class MessagesScreen
         var composerLift = ComposerLiftUnits * scale;
         var anchorH = MathF.Max(0f, messagesH - composerLift);
         var flow = _chatFlow.TryGetValue(peer, out var f) ? f : _chatFlow[peer] = new ChatFlow();
-        var offsets = flow.Step(ids, heights, itemSp, anchorH, ImGui.GetIO().DeltaTime);
+        // The global Settings "Reduced motion" preference: on, a new arrival (and every older
+        // message's reflow) is at its settled slot the same frame — no birth glide, no fade ramp.
+        var offsets = flow.Step(ids, heights, itemSp, anchorH, ImGui.GetIO().DeltaTime,
+            reducedMotion: Security.ReducedMotionPolicy.Enabled);
 
         // Latch re-measurement, AFTER the flow step and only on SETTLED frames (mid-slide the
         // geometry is transient and would misread as "scrolled up", unlocking the follow).

@@ -1,145 +1,95 @@
-using FFXIVClientStructs.FFXIV.Client.UI.Arrays;
-using System.Collections.Generic;
-using System.Linq;
+using FFXIVClientStructs.FFXIV.Client.UI.Agent;
+using FFXIVClientStructs.FFXIV.Client.UI.Info;
 
 namespace WardrobeBridge.Security;
 
 /// <summary>
-/// Reads the game's friend list (names + online flags) from the client's SocialList ATK arrays
-/// and caches it, so the messenger's new-message picker never blocks the draw thread or forces
-/// a game-API hit on every open. Refreshes at most once per <see cref="CacheSeconds"/> and only
-/// when asked (LazyRefresh). Reading goes through FFXIVClientStructs' RaptureAtkUnitManager
-/// singleton; the game populates these arrays when it updates the social window, so the data is
-/// whatever the client last knew — good enough for a picker, and the manual Name@World fallback
-/// stays available for anyone not on the friends list.
-/// Pure-data design: the game-touching part is isolated in <see cref="TryReadGame"/>; everything
-/// else (cache age, filtering, parsing) is unit-testable without the game.
+/// Reads the game's friend list (names, worlds, online flags) from the client's live friend-list
+/// info proxy (<see cref="AgentFriendlist"/> → <see cref="InfoProxyFriendList"/>) and caches it.
+///
+/// The proxy is the client's own friend model: the server fills it at login and keeps it current
+/// for the session, whether or not the in-game Friends window has ever been opened. The ATK
+/// "<c>SocialList</c>" arrays this used to read are a UI-bound copy that only exists while that
+/// window updates (often empty), and their <c>PlayerName</c> labels are not 'Name@World' — so the
+/// picker came up empty. Every other Dalamud friend-list consumer reads this proxy.
+///
+/// The cache policy (TTL, short retry after an empty read, filtering) is the pure
+/// <see cref="FriendListCache"/>; the game-touching part is isolated in <see cref="TryReadGame"/>.
 /// </summary>
 public sealed class FriendListService
 {
-    /// <summary>Cache window for the friend list read (~10 minutes): reads happen while the
-    /// Messages screen draws (cheap, in-process array reads on the draw thread), so by the time
-    /// the picker opens the cache is nearly always fresh and no per-open game-API hit happens.</summary>
-    public const int CacheSeconds = 600;
+    private readonly FriendListCache _cache = new();
 
-    /// <summary>One cached friend: lowercase 'Name@World' key, display name, online flag.</summary>
-    public sealed record FriendEntry(string Key, string Name, string World, bool Online);
-
-    private readonly object _gate = new();
-    private List<FriendEntry> _cache = new();
-    private DateTime _lastReadUtc = DateTime.MinValue;
-    private bool _everFailed;
-
-    public FriendListService()
-    {
-    }
-
-    /// <summary>Cached friends (may be empty). Never throws; never blocks on the game.</summary>
-    public IReadOnlyList<FriendEntry> Cached
-    {
-        get { lock (_gate) return _cache.ToList(); }
-    }
+    /// <summary>Cached friends (may be empty).</summary>
+    public IReadOnlyList<FriendEntry> Cached => _cache.Cached;
 
     /// <summary>True once a game read has failed or returned nothing (picker shows fallback).</summary>
-    public bool Unavailable => _everFailed;
+    public bool Unavailable => _cache.Unavailable;
 
-    /// <summary>Forced refresh, ignoring the cache age — used when the picker is (re)opened so a
-    /// friend list that became readable (e.g. the user just opened the in-game Social window)
-    /// shows up immediately instead of after the cache interval.</summary>
+    /// <summary>Forced refresh, ignoring the cache age — the picker (re)opening asks for one so a
+    /// friend list that became readable since the last read shows up immediately.</summary>
     public IReadOnlyList<FriendEntry> Refresh()
     {
-        lock (_gate) _lastReadUtc = DateTime.MinValue;
+        _cache.Invalidate();
         return Get();
     }
 
-    /// <summary>Returns cached entries, refreshing in place if the cache is older than
-    /// <see cref="CacheSeconds"/>. The refresh itself reads the client's arrays (fast, in-process).</summary>
+    /// <summary>Returns cached entries, re-reading the game when the cache is stale. The read is
+    /// in-process array access (fast, on the draw thread).</summary>
     public IReadOnlyList<FriendEntry> Get()
     {
-        lock (_gate)
-        {
-            if ((DateTime.UtcNow - _lastReadUtc).TotalSeconds < CacheSeconds)
-                return _cache.ToList();
-        }
-        var fresh = TryReadGame();
-        lock (_gate)
-        {
-            _lastReadUtc = DateTime.UtcNow;
-            if (fresh is { Count: > 0 })
-            {
-                _cache = fresh;
-                _everFailed = false;
-            }
-            else
-            {
-                _everFailed = true; // keep whatever the cache had; picker offers manual fallback
-            }
-            return _cache.ToList();
-        }
+        var now = DateTime.UtcNow;
+        if (_cache.IsFresh(now))
+            return _cache.Cached;
+        return _cache.Apply(now, TryReadGame());
     }
 
-    /// <summary>Filters cached friends by a substring across name/world (case-insensitive),
-    /// online first, then alphabetical.</summary>
+    /// <summary>Filters friends by a substring across name/world/key, online first, then alphabetical.</summary>
     public static List<FriendEntry> Filter(IReadOnlyList<FriendEntry> friends, string query)
-    {
-        var q = query.Trim();
-        IEnumerable<FriendEntry> source = friends;
-        if (q.Length > 0)
-            source = source.Where(f => f.Name.Contains(q, StringComparison.OrdinalIgnoreCase)
-                                       || f.World.Contains(q, StringComparison.OrdinalIgnoreCase)
-                                       || f.Key.Contains(q, StringComparison.OrdinalIgnoreCase));
-        return source
-            .OrderByDescending(f => f.Online)
-            .ThenBy(f => f.Name, StringComparer.OrdinalIgnoreCase)
-            .ToList();
-    }
+        => FriendListCache.Filter(friends, query);
 
     /// <summary>True when the text is a plausible 'Name@World' (used to offer a manual-start row).</summary>
     public static bool LooksLikeNameAtWorld(string text)
-    {
-        var t = text.Trim();
-        var at = t.IndexOf('@');
-        return at > 0 && at < t.Length - 1 && !t.Contains(' ');
-    }
+        => FriendListCache.LooksLikeNameAtWorld(text);
 
-    /// <summary>Reads the friend list from the game's SocialList arrays. Isolated so failures
-    /// (wrong client state, binding changes) degrade to the manual-entry fallback.</summary>
-    private unsafe List<FriendEntry>? TryReadGame()
+    /// <summary>Reads the friend list from the client's friend-list info proxy. Isolated so failures
+    /// (not logged in, null proxy, binding changes) degrade to the manual-entry fallback.</summary>
+    private static unsafe List<FriendEntry>? TryReadGame()
     {
         try
         {
-            var stringArray = SocialListStringArray.Instance();
-            var numberArray = SocialListNumberArray.Instance();
-            if (stringArray is null || numberArray is null)
+            var agent = AgentFriendlist.Instance();
+            if (agent is null)
+                return null;
+            var proxy = agent->InfoProxy;
+            if (proxy is null)
+                return null;
+            var entries = ((InfoProxyCommonList*)proxy)->CharDataSpan;
+            if (entries.IsEmpty)
                 return null;
 
-            // Layout per client: number array holds one entry block per friend slot with an
-            // online/status field; string array holds the full 'Name@World' labels.
-            var labels = ReadLabels(stringArray);
-            var online = ReadOnlineFlags(numberArray);
-            if (labels.Count == 0)
-                return null;
-
-            var result = new List<FriendEntry>(labels.Count);
-            for (var i = 0; i < labels.Count; i++)
+            var worldNames = ReadWorldNames(entries);
+            var result = new List<FriendEntry>(entries.Length);
+            foreach (ref readonly var entry in entries)
             {
-                var label = labels[i].Trim();
-                if (label.Length == 0)
+                if (entry.ContentId == 0)
+                    continue; // empty slot
+                var name = entry.NameString.Trim();
+                if (name.Length == 0)
                     continue;
-                var at = label.LastIndexOf('@');
-                if (at <= 0 || at >= label.Length - 1)
-                    continue; // skip malformed rows rather than guessing
-                var name = label[..at].Trim();
-                var world = label[(at + 1)..].Trim();
-                var isOnline = i < online.Count && online[i];
+                var worldId = entry.CurrentWorld != 0 ? entry.CurrentWorld : entry.HomeWorld;
+                if (worldId == 0)
+                    continue;
+                if (!worldNames.TryGetValue(worldId, out var world) || string.IsNullOrWhiteSpace(world))
+                    continue; // no world name -> cannot key 'Name@World'
                 result.Add(new FriendEntry(
                     Key: $"{name}@{world}".ToLowerInvariant(),
                     Name: name,
                     World: world,
-                    Online: isOnline));
+                    Online: entry.State != InfoProxyCommonList.CharacterData.OnlineStatus.Offline));
             }
             // Online-first, alphabetical — matches the picker's Filter ordering for consistency.
-            return Filter(result, string.Empty);
+            return result.Count == 0 ? null : FriendListCache.Filter(result, string.Empty);
         }
         catch
         {
@@ -147,28 +97,20 @@ public sealed class FriendListService
         }
     }
 
-    /// <summary>Extracts 'Name@World' labels from the SocialList string array, skipping UI junk.</summary>
-    private static unsafe List<string> ReadLabels(SocialListStringArray* array)
+    /// <summary>World id → display name for every world the proxy's entries point at, resolved
+    /// once per read from Lumina's World sheet (the proxy stores ids, not names).</summary>
+    private static unsafe Dictionary<ushort, string> ReadWorldNames(ReadOnlySpan<InfoProxyCommonList.CharacterData> entries)
     {
-        var result = new List<string>(200);
-        var friends = array->Friends;
-        for (var i = 0; i < friends.Length; i++)
+        var result = new Dictionary<ushort, string>();
+        var sheet = Plugin.DataManager.Excel.GetSheet<Lumina.Excel.Sheets.World>();
+        foreach (ref readonly var entry in entries)
         {
-            var name = friends[i].PlayerName.ToString();
-            if (string.IsNullOrWhiteSpace(name))
+            var id = entry.CurrentWorld != 0 ? entry.CurrentWorld : entry.HomeWorld;
+            if (id == 0 || result.ContainsKey(id))
                 continue;
-            result.Add(name);
+            if (sheet.TryGetRow(id, out var row))
+                result[id] = row.Name.ExtractText();
         }
-        return result;
-    }
-
-    /// <summary>Extracts per-slot online flags from the SocialList number array (StatusIconId != 0).</summary>
-    private static unsafe List<bool> ReadOnlineFlags(SocialListNumberArray* array)
-    {
-        var result = new List<bool>(200);
-        var players = array->Players;
-        for (var i = 0; i < players.Length; i++)
-            result.Add(players[i].StatusIconId != 0);
         return result;
     }
 }
