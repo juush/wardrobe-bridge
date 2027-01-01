@@ -1042,6 +1042,32 @@ public sealed class TabletPanel : IUiPanel
         }
     }
 
+    /// <summary>The non-allocating row subtitle for a mod: "Author  ·  Version  ·  Folder"
+    /// with blank fields skipped, matching the old string.Join/Where output byte-for-byte.
+    /// No LINQ, no array, no enumerator per visible row per frame.</summary>
+    private static string ModSubtitle(ModEntry mod)
+    {
+        Span<char> buf = stackalloc char[256];
+        var len = 0;
+        AddPart(ref buf, ref len, mod.Author);
+        AddPart(ref buf, ref len, mod.Version);
+        AddPart(ref buf, ref len, mod.Folder);
+        return len == 0 ? string.Empty : buf[..len].ToString();
+    }
+
+    private static void AddPart(ref Span<char> buf, ref int len, string? part)
+    {
+        if (string.IsNullOrWhiteSpace(part)) return;
+        if (len > 0)
+        {
+            "  ·  ".AsSpan().CopyTo(buf.Slice(len, 5));
+            len += 5;
+        }
+        var n = Math.Min(part.Length, buf.Length - len);
+        part.AsSpan(0, n).CopyTo(buf.Slice(len, n));
+        len += n;
+    }
+
     /// <summary>Drag the tablet by its title/header strip; the position is saved to the config.</summary>
     private void HandleDrag()
     {
@@ -1959,7 +1985,7 @@ public sealed class TabletPanel : IUiPanel
         var nameY = p.Y + 7f * scale;
         dl.AddText(new Vector2(textX, nameY), ImGui.ColorConvertFloat4ToU32(mod.Enabled ? TabletChrome.Text : TabletChrome.Muted), mod.Name);
 
-        var sub = string.Join("  ·  ", new[] { mod.Author, mod.Version, mod.Folder }.Where(s => !string.IsNullOrWhiteSpace(s)));
+        var sub = ModSubtitle(mod);
         if (sub.Length > 0)
             dl.AddText(new Vector2(textX, nameY + ImGui.GetTextLineHeight() + 2f), ImGui.ColorConvertFloat4ToU32(TabletChrome.Muted), sub);
 
@@ -2067,7 +2093,7 @@ public sealed class TabletPanel : IUiPanel
             }
 
                 ImGui.PushStyleColor(ImGuiCol.Text, ImGui.ColorConvertFloat4ToU32(TabletChrome.Muted));
-            var sub = string.Join("  ·  ", new[] { mod.Author, mod.Version, mod.Folder }.Where(s => !string.IsNullOrWhiteSpace(s)));
+            var sub = ModSubtitle(mod);
             if (sub.Length > 0)
                 ImGui.TextWrapped(sub);
             ImGui.PopStyleColor();
@@ -2075,8 +2101,9 @@ public sealed class TabletPanel : IUiPanel
             var collection = _penumbra.ActiveCollection(_config.Collection);
             if (collection is { } c)
             {
+                var current = _penumbra.CurrentSettings(c.Id, mod.Directory);
                 if (mod.Enabled)
-                    DrawModOverrides(mod.Directory, c.Id, scale);
+                    DrawModOverrides(mod.Directory, current, scale);
                 if (TabletChrome.Toggle("##detail-enabled", mod.Enabled))
                 {
                     _penumbra.SetEnabled(c.Id, mod.Directory, !mod.Enabled);
@@ -2088,7 +2115,6 @@ public sealed class TabletPanel : IUiPanel
                 ImGui.Separator();
 
                 var available = _penumbra.AvailableSettings(mod.Directory);
-                var current = _penumbra.CurrentSettings(c.Id, mod.Directory);
                 var tabsMode = _config.TabletModSettingsTabs;
                 if (available.Count == 0)
                 {
@@ -2160,28 +2186,29 @@ public sealed class TabletPanel : IUiPanel
     /// <summary>Cache for the detail card's override summary: the paths are read from disk only
     /// when the card opens (or its options change), never on the draw path every frame.</summary>
     private ModOverrides.Summary? _overrideSummary;
-    private string? _overrideSummaryKey;
+    private object? _overrideSummarySource;
 
     /// <summary>
     /// What an enabled mod overrides, shown on the detail card right above the Enabled toggle:
     /// its selected options and the categories (animation, model, minion, ...) with the names of
     /// the game files they redirect. The applied paths come from the same local definition
     /// (default_mod.json / group_*.json, live or .bak) the conflict scan uses; nothing is fetched
-    /// over IPC here. Read once per (mod, selection) and cached.
+    /// over IPC here. Read once per (mod, selection) and cached. The selected-options snapshot is
+    /// PASSED IN (the drawer already fetched it at :2117) — an IPC call per frame while the
+    /// drawer is open was the cache's whole point defeated.
     /// </summary>
-    private void DrawModOverrides(string modDirectory, Guid collectionId, float scale)
+    private void DrawModOverrides(string modDirectory, Dictionary<string, List<string>> selected, float scale)
     {
-        var selected = _penumbra.CurrentSettings(collectionId, modDirectory);
-        var key = modDirectory + "|" + string.Join("|", selected
-            .OrderBy(kv => kv.Key, StringComparer.Ordinal)
-            .Select(kv => kv.Key + "=" + string.Join(",", kv.Value)));
-        if (_overrideSummaryKey != key)
+        // Cheap identity key: the settings dict's reference changes when Penumbra returns a new
+        // selection (the IPC result is rebuilt per call), so the recompute is gated on content
+        // change without per-frame LINQ key building.
+        if (!ReferenceEquals(selected, _overrideSummarySource))
         {
+            _overrideSummarySource = selected;
             var applied = _meta.HasDefinition(modDirectory)
                 ? _meta.AppliedFiles(modDirectory, selected)
                 : Array.Empty<string>();
             _overrideSummary = ModOverrides.Summarize(applied, selected);
-            _overrideSummaryKey = key;
         }
 
         var summary = _overrideSummary;
