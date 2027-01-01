@@ -974,12 +974,13 @@ internal sealed class MessagesScreen
         ImGui.PopStyleVar();
         ImGui.PopStyleColor();
 
-        // Composer. All controls are pills of the same height as the text input; the emoji
-        // toggle is square and its glyph is centred in the pill like the Send label.
+        // Composer. All controls are pills of the same height as the text input. Layout: ONE
+        // full-width input (Enter sends), the emoji toggle nested INSIDE the box at its right
+        // edge (submitted after the input so the button wins hover in its corner), no send
+        // pill — the input's hint doubles as the send affordance ("Write a message... ↵").
         var compY = pos.Y + size.Y - inputH - compLift;
         var emojiW = inputH;
-        var sendW = 46f * scale;
-        var inputW = size.X - emojiW - sendW - 12f * scale;
+        var inputW = size.X - 4f * scale;
         ImGui.SetCursorScreenPos(new Vector2(pos.X + 2f * scale, compY));
         ImGui.SetNextItemWidth(inputW);
         // After a successful send (Enter or the Send pill) the composer regains keyboard focus
@@ -999,7 +1000,7 @@ internal sealed class MessagesScreen
         ImGui.PushStyleColor(ImGuiCol.FrameBg, TabletChrome.GuiColor(TabletChrome.Track));
         ImGui.PushStyleColor(ImGuiCol.FrameBgHovered, TabletChrome.GuiColor(TabletChrome.Track));
         ImGui.PushStyleColor(ImGuiCol.FrameBgActive, TabletChrome.GuiColor(TabletChrome.Track));
-        var submitted = ImGui.InputTextWithHint("##msgs-compose", "Write a message...", ref _draft, MessageCodec.MaxMessageChars, ImGuiInputTextFlags.EnterReturnsTrue);
+        var submitted = ImGui.InputTextWithHint("##msgs-compose", "Write a message... ↵", ref _draft, MessageCodec.MaxMessageChars, ImGuiInputTextFlags.EnterReturnsTrue);
         ImGui.PopStyleColor(3);
         {
             var cMin = new Vector2(pos.X + 2f * scale, compY);
@@ -1008,33 +1009,22 @@ internal sealed class MessagesScreen
                 ImDrawFlags.RoundCornersAll, 1.5f * scale);
         }
 
-        // Emoji picker toggle.
-        var ep = new Vector2(pos.X + 2f * scale + inputW + 4f * scale, compY);
+        // Emoji toggle INSIDE the box: overlapping interactive widgets resolve to the LAST
+        // submitted for hover, so declaring it after the input makes its rect win hover in
+        // its corner while typing elsewhere in the box still edits normally. Padding puts the
+        // square glyph chip clear of the rounded corner.
+        var ep = new Vector2(pos.X + 2f * scale + inputW - emojiW - 6f * scale, compY + (inputH - emojiW) * 0.5f);
         ImGui.SetCursorScreenPos(ep);
-        if (ImGui.InvisibleButton("##msgs-emoji-toggle", new Vector2(emojiW, inputH)))
+        if (ImGui.InvisibleButton("##msgs-emoji-toggle", new Vector2(emojiW, emojiW)))
             _emojiPickerOpen = !_emojiPickerOpen;
-        dl.AddRectFilled(ep, ep + new Vector2(emojiW, inputH),
-            TabletChrome.GuiColor(ImGui.IsItemHovered() ? TabletChrome.RowHover : TabletChrome.Track), 8f * scale);
+        dl.AddRectFilled(ep, ep + new Vector2(emojiW, emojiW),
+            TabletChrome.GuiColor(ImGui.IsItemHovered() ? TabletChrome.RowHover : new Vector4(0f)), 8f * scale);
         var emojiGlyph = "☺";
         dl.AddText(new Vector2(ep.X + (emojiW - ImGui.CalcTextSize(emojiGlyph).X) * 0.5f,
-                ep.Y + (inputH - ImGui.GetTextLineHeight()) * 0.5f),
+                ep.Y + (emojiW - ImGui.GetTextLineHeight()) * 0.5f),
             TabletChrome.GuiColor(TabletChrome.Text), emojiGlyph);
 
-        // Send button.
-        var sp = new Vector2(ep.X + emojiW + 4f * scale, compY);
-        ImGui.SetCursorScreenPos(sp);
-        var canSend = !string.IsNullOrWhiteSpace(_draft);
-        if (ImGui.InvisibleButton("##msgs-send", new Vector2(sendW, inputH)) && canSend)
-            submitted = true;
-        var sendHover = ImGui.IsItemHovered();
-        dl.AddRectFilled(sp, sp + new Vector2(sendW, inputH),
-            TabletChrome.GuiColor(canSend ? (sendHover ? TabletChrome.Accent : TabletChrome.AccentDim) : TabletChrome.Track), 8f * scale);
-        var sendLabel = "Send";
-        var sw = ImGui.CalcTextSize(sendLabel).X;
-        dl.AddText(new Vector2(sp.X + (sendW - sw) * 0.5f, sp.Y + (inputH - ImGui.GetTextLineHeight()) * 0.5f),
-            TabletChrome.GuiColor(canSend ? TabletChrome.Text : TabletChrome.Muted), sendLabel);
-
-        if (submitted && canSend)
+        if (submitted && !string.IsNullOrWhiteSpace(_draft))
         {
             var body = _draft.Trim();
             _draft = string.Empty;
@@ -1049,20 +1039,23 @@ internal sealed class MessagesScreen
         // (same reason as the friend dropdown above): ImGui renders a parent's draw data before
         // its children's, so a popover painted on this window's draw list lands UNDER the
         // bubbles no matter the call order, and a button on the parent is never hovered because
-        // the chat child owns the mouse over its rect.
+        // the chat child owns the mouse over its rect. Anchored above the emoji chip; the
+        // outside-click dismissal treats the chip's own rect as the toggle.
+        var chipTop = new Vector2(pos.X + 2f * scale + inputW - emojiW - 6f * scale, compY);
+        var chipRect = new Vector4(chipTop.X, chipTop.Y, chipTop.X + emojiW, chipTop.Y + inputH);
         if (_emojiPickerOpen)
-            DrawEmojiPicker(new Vector2(pos.X + 2f * scale, compY - 86f * scale), size.X - 4f * scale, scale);
+            DrawEmojiPicker(new Vector2(pos.X + 2f * scale, compY - 86f * scale), size.X - 4f * scale, scale, chipRect);
     }
 
-    private void DrawEmojiPicker(Vector2 pos, float width, float scale)
+    private void DrawEmojiPicker(Vector2 pos, float width, float scale, Vector4 toggleRect)
     {
         var cols = 9;
         var cell = 22f * scale;
         var rows = (EmojiCatalog.All.Count + cols - 1) / cols;
         var h = rows * cell + 8f * scale;
-        // Click outside the picker closes it; the toggle pill itself stays with its own button.
-        var toggle = new Vector4(pos.X + width - (46f * scale + 2f * scale), pos.Y + h + 86f * scale - ImGui.GetFrameHeight(),
-            pos.X + width - 2f * scale, pos.Y + h + 86f * scale);
+        // Click outside the picker closes it; the emoji chip's own rect (passed in from the
+        // composer) is the toggle, so clicking it doesn't fight the dismissal.
+        var toggle = toggleRect;
         var mouse = ImGui.GetMousePos();
         var inside = mouse.X >= pos.X && mouse.X <= pos.X + width && mouse.Y >= pos.Y && mouse.Y <= pos.Y + h;
         if (!inside && ImGui.IsMouseClicked(ImGuiMouseButton.Left) &&
