@@ -1474,6 +1474,17 @@ public sealed class TabletPanel : IUiPanel
             _config.Save(Plugin.PluginInterface);
     }
 
+    /// <summary>The Settings "Font" pick changed: persist the family value and swap the font in
+    /// immediately (Geist loads the Geist face; Legacy restores the app-synced font or the
+    /// Dalamud-default base font). TabletFont.SetUserFont runs the load off the UI thread and
+    /// leaves the previous font in place when the download fails.</summary>
+    private void SetTabletFont(Security.TabletFontChoice choice)
+    {
+        _config.TabletFontFamily = TabletFontPolicy.ToConfigValue(choice);
+        _config.Save(Plugin.PluginInterface);
+        TabletFont.SetUserFont(choice);
+    }
+
     /// <summary>The Settings "Messaging" switch changed: hide the tile (or bring it back) and close
     /// an open Messages screen / float. Saves through the standard config save.</summary>
     private void SetMessagingEnabled(bool enabled)
@@ -1654,6 +1665,53 @@ public sealed class TabletPanel : IUiPanel
             y += rowH;
         }
         y = cardTop + cardH + 26f * scale;
+
+        // --- Section: Font ---
+        // The tablet/phone font: two choices only (user directive): "Geist (new)" — the default —
+        // and "Legacy" (the pre-experiment behaviour: the desktop app's synced font, else
+        // Dalamud's default face + emoji merge). Sound: the row toggles between the two with the
+        // same radio-dot look as the Atelier shape rows. A pick wins over the app's font sync;
+        // the choice persists in Configuration.TabletFontFamily and applies immediately through
+        // TabletFont.SetUserFont (a failed download keeps the previous font, logs a Warning).
+        y = DrawSettingsSection(dl, "Font", x, y, w, scale);
+        var fontChoice = TabletFontPolicy.Parse(_config.TabletFontFamily);
+        var fontRows = new (Security.TabletFontChoice Choice, string Subtitle)[]
+        {
+            (Security.TabletFontChoice.Geist, "Geist Sans — the new Atelier font"),
+            (Security.TabletFontChoice.Legacy, "App-synced font, else the Dalamud default"),
+        };
+        var fontCardH = fontRows.Length * rowH + 8f * scale;
+        dl.AddRectFilled(new Vector2(x, y), new Vector2(x + w, y + fontCardH), TabletChrome.GuiColor(TabletChrome.Surface), 16f * scale);
+        for (var i = 0; i < fontRows.Length; i++)
+        {
+            var ry = y + 4f * scale + i * rowH;
+            ImGui.SetCursorScreenPos(new Vector2(x + 8f * scale, ry));
+            var hit = ImGui.InvisibleButton($"##settings-font-{i}", new Vector2(w - 16f * scale, rowH));
+            if (ImGui.IsItemHovered())
+                dl.AddRectFilled(new Vector2(x + 8f * scale, ry), new Vector2(x + w - 8f * scale, ry + rowH), TabletChrome.GuiColor(TabletChrome.RowHover), 12f * scale);
+            var selected = fontChoice == fontRows[i].Choice;
+            dl.AddText(new Vector2(x + 24f * scale, ry + 9f * scale), TabletChrome.GuiColor(TabletChrome.Text), TabletFontPolicy.Label(fontRows[i].Choice));
+            var fontSub = fontRows[i].Subtitle;
+            var fontSubMaxW = w - 24f * scale - 44f * scale;
+            while (fontSub.Length > 4 && ImGui.CalcTextSize(fontSub).X > fontSubMaxW)
+                fontSub = fontSub[..^4] + "...";
+            dl.AddText(new Vector2(x + 24f * scale, ry + 32f * scale), TabletChrome.GuiColor(TabletChrome.Muted), fontSub);
+            var dotC = new Vector2(x + w - 32f * scale, ry + rowH * 0.5f);
+            if (selected)
+            {
+                dl.AddCircleFilled(dotC, 8f * scale, TabletChrome.GuiColor(TabletChrome.Accent));
+                dl.AddCircle(dotC, 8f * scale, ImGui.ColorConvertFloat4ToU32(TabletChrome.Surface), 0, 2f * scale);
+            }
+            else
+            {
+                dl.AddCircle(dotC, 8f * scale, TabletChrome.GuiColor(TabletChrome.Track), 0, 2f * scale);
+            }
+            if (i < fontRows.Length - 1)
+                dl.AddLine(new Vector2(x + 24f * scale, ry + rowH), new Vector2(x + w - 24f * scale, ry + rowH), TabletChrome.GuiColor(TabletChrome.Track), 1f);
+            if (hit && !selected)
+                SetTabletFont(fontRows[i].Choice);
+        }
+        y += fontCardH + 26f * scale;
 
         // --- Section: Atelier ---
         // The product name for the companion device (Wardrobe Atelier). Two rows, radio-style:
