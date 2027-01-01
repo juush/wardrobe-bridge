@@ -936,7 +936,13 @@ internal sealed class MessagesScreen
         // gap. During the slide the column additionally carries `topOffset`, decaying to 0,
         // which pushes the newest bubble up from the composer edge.
         var topGap = MathF.Max(0f, messagesH - stackFlowH);
-        ImGui.SetCursorPosY(topGap + topOffset);
+        // The slide offset stays OUT of the layout: it is handed to DrawMessage as a draw-time
+        // column offset. Putting it in SetCursorPosY made the content topOffset px taller than
+        // the viewport for the whole slide, so ImGui flashed the scrollbar in (stealing width
+        // and rewrapping the bubbles) and removed it again at settle — the split-second
+        // scrollbar jump on every send. With the layout held at its settled size the scroll
+        // geometry never changes and the thumb never moves.
+        ImGui.SetCursorPosY(topGap);
         ImGui.BeginGroup();
         for (var i = 0; i < list.Length; i++)
         {
@@ -945,7 +951,7 @@ internal sealed class MessagesScreen
             var t = 1f;
             if (i >= firstNew)
                 t = Math.Clamp((animT - (i - firstNew) * 0.12f) / 0.88f, 0f, 1f);
-            DrawMessage(chatDl, list[i], size.X, bubbleMaxW, scale, t * t);
+            DrawMessage(chatDl, list[i], size.X, bubbleMaxW, scale, t * t, topOffset);
         }
         ImGui.EndGroup();
         // EndGroup() re-emits the group as one item, so the cursor is one ItemSpacing.Y below
@@ -962,11 +968,12 @@ internal sealed class MessagesScreen
         // SetScrollY only takes effect at the next BeginChild and is clamped against the
         // previous frame's content size, so a target derived from the stale max lands one
         // frame behind the settle (topOffset → 0) and the thumb visibly hops. Writing
-        // stackFlowH + topOffset - messagesH is the exact bottom-of-content target for every
-        // frame, slide or settled; when the stack is shorter than the viewport it clamps to 0.
+        // stackFlowH - messagesH is the exact bottom-of-content target for every frame; when
+        // the stack is shorter than the viewport it clamps to 0. (topOffset is draw-time only
+        // since it left the layout, so it is no longer part of the target.)
         if (stuck)
         {
-            ImGui.SetScrollY(MathF.Max(0f, stackFlowH + topOffset - messagesH));
+            ImGui.SetScrollY(MathF.Max(0f, stackFlowH - messagesH));
             if (forced)
                 _forceBottomFrames--;
         }
@@ -1131,14 +1138,16 @@ internal sealed class MessagesScreen
     /// system lines muted and centred. Drawn in the child's screen space. <paramref name="enter"/>
     /// (0..1) eases the arrival: the bubble starts ~14px lower and transparent, sliding up and
     /// fading in as new messages populate (old messages shift up because the content grows).</summary>
-    private void DrawMessage(ImDrawListPtr dl, ChatMessage m, float width, float bubbleMaxW, float scale, float enter = 1f)
+    private void DrawMessage(ImDrawListPtr dl, ChatMessage m, float width, float bubbleMaxW, float scale, float enter = 1f, float colOff = 0f)
     {
         var lineH = ImGui.GetTextLineHeight();
         var pad = 8f * scale;
         // Arrival slide: enter 0 -> 14px·scale low and fully transparent; 1 -> settled. Applied
         // to the draw positions and alphas only, never the Dummy layout height, so the flow
-        // never rewraps mid-animation.
-        var dy = (1f - enter) * 14f * scale;
+        // never rewraps mid-animation. colOff is the arrival slide's whole-column draw offset
+        // (decays to 0): the newest bubble rides it down, and the whole stack shifts so the
+        // push reads as the stack sliding up out of the composer.
+        var dy = (1f - enter) * 14f * scale + colOff;
         var ea = TabletChrome.GuiColor(TabletChrome.Accent); byte eaA = 0xFF;
         var sa = TabletChrome.GuiColor(TabletChrome.Surface); byte saA = 0xFF;
         if (enter < 1f)
