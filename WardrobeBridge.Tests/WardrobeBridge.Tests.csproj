@@ -107,6 +107,12 @@
     <Compile Include="../WardrobeBridge/Security/MarketplaceFetchPolicy.cs" Link="MarketplaceFetchPolicy.cs" />
     <Compile Include="../WardrobeBridge/Security/OgParser.cs" Link="OgParser.cs" />
     <Compile Include="../WardrobeBridge/Security/LinkMetaCache.cs" Link="LinkMetaCache.cs" />
+    <!-- Sync-shell foundation: typed peer-message envelope, pair/consent state machine,
+         persisted pair store, outfit manifest. Pure. -->
+    <Compile Include="../WardrobeBridge/Security/SyncEnvelope.cs" Link="SyncEnvelope.cs" />
+    <Compile Include="../WardrobeBridge/Security/SyncPairs.cs" Link="SyncPairs.cs" />
+    <Compile Include="../WardrobeBridge/Security/SyncPairStore.cs" Link="SyncPairStore.cs" />
+    <Compile Include="../WardrobeBridge/Security/OutfitManifest.cs" Link="OutfitManifest.cs" />
   </ItemGroup>
 
 </Project>
