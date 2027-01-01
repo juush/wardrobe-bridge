@@ -720,12 +720,12 @@ internal sealed class StatusBar
         {
             var (pMin, pMax) = NotifyPanelShapeToggle.TabRect(i, shapeRowMin, shapeRowMax, _shapeLabelW[0], _shapeLabelW[1], scale);
             var isActive = i == activeTab;
-            var pillFill = isActive ? TabletChrome.Accent : TabletChrome.Track;
+            var tabFill = isActive ? TabletChrome.Accent : TabletChrome.Track;
             if (!isActive && ImGui.IsMouseHoveringRect(pMin, pMax))
-                pillFill = TabletChrome.RowHover;
+                tabFill = TabletChrome.RowHover;
             var pA = (uint)(int)Math.Clamp(alpha * 255f, 0f, 255f) << 24;
             uint PillCol(Vector4 c) => (ImGui.ColorConvertFloat4ToU32(c) & 0x00FFFFFFu) | pA;
-            dl.AddRectFilled(pMin, pMax, PillCol(pillFill), pMax.Y - pMin.Y);
+            dl.AddRectFilled(pMin, pMax, PillCol(tabFill), pMax.Y - pMin.Y);
             var lw = ImGui.CalcTextSize(NotifyPanelShapeToggle.Tabs[i]).X;
             dl.AddText(new Vector2(pMin.X + (pMax.X - pMin.X - lw) * 0.5f, pMin.Y + (pMax.Y - pMin.Y - ImGui.GetTextLineHeight()) * 0.5f),
                 PillCol(isActive ? TabletChrome.Text : TabletChrome.Muted), NotifyPanelShapeToggle.Tabs[i]);
@@ -763,8 +763,8 @@ internal sealed class StatusBar
             var rowMax = new Vector2(max.X - pillPad, y + rowH);
             _rowMins.Add(rowMin);
             _rowMaxs.Add(rowMax);
-            var hovered = ImGui.IsMouseHoveringRect(rowMin, rowMax);
-            dl.AddRectFilled(rowMin, rowMax, hovered ? pillHover : pillFill, 8f * scale, ImDrawFlags.RoundCornersAll);
+            var rowHovered = ImGui.IsMouseHoveringRect(rowMin, rowMax);
+            dl.AddRectFilled(rowMin, rowMax, rowHovered ? pillHover : pillFill, 8f * scale, ImDrawFlags.RoundCornersAll);
             dl.AddRect(rowMin, rowMax, pillStroke, 8f * scale, ImDrawFlags.RoundCornersAll, 1f * scale);
             var textX = rowMin.X + pillPad;
             // The actor line is a single line, clamped with an ellipsis when too long.
