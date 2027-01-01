@@ -145,6 +145,10 @@ internal sealed class MessagesScreen
     /// <summary>The per-peer sync menu (block animations/sounds/everything, unpair) — open
     /// only while a PAIRED conversation is on screen and its header "Sync" pill was clicked.</summary>
     private bool _syncMenuOpen;
+    /// <summary>Row ✕ buttons whose left-click PRESS was seen (pressed this frame or still
+    /// held). The close fires on RELEASE inside the ✕; geometry-resolved clicks have no ImGui
+    /// item to own state, so this set is the press memory. Keyed by the per-row ID.</summary>
+    private readonly HashSet<uint> _closePressed = new();
     /// <summary>One-frame latch: the picker was just opened, so its first draw forces a fresh
     /// friend-list read and does not treat the opening click as an outside click.</summary>
     private bool _friendPickerJustOpened;
@@ -811,6 +815,10 @@ internal sealed class MessagesScreen
         // scrolling still works; only the BAR is disabled.
         ImGui.BeginChild("##msgs-list", new Vector2(size.X, listH), false, ImGuiWindowFlags.NoScrollbar);
         var rowDl = ImGui.GetWindowDrawList();
+        // Geometry-resolved ✕ presses remember no item state: clear press memory when the
+        // button is up anywhere (nothing can be mid-press across frames without a hold).
+        if (!ImGui.IsAnyMouseDown())
+            _closePressed.Clear();
         var convs = _messenger!.Conversations.ToList();
         if (convs.Count == 0)
         {
@@ -926,43 +934,54 @@ internal sealed class MessagesScreen
 
             // Hover close button, on the RIGHT side of the row (hover-only): removes the
             // conversation from the LIST without deleting its persisted history (closing hides
-            // the chat; reopening the user reloads the file). InvisibleButton keeps the row's
-            // own click target clean; the ✕ ink is muted and brightens on hover.
+            // the chat; reopening the user reloads the file). The ✕ ink is muted and brightens
+            // on hover.
             //
-            // The visibility gate is the POINTER IN THE ROW (not the row item's IsItemHovered):
-            // the ✕ overlaps the row's rect and is submitted after it, so ImGui's overlapping-
-            // item rule hands hover to the ✕ the moment the pointer reaches it — gating the
-            // submission on the row's hover made the button vanish on alternating frames and
-            // swallowed clicks. Submitted for the whole row-hover, its press/hold state is
-            // stable across frames and the click always lands. See ConversationRowHit.
+            // This is deliberately NOT an InvisibleButton: the row button (submitted first,
+            // covering the whole row INCLUDING the ✕ zone) can claim the click and starve the
+            // close item — two overlapping items fighting over one pointer is exactly the
+            // flicker/click-miss family of bugs this button has had twice. Instead the click is
+            // resolved by raw geometry + frame mouse state, which no item can steal: the row's
+            // own InvisibleButton is defused over the ✕ zone (see its click handler below), and
+            // a LEFT-CLICK RELEASE fully inside the ✕ rect closes. Press-inside/release-outside
+            // does NOT fire, so dragging through can't misclose.
             var closeRect = ConversationRowHit.CloseRect(p, rowW, rowH, scale);
             var ptr = ImGui.GetIO().MousePos;
             var rowMax = p + new Vector2(rowW, rowH);
             var pointerInRow = ConversationRowHit.PointerInRow(ptr, p, rowMax);
             var pointerInClose = ConversationRowHit.PointerInClose(ptr, closeRect.Min, closeRect.Max);
-            if (pointerInRow)
+            var closeHoverNow = pointerInClose && pointerInRow;
+            // Track per-row press state so release fires only when the press began here.
+            var pressId = ImGui.GetID("##convclose");
+            if (closeHoverNow && ImGui.IsMouseDown(ImGuiMouseButton.Left))
+                _closePressed.Add(pressId);
+            var wasPressed = _closePressed.Contains(pressId);
+            if (wasPressed && ImGui.IsMouseReleased(ImGuiMouseButton.Left))
             {
-                var closeD = closeRect.Max.X - closeRect.Min.X;
-                ImGui.SetCursorScreenPos(closeRect.Min);
-                ImGui.PushID("##close");
-                if (ImGui.InvisibleButton("##convclose", new Vector2(closeD, closeD)))
+                _closePressed.Remove(pressId);
+                if (closeHoverNow)
                 {
-                    // Just remove the row from the list — history stays on disk and comes back
-                    // when the user opens a chat with this peer again. If the hidden chat is the
-                    // one open in the tablet, close that too so nothing dangles off-list.
+                    // History stays on disk and comes back when the user opens a chat with
+                    // this peer again. If the hidden chat is the one open in the tablet,
+                    // close that too so nothing dangles off-list.
                     if (string.Equals(_peer, c.Peer, StringComparison.OrdinalIgnoreCase))
                         _peer = null;
                     _messenger!.Remove(c.Peer);
                 }
-                var closeHover = ImGui.IsItemHovered();
-                var cx = closeRect.Min.X + closeD * 0.5f;
-                var cy = closeRect.Min.Y + closeD * 0.5f;
+            }
+            else if (!closeHoverNow && !ImGui.IsMouseDown(ImGuiMouseButton.Left))
+            {
+                _closePressed.Remove(pressId); // stale press (pointer left, button up): reset
+            }
+            if (pointerInRow)
+            {
+                var cx = closeRect.Min.X + (closeRect.Max.X - closeRect.Min.X) * 0.5f;
+                var cy = closeRect.Min.Y + (closeRect.Max.Y - closeRect.Min.Y) * 0.5f;
                 var arm = 4.5f * scale;
-                var ink = closeHover ? TabletChrome.Text : TabletChrome.Muted;
+                var ink = closeHoverNow ? TabletChrome.Text : TabletChrome.Muted;
                 var col = TabletChrome.GuiColor(ink);
                 rowDl.AddLine(new Vector2(cx - arm, cy - arm), new Vector2(cx + arm, cy + arm), col, 1.4f * scale);
                 rowDl.AddLine(new Vector2(cx - arm, cy + arm), new Vector2(cx + arm, cy - arm), col, 1.4f * scale);
-                ImGui.PopID();
             }
 
             // Hand the cursor back at the row's natural bottom edge: whether or not the ✕
@@ -989,7 +1008,7 @@ internal sealed class MessagesScreen
             // The row's own click handler yields to the ✕ zone: on the frame the pointer enters
             // the close zone ImGui's last-item rule may still report the row as hovered/hit, and
             // opening the chat while the user is aiming at its close button is the wrong action.
-            if (hit && !pointerInClose)
+            if (hit && !pointerInClose && !closeHoverNow)
             {
                 if (IsPoppedOut?.Invoke(c.Peer) == true)
                 {
