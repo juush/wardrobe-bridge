@@ -86,6 +86,76 @@ public class RadioFramesTests
     }
 
 
+    /// <summary>The same four frames with the first frame's 9-bit main_data_begin field
+    /// (side info, bytes 4..5) set to 100: joining a live Icecast stream mid-song hands you a
+    /// frame that expects 100 bytes of bit reservoir from earlier frames that were never
+    /// delivered, so NLayer's first DecodeFrame returns 0 samples (BitReservoir.AddBits is
+    /// false for a non-zero overlap on an empty reservoir).</summary>
+    private static byte[] FixtureMp3MidStreamJoin()
+    {
+        const string b64 =
+        "//vgZDIACORvRI13AAIAAA0goAABLeYvAhn+AAAAADSDAAAAHA1/Xs1xV005QEypB8x+Qw2Adg4QiQ4QdQ14PQzHGMxVGkx9" +
+        "IUyDHkxtGExVEkw/DUwpCEwZA04INCjdA4QODjUgyCLQJgKDqBoSy5aAdFdQdib9w47DWGGMQa47kYsZ142/7/xuX56z7UjE" +
+        "YpMN08spOZ591UpI3L7ffzr08bjEspMMMKSURiNxunp6enp5XTyykpLGFSkpKSX09PT09PT09PSUlJSUlJSUlJT09PT09PT0" +
+        "9PSUlJSUlJSUlJT09PT09PT09PSUlJSUlJSUlJT09PT09PT09PSUlJSUlJSUlJT09PT09PT09ukpKSkpKSkpLFPT09PT5555" +
+        "0lJSUlJSYYYW869PbzDwwAAAAADw8PDwwAAAAADw8PDzGey7Axyv3mMFACqjI/8TYwf4C6Mr3Sijf1DO8wicNyOrOG6gaCqn" +
+        "nrCRAgBoTE6wxowu0MQMGLAOh4AbMCHAQFKzcWTPCV9W5v6TI61hTObaNtsxyX1pb9W0bRdxkJEmjESaKUMSrRuW3+47MUl4" +
+        "zGYDMZyMMEMyQR5uxhYysfj20ZIKpg0XGNRoY3HxgIQmJhPVvSrKa7Vs3qusTEwvAIYMOh4w6IgQETCgVMKBmisz8/l9+Y7U" +
+        "ppTZyCoKMGgwweEAsAzBQFMEAlBEYFARgMAVcJZT9jGHKXVF89vPGvdSNLIlmU5i8ReJaKKKgLKkxpNclle5UlWePalLl/36" +
+        "1rGQZUyxnhUFZzBjOoekrkwm1GoftyWelVWteztVv3nV1ektNf5lWt3Ln09NjKaC1TVZE+t+46VXF0XijTKoZclYV4naVu//" +
+        "/////PuMl1lKblizdrcsxb5RU//////yldJXu2O6y3yxYiVyfu2pUkxBTUU0LjCqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq" +
+        "qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq" +
+        "qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq" +
+        "qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq" +
+        "qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq" +
+        "qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq//viZAAJ9ad/wZd9AAIAAA0g4AABGT4FAs/xBsgAADSAAAAE" +
+        "dYADAVAJMwFoCRMFUBjTAPAVgwKkHcNbVr6zR9ip8xYYONMKqB6TBPwZQwW0FkMGNBMDAgQHJezzsRnaw5tG1q4HQb/Q+txU" +
+        "XAeUcsPyxYoZMRTXKT2o88wapxT8pAqOzF2vVoi0t4qLtJTeZpBtpfUI9Tyj7jOZ81Z71mriJmk2qeEs+Lm1eKnqll75l33k" +
+        "v9vX6tVhp35H1Y+GO11d9rP54xrSOl5atF6m6uH+NbpbkxrbFhaUwB8AlMB8AhjA8QQ8wcgIuMQjGtza/s3M2l0a7MQ2Caj/" +
+        "OdOHy03xDje/PNNo0w4Bkw3IjcUFBeqin4INIBcYVIo2QMD4IALCij+T3GC4SPBArjxexHsmncShyLio0nMge40osVo9zzzj" +
+        "4KUxkkYTNNVXdGs4omtyTLO92bLQllTL3cWNvjt0J02qWfLHDZPt2Gopmo6kQVGjaEzObdtFQzKxpRdvLyOpva7tNC+ZIPke" +
+        "0Rj0hKMtuDIftubuHllOgcNjjlZPHC0xBTUU0LjCqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq" +
+        "qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqTEFNRTQu" +
+        "MKqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq" +
+        "qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq" +
+        "qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq" +
+        "qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq" +
+        "qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq" +
+        "qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq" +
+        "qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq" +
+        "qv/74mQACPYSgUET/FmiAAANIAAAARZluQtPsG/IAAA0gAAABL1AAwH8COMCMAvTAwQSowUQJDMLtG+DTlNh40xEbQMKuB8z" +
+        "VaCMkFk2Coje1FNSF8DEJS0E4t3w5r6bXxJJRt8uKDhkiPAjgwm9I3PFKdDaQxsx8vUvWdLmlaVTPS5xiKK0aramHQxs0vPX" +
+        "bJ5Tnu2NidZsnmrQ6HRUpx17FUoh0viVohs8nGNrV9zp4o7G+4bUPi+Gnru+n7KtkMfUsrqH3nHPPNlmm+3TE0rfczUt5uGT" +
+        "VZU53LW8XFpoXTEJtRvZyFdkaIAMAKABjAQwD8wIgCOMELBNTCdg8w0F91oM/6D0DCgwVswSIDmMCUAqDAgwJkwIAEMMBMAS" +
+        "gcAFtca3DkbvX8zp7sn4K9j+ye2P0JkKbHbRw1/FObVVO5tnNgqgbdeuj9fatfpZZqVglqisDU3CVKhfSzKEEtO1Sl1b73Sf" +
+        "93i3er5nSPdoZc2WGfoz7SnY+efOz6RFoXKXxydfciOfPewf1lTvqbxv850nabtKaKyJiCmopoXGFVVVVVVVVVVVVVVVVVVV" +
+        "VVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV" +
+        "VVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVUxBTUU0LjBVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV" +
+        "VVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV" +
+        "VVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV" +
+        "VVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV" +
+        "VVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV" +
+        "VVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV" +
+        "VVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV" +
+        "VVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVX/++JkAAn2IX9BM+wbcgAADSAAAAEayg0AT7DNwAAANIAA" +
+        "AAQAL+AAYD4BHmBEgYBgXAJiYJuEoGFnDkJpae6SaSkN8mFHhARgTAEiYCmAnGBjATJgfoJwYFSAtAoBBTWD1V2T9pme67nm" +
+        "dsvMdfWHhmqDGrECf1zp6VixHCnOk116fFepWCQLBuyJkkYwbBaXjNXCtmRvTINcS+rhDSZuwehpihdZ26WKS6cIqTqJJXpq" +
+        "eRKxuTA0SYsXbCd3syoe2EhqWCq6hSdzZUcVg11jIiMHmWlDEDSsCsinsrL0SpI7B+8Hy6iHrQYByAOmBPARRglII+YRIEoG" +
+        "J2jipwDGxab6uOQmJ/BThhJ4OiYJqCwmCGAohgg4RWYFKBWmAQAByQ4HBLJiy3Xt0FPupcHi9VrE637Z5AMbVcZfWVSlplOy" +
+        "fRxmaGcOucduFQCLns2tpRiKsxsQVQdzbJRDSVvKbbvDcgeUxqHbKb4iMLxycJPykbZd56djHIPHzcWnwJKOTwhOQ5r+MRLJ" +
+        "GSwBRgU9+d3Trw6jfEYfhF9a3tM+6LxmJG9kb1kpe0288sxq6BAIm4ctVW76W3nyaXRln2mIKaimhcYKqqqqqqqqqqqqqqqq" +
+        "qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqpMQU1F" +
+        "NC4wqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq" +
+        "qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq" +
+        "qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq" +
+        "qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq" +
+        "qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq" +
+        "qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq" +
+        "qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq" +
+        "qqqq";
+        return Convert.FromBase64String(b64);
+    }
+
     private static readonly int[] FixtureFrameOffsets = { 0, 1044, 2089, 3134 };
     private const int FixtureFrameCount = 4;
     private const int FixtureFirstFrameLength = 1044;
@@ -165,6 +235,19 @@ public class RadioFramesTests
         // so at least 3 frames' worth must come out.
         Assert.True(total >= 3 * 1152 * 2 * 4, $"expected >= 3 frames of float stereo PCM, got {total} bytes");
         Assert.Equal(0, total % 8); // whole stereo float sample pairs
+    }
+
+    [Fact]
+    public void Mp3PcmStream_does_not_treat_an_empty_reservoir_first_frame_as_end_of_stream()
+    {
+        // Joining a live stream mid-song: the first frame has no full bit reservoir, so NLayer
+        // decodes it to 0 samples. FillPcm used to return false on that, which PlayLive read as
+        // EOF — playback ended and the service looped reconnects with no audio. The stream must
+        // keep pulling frames until one yields PCM.
+        using var pcm = new Mp3PcmStream(new MemoryStream(FixtureMp3MidStreamJoin()));
+        var buf = new byte[16384];
+        var n = pcm.Read(buf, 0, buf.Length);
+        Assert.Equal(9216, n); // one decoded frame of float stereo PCM, not 0
     }
 
     // ---- RadioStreamLease: response lifetime --------------------------------------------

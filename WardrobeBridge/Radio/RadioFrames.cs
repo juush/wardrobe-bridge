@@ -36,11 +36,6 @@ internal sealed class Mp3PcmStream : Stream
     public Mp3PcmStream(RadioStreamLease lease, Action<string>? log = null)
         : this(lease.Stream, lease, log) { }
 
-    /// <summary>MP3 frames decoded so far — 0 means playback ended before any audio came out
-    /// (the silent reconnect loop the old `using var resp` drain bug caused); the service logs
-    /// that at Warning when playback ends.</summary>
-    internal int FramesDecoded => _reader.FramesDecoded;
-
     public override bool CanRead => true;
     public override bool CanSeek => false;
     public override bool CanWrite => false;
@@ -87,11 +82,14 @@ internal sealed class Mp3PcmStream : Stream
         // Joining a live stream mid-song means the first frame usually has no full bit
         // reservoir yet: NLayer decodes it to 0 samples. That is not end of stream — keep
         // pulling frames until one yields PCM.
-        var frame = _reader.NextFrame();
-        if (frame is null) return false;
-        _pcmLen = _reader.Decompress(frame, _pcmBuf);
-        _pcmPos = 0;
-        return _pcmLen > 0;
+        while (true)
+        {
+            var frame = _reader.NextFrame();
+            if (frame is null) return false;
+            _pcmLen = _reader.Decompress(frame, _pcmBuf);
+            _pcmPos = 0;
+            if (_pcmLen > 0) return true;
+        }
     }
 
     protected override void Dispose(bool disposing)
