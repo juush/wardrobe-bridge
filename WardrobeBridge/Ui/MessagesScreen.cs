@@ -641,7 +641,8 @@ internal sealed class MessagesScreen
             var rightX = p.X + rowW - 10f * scale;
             if (c.Messages.Count > 0)
             {
-                var stamp = c.Messages[^1].AtUtc.ToLocalTime().ToString("HH:mm");
+                // Clock time follows the Settings 12/24-hour preference (shared rule).
+                var stamp = ClockFormat.FormatTime(c.Messages[^1].AtUtc.ToLocalTime());
                 var sw = ImGui.CalcTextSize(stamp).X;
                 rowDl.AddText(new Vector2(rightX - sw, p.Y + 9f * scale), TabletChrome.GuiColor(TabletChrome.Muted), stamp);
             }
