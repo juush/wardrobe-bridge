@@ -246,4 +246,21 @@ public class LinkMetaCacheTests
         Assert.False(cache.AbsorbExternal(Url, "Late app push", T0));
         Assert.Equal("From the plugin", cache.Peek(Url)?.Title);
     }
+
+    [Fact]
+    public void Version_moves_on_every_write_so_the_draw_thread_can_catch_app_fed_results()
+    {
+        var cache = new LinkMetaCache();
+        var v0 = cache.Version;
+        cache.Complete(Url, LinkMeta.Failed("down"), T0);
+        var v1 = cache.Version;
+        Assert.True(v1 > v0);
+        // The bridge-thread path (AbsorbExternal) bumps too — it bypasses the fetch queue.
+        cache.AbsorbExternal(Url + "/2", "From the app", T0);
+        Assert.True(cache.Version > v1);
+        // A rejected absorb (blank title) does not bump.
+        var v3 = cache.Version;
+        cache.AbsorbExternal(Url + "/3", "   ", T0);
+        Assert.Equal(v3, cache.Version);
+    }
 }

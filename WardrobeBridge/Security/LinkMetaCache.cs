@@ -81,6 +81,21 @@ public sealed class LinkMetaCache
         return true;
     }
 
+    /// <summary>Monotonic write-stamp: bumped on every Complete/AbsorbExternal. The draw thread
+    /// compares it against its last-seen value to catch ALL metadata changes — including the
+    /// bridge-thread app-fed results (POST /links/meta), which never pass through the
+    /// ConcurrentQueue the plugin's own fetches use. Without this the slot-height memo keeps
+    /// pre-card heights and the bottom-pin scroll target undershoots (snap/lag on arrival).</summary>
+    private long _version;
+
+    /// <summary>The current write-stamp (compare-and-remember on the draw thread).</summary>
+    public long Version => System.Threading.Volatile.Read(ref _version);
+
+    private void Bump()
+    {
+        System.Threading.Interlocked.Increment(ref _version);
+    }
+
     /// <summary>Publishes a fetch outcome for <paramref name="url"/> (from the fetch thread).
     /// A Ready result is kept; a Failed result is stamped with <paramref name="nowUtc"/> so the
     /// TTL can let a later retry through.</summary>
@@ -89,6 +104,7 @@ public sealed class LinkMetaCache
         if (string.IsNullOrWhiteSpace(url))
             return;
         _byUrl[url] = new Entry(meta, nowUtc);
+        Bump();
     }
 
     /// <summary>Absorbs a title (and optional og:image URL) the desktop app resolved in the
@@ -107,6 +123,7 @@ public sealed class LinkMetaCache
         if (_byUrl.TryGetValue(url, out var existing) && existing.Meta.State == LinkMetaState.Ready)
             return false;
         _byUrl[url] = new Entry(LinkMeta.Ready(cleaned, null), nowUtc);
+        Bump();
         return true;
     }
 
@@ -125,11 +142,13 @@ public sealed class LinkMetaCache
             if (existing.Meta.ImageUrl is { Length: > 0 })
                 return false;
             _byUrl[url!] = existing with { Meta = existing.Meta with { ImageUrl = imageUrl } };
+            Bump();
             return true;
         }
         var cleaned = new string((title ?? string.Empty).Where(c => !char.IsControl(c)).ToArray()).Trim();
         if (cleaned.Length > 200) cleaned = cleaned[..200];
         _byUrl[url!] = new Entry(LinkMeta.Ready(cleaned.Length > 0 ? cleaned : null, imageUrl), nowUtc);
+        Bump();
         return true;
     }
 

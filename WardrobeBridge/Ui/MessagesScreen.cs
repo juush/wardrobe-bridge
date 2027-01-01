@@ -171,6 +171,10 @@ internal sealed class MessagesScreen
     /// agree on which lines are card-height). Invalid between calls — read right after one.</summary>
     private IReadOnlyList<bool> CardLines = Array.Empty<bool>();
 
+    /// <summary>Last-seen <see cref="LinkMetaCache.Version"/>: catches app-fed metadata changes
+    /// (bridge thread) that the plugin's own fetch queue never reports.</summary>
+    private long _linkMetaVersionSeen;
+
     /// <summary>URLs whose "Download with Wardrobe" button was clicked this session (the chip
     /// draws the button's "Queued" feedback until the app stages the download).</summary>
     private readonly HashSet<string> _queuedDownloads = new(StringComparer.Ordinal);
@@ -314,6 +318,7 @@ internal sealed class MessagesScreen
 
     public void Draw(Vector2 contentPos, Vector2 contentSize, float scale)
     {
+        _previewScale = scale;
         PumpGifDecodes();
         // Keep the friend cache warm while the Messages screen is open: Get() refreshes at most
         // once per FriendListService.CacheSeconds, so the picker always opens on near-fresh data
@@ -380,7 +385,7 @@ internal sealed class MessagesScreen
                 var pickerP = new Vector2(areaPos.X + areaSize.X - pickerW - 2f * scale, areaPos.Y);
                 DrawFriendDropdown(pickerP, areaSize.X, areaPos.Y, scale);
             }
-            DrawImagePreview(full, fullSize, scale);
+            DrawImagePreview();
             return;
         }
 
@@ -437,7 +442,7 @@ internal sealed class MessagesScreen
             return;
         }
         DrawChatBubble(chatPos, chatSize, scale, _peer, _rootY);
-        DrawImagePreview(cardPos, cardSize, scale);
+        DrawImagePreview();
     }
 
     /// <summary>Screen Y the speech-bubble edge should root at: the selected row's current
@@ -1578,25 +1583,35 @@ internal sealed class MessagesScreen
         dl.AddRectFilled(rMin, rMax, FadeCol(TabletChrome.GuiColor(bg), alpha), 8f * scale);
         dl.AddRect(rMin, rMax, FadeCol(TabletChrome.GuiColor(TabletChrome.WithAlpha(TabletChrome.Track, 1f)), alpha), 8f * scale);
 
-        // Thumbnail (square, left). RemoteImages returns null until decoded: placeholder panel.
-        // Clicking it opens the fullscreen image preview (DrawImagePreview draws it last).
+        // Thumbnail: contain-fit at the image's TRUE aspect ratio (a portrait screenshot
+        // letterboxes inside the square slot instead of stretching; a landscape one pillar-
+        // boxes). The slot stays square — slot measure parity depends on constant geometry —
+        // and the texture centers inside it. RemoteImages returns null until decoded:
+        // placeholder panel. Clicking it opens the fullscreen image preview (a TOP-LEVEL
+        // window — child-window draw lists are clip-rect'd to the app card and z-ordered
+        // under later chrome, which is why the preview used to peek out behind the window).
         var cardH = rMax.Y - rMin.Y;
         var thumbMin = new Vector2(rMin.X + cardPad, rMin.Y + cardPad);
         var tex = v.ImageUrl is { Length: > 0 } ? _cardImages.Get(v.ImageUrl) : null;
         var size = cardH - cardPad * 2f - ImGui.GetFrameHeight() * 0.24f; // thumb shares the top row with the name
-        if (tex is not null)
-            dl.AddImage(tex.Handle, thumbMin, thumbMin + new Vector2(size, size));
-        else
-            dl.AddRectFilled(thumbMin, thumbMin + new Vector2(size, size),
-                FadeCol(TabletChrome.GuiColor(TabletChrome.WithAlpha(TabletChrome.Muted, 0.25f)), alpha), 6f * scale);
-        if (tex is not null)
+        if (tex is not null && tex.Width > 0 && tex.Height > 0)
         {
+            var fit = MathF.Min(size / tex.Width, size / tex.Height);
+            var draw = new Vector2(tex.Width * fit, tex.Height * fit);
+            var imgMin = thumbMin + (new Vector2(size, size) - draw) * 0.5f;
+            dl.AddImage(tex.Handle, imgMin, imgMin + draw);
+            // Preview button covers the whole square slot (the click target, not the ink).
             ImGui.SetCursorScreenPos(thumbMin);
             if (ImGui.InvisibleButton($"{MessageIdForId(v)}-{v.Index}##preview", new Vector2(size, size)))
             {
                 _previewImage = v.ImageUrl;
                 _previewCaption = v.Label;
             }
+        }
+        else
+        {
+            dl.AddRectFilled(thumbMin, thumbMin + new Vector2(size, size),
+                FadeCol(TabletChrome.GuiColor(TabletChrome.WithAlpha(TabletChrome.Muted, 0.25f)), alpha), 6f * scale);
         }
 
         // Name (right of the thumb, top row), vertically centred on the thumb, ellipsized.
@@ -1663,20 +1678,35 @@ internal sealed class MessagesScreen
     /// <summary>Stable id token for the card's widgets (derived from the URL, stable per link).</summary>
     private static string MessageIdForId(in ChipView v) => v.Link.Url.GetHashCode().ToString("x8");
 
-    /// <summary>The fullscreen image preview over the whole Messages area: a dark scrim (click
-    /// anywhere closes), the image fitted (letterboxed) into the area, and the title caption
-    /// under it. Drawn LAST so it overlays cards, pills and the composer. Reduced motion: the
-    /// preview appears instantly (no fade).</summary>
-    private void DrawImagePreview(Vector2 areaPos, Vector2 areaSize, float scale)
+    /// <summary>The fullscreen image preview as a TOP-LEVEL ImGui window: child-window draw
+    /// lists are clipped to the app card and z-ordered beneath later chrome, so the old
+    /// in-child overlay rendered behind the Messages window. A separate window (no borders,
+    /// no decorations, fixed position over the whole game viewport) draws above everything;
+    /// a fullscreen button closes on click anywhere; the image is letterboxed at its true
+    /// aspect ratio; the card's title captions it. Reduced motion: appears instantly.</summary>
+    private void DrawImagePreview()
     {
         if (_previewImage is null) return;
-        var tex = _cardImages.Get(_previewImage);
-        var dl = ImGui.GetWindowDrawList();
+        var scale = _previewScale;
+        var viewport = ImGui.GetMainViewport();
+        var areaPos = viewport.WorkPos;
+        var areaSize = viewport.WorkSize;
         var areaMax = areaPos + areaSize;
+        ImGui.SetNextWindowPos(areaPos);
+        ImGui.SetNextWindowSize(areaSize);
+        var win = ImGui.Begin("##wardrobe-image-preview",
+            ImGuiWindowFlags.NoDecoration | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoSavedSettings |
+            ImGuiWindowFlags.NoBringToFrontOnFocus | ImGuiWindowFlags.NoNav | ImGuiWindowFlags.NoBackground);
+        if (!win)
+        {
+            ImGui.End();
+            return;
+        }
+        var dl = ImGui.GetWindowDrawList();
+        var tex = _cardImages.Get(_previewImage);
 
         // Scrim + close-on-click: a fullscreen invisible button eats the click first.
         dl.AddRectFilled(areaPos, areaMax, TabletChrome.GuiColor(TabletChrome.WithAlpha(TabletChrome.Track, 0.92f)));
-        ImGui.SetCursorScreenPos(areaPos);
         ImGui.PushStyleColor(ImGuiCol.Button, 0);
         ImGui.PushStyleColor(ImGuiCol.ButtonHovered, 0);
         ImGui.PushStyleColor(ImGuiCol.ButtonActive, 0);
@@ -1704,7 +1734,7 @@ internal sealed class MessagesScreen
             ImGui.PopStyleColor();
         }
 
-        // Caption: the card's title (the preview was opened from that card) — top-centred.
+        // Caption: the card's title (captured at open time from that card's label).
         var caption = _previewCaption;
         if (!string.IsNullOrEmpty(caption))
         {
@@ -1713,8 +1743,14 @@ internal sealed class MessagesScreen
             dl.AddText(capPos, TabletChrome.GuiColor(TabletChrome.Text), caption);
         }
 
-        if (closed) _previewImage = null;
+        ImGui.End();
+        if (closed) { _previewImage = null; _previewCaption = null; }
     }
+
+    /// <summary>The scale at which the preview chrome draws (captured from the latest Messages
+    /// Draw call — the preview opens from a card the user just clicked at that scale).</summary>
+    private float _previewScale = 1f;
+
 
     /// <summary>The title shown above the open image preview (captured at open time from the
     /// card's label — never re-derived, so a live chip update cannot change the caption).</summary>
@@ -1864,6 +1900,14 @@ internal sealed class MessagesScreen
         while (_linkMetaDone.TryDequeue(out var done))
         {
             _linkMeta.Complete(done.Url, done.Meta, DateTime.UtcNow);
+            changed = true;
+        }
+        // App-fed results (POST /links/meta -> LinkMetaCache.Shared from the bridge thread)
+        // bypass the queue above: a moved write-stamp means new titles/images exist and every
+        // slot height can have changed — drop the memo so the measure matches the draw.
+        if (_linkMeta.Version != _linkMetaVersionSeen)
+        {
+            _linkMetaVersionSeen = _linkMeta.Version;
             changed = true;
         }
         var dim = !AppHeartbeat.IsRecentlyAliveNow();
