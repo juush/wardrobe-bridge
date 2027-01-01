@@ -1,12 +1,14 @@
 # Changelog
 
-## 0.1.60 — unreleased
+## 0.1.60 — 2027-01-01
 
 ### Transparency
 - **Your picture shows in the tablet** — the desktop app now sends your signed-in profile picture, display name and profile id to the plugin on your own machine (localhost bridge only). The notifications panel's header bubble shows your picture, and clicking it opens your own profile card. Nothing new is collected or sent anywhere else.
 
 ### Messages
 - **DMs arrive in the notifications sidebar** — a new tell/DM now appears as a row in the tablet's notifications panel (sender + a one-line preview) instead of the floating bubble that popped up over the game window. Rows are skipped while that conversation is already on screen, and the panel's Alerts switch parks new rows as before.
+- **Tap a DM row to open the chat** — clicking a message row in the panel opens that conversation in the tablet's Messages app. If the tablet is closed or minimised, the chat opens in its own small pop-out window instead, showing the message along with your history with that person.
+- **Chat scrolling behaves** — the popped-out chat no longer locks to the bottom: scrolling up with the mouse wheel now reads older messages, and the view follows new messages again once you scroll back down. The theme no longer flickers between colours for a frame when the desktop app pushes a new look.
 
 ## 0.1.59 — 2027-01-01
 
