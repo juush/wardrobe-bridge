@@ -233,12 +233,13 @@ internal static class TabletChrome
             // edge (the nav bar is drawn on top of that sliver).
             // Static status bar: the app window shares the home branch's TOP offset so the bar's
             // top edge never moves between home and app-open. HORIZONTAL keeps the wider 12px
-            // inset: the app card's rounded corners + outline arcs need that clearance from the
-            // screen's own rounded corners (10px shaved them — "edges disappearing"). The bar
+            // inset for screen-corner clearance, plus APP_WINDOW_MARGIN — the user wants a
+            // visibly smaller card so its themed outline never hugs the screen edges. The bar
             // anchors to the screen rect, so this does not shift the clock/notifications.
             // The bottom keeps a fixed 27px wallpaper gap.
-            contentPos = screenMin + new System.Numerics.Vector2(12f, topInset + contentInset.Y);
-            contentSize = new System.Numerics.Vector2(screenSize.X - 24f, screenSize.Y - topInset - contentInset.Y - 27f);
+            const float AppWindowMargin = 10f;
+            contentPos = screenMin + new System.Numerics.Vector2(12f + AppWindowMargin, topInset + contentInset.Y);
+            contentSize = new System.Numerics.Vector2(screenSize.X - 24f - 2f * AppWindowMargin, screenSize.Y - topInset - contentInset.Y - 27f - AppWindowMargin);
         }
         else
         {
