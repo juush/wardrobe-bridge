@@ -431,3 +431,54 @@ public class MessengerCaseForkTests
         finally { Directory.Delete(d, true); }
     }
 }
+
+// ---- closed conversations persist across restarts ---------------------------------------
+
+public class ClosedConversationPersistenceTests
+{
+    private static string Dir()
+    {
+        var d = Path.Combine(Path.GetTempPath(), "wb-closedconv-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(d);
+        return d;
+    }
+
+    [Fact]
+    public void Closed_flag_round_trips_through_the_store()
+    {
+        var d = Dir();
+        try
+        {
+            var store = new ConversationStore(d);
+            var conv = new Conversation { Peer = "Coy Fae@Coeurl", Name = "Coy Fae", Closed = true };
+            conv.Messages.Add(new ChatMessage { Id = "1", Body = "history kept" });
+            store.Save(conv);
+
+            var reloaded = store.Load("Coy Fae@Coeurl");
+            Assert.NotNull(reloaded);
+            Assert.True(reloaded!.Closed);
+            Assert.Single(reloaded.Messages);
+        }
+        finally { Directory.Delete(d, true); }
+    }
+
+    [Fact]
+    public void Unclosed_files_load_unchanged_and_missing_field_defaults_to_open()
+    {
+        var d = Dir();
+        try
+        {
+            var store = new ConversationStore(d);
+            var conv = new Conversation { Peer = "Open@World", Name = "Open" };
+            store.Save(conv);
+            // The serializer emits closed:false for open conversations (default binding);
+            // the important property is the LOAD: a missing field on older files must parse
+            // as open. Prove it by stripping the field entirely and reloading from raw JSON.
+            var path = Path.Combine(d, ConversationStore.FileNameFor("Open@World"));
+            var json = File.ReadAllText(path).Replace("\"closed\":false,", "");
+            File.WriteAllText(path, json);
+            Assert.False(store.Load("Open@World")!.Closed);
+        }
+        finally { Directory.Delete(d, true); }
+    }
+}

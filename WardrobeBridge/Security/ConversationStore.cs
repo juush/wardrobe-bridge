@@ -23,6 +23,11 @@ public sealed class Conversation
     [JsonPropertyName("name")] public string Name { get; set; } = "";
     [JsonPropertyName("messages")] public List<ChatMessage> Messages { get; set; } = new();
     [JsonPropertyName("unread")] public int Unread { get; set; }
+    /// <summary>True when the user closed the conversation from the list (the ✕): the history
+    /// file is kept but the conversation stays OFF the list across restarts. A new incoming
+    /// or outgoing message re-opens it (closed conversations wake on activity, like every
+    /// chat app).</summary>
+    [JsonPropertyName("closed")] public bool Closed { get; set; }
 }
 
 /// <summary>

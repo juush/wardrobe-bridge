@@ -84,6 +84,10 @@ internal sealed class MessengerService
         foreach (var conv in _store.LoadAll())
         {
             if (string.IsNullOrEmpty(conv.Peer)) continue;
+            // Closed conversations (user ✕'d them) stay on disk but OFF the list — persisting
+            // through restarts. They re-open when a message arrives (AddMessage).
+            if (conv.Closed)
+                continue;
             conv.Unread = 0; // unread is a per-session concept (nobody wants yesterday's badge on login)
             _conversations[conv.Peer] = conv;
         }
@@ -114,14 +118,22 @@ internal sealed class MessengerService
             return _conversations.TryGetValue(peer, out var c) ? c : null;
     }
 
-    /// <summary>Removes a conversation from the in-memory list (the list's hover close button).
-    /// The persisted FILE IS KEPT: closing hides the chat, it does not erase it — reopening a
-    /// chat with the same user (GetOrCreate) reloads the full history from disk. Only the
-    /// in-memory copy is dropped. False when the peer had no conversation in memory.</summary>
+    /// <summary>Removes a conversation from the in-memory list (the list's ✕ slide-out).
+    /// The history file is KEPT and marked closed, so the conversation stays hidden across
+    /// plugin restarts — but a new message to/from the peer re-opens it (closed conversations
+    /// wake on activity). False when the peer had no conversation in memory.</summary>
     public bool Remove(string peer)
     {
         lock (_gate)
-            return _conversations.Remove(peer);
+        {
+            if (!_conversations.Remove(peer, out var conv))
+                return false;
+            conv.Closed = true;
+            lock (_saveGate)
+                _store.Save(conv);
+            Changed?.Invoke();
+            return true;
+        }
     }
 
     /// <summary>Gets or creates the conversation for a peer key ("Name@World"). Remembers a
@@ -197,6 +209,14 @@ internal sealed class MessengerService
         lock (_gate)
         {
             conv = GetOrCreate(peer, displayName);
+            // A message to/from a closed conversation re-opens it: the ✕ hides the chat, it
+            // does not mute the peer.
+            if (conv.Closed)
+            {
+                conv.Closed = false;
+                lock (_saveGate)
+                    _store.Save(conv);
+            }
             message = new ChatMessage
             {
                 Id = Guid.NewGuid().ToString("n")[..12],
