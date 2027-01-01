@@ -571,10 +571,14 @@ public sealed class TabletPanel : IUiPanel
             // Reduced motion: the open/close zoom snaps — 0 -> 1 on the frame the app opens and
             // 1 -> 0 on the frame it closes, so the card goes straight to its home tile / full
             // rect with no eased intermediate (the closing hand-off still runs GoHome()).
+            // Open/close zoom pacing (user-tuned): 0.55 s with a quintic ease-out — slower than
+            // the original 0.28 s cubic (which lunged out of the tile), spending more of its
+            // time settling into the full rect. Constant must match the divisor below.
+            const float AppZoomSeconds = 0.55f;
             var dtApp = ImGui.GetIO().DeltaTime;
             if (_closingApp)
             {
-                _appOpenT = ReducedMotion ? 0f : MathF.Max(0f, _appOpenT - dtApp / 0.28f);
+                _appOpenT = ReducedMotion ? 0f : MathF.Max(0f, _appOpenT - dtApp / AppZoomSeconds);
                 if (_appOpenT <= 0f)
                 {
                     _closingApp = false;
@@ -582,7 +586,7 @@ public sealed class TabletPanel : IUiPanel
                 }
             }
             else if (_screen != Screen.Home && _appOpenT < 1f)
-                _appOpenT = ReducedMotion ? 1f : MathF.Min(1f, _appOpenT + dtApp / 0.28f);
+                _appOpenT = ReducedMotion ? 1f : MathF.Min(1f, _appOpenT + dtApp / AppZoomSeconds);
 
             var theme = AppTheme.Custom ?? (_screen == Screen.Folders || _screen == Screen.Mods || _screen == Screen.Detail
                 ? AppTheme.Penumbra
@@ -624,7 +628,10 @@ public sealed class TabletPanel : IUiPanel
                     var winMin = new Vector2(contentPos.X - 3f, contentPos.Y - 3f);
                     var winMax = contentPos + contentSize + new Vector2(3f, 3f);
                     var openT = _appOpenT;
-                    var easedOpen = 1f - (1f - openT) * (1f - openT) * (1f - openT);
+                    // Quintic ease-out: gentler launch than the old cubic — most of the zoom's
+                    // time goes to the settle instead of the first frames.
+                    var easedOpen = 1f - (1f - openT) * (1f - openT) * (1f - openT) *
+                        (1f - openT) * (1f - openT);
                     var from = _appOpenFrom;
                     if (from.X <= 0f || from.Y <= 0f)
                     {
