@@ -98,6 +98,9 @@
     <!-- Chat marketplace-link scanner: manual IndexOf scan, host test against ONE host list,
          punctuation/wrapper trimming, 3-per-message cap. Pure. -->
     <Compile Include="../WardrobeBridge/Security/ChatLinkScanner.cs" Link="ChatLinkScanner.cs" />
+    <!-- Tablet -> app marketplace link queue + app-alive heartbeat. Pure BCL. -->
+    <Compile Include="../WardrobeBridge/Security/PendingLinkQueue.cs" Link="PendingLinkQueue.cs" />
+    <Compile Include="../WardrobeBridge/Security/AppHeartbeat.cs" Link="AppHeartbeat.cs" />
   </ItemGroup>
 
 </Project>
