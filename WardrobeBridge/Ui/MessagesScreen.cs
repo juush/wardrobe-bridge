@@ -217,18 +217,13 @@ internal sealed class MessagesScreen
         var chatPos = new Vector2(cardPos.X + listOuterW + gap, cardPos.Y);
         var chatSize = new Vector2(cardSize.X - listOuterW - gap, cardSize.Y);
 
-        // 1) List bubble. Outline only when a chat is open: with nothing selected the list and
-        // chat bubbles sit side by side and their facing edges read as two stray lines in the
-        // middle of the card (their other edges coincide with the app-card outline, which the
-        // shell now draws reliably). The balloon design puts the edges back on selection.
+        // 1) List bubble: NO outline in any state. With nothing selected its right edge and the
+        // chat bubble's left edge read as two stray lines mid-card; with a chat open the same
+        // pair reappears beside the balloon. The app-card outline frames the list side; the
+        // chat side keeps its speech-balloon outline (rooted at the selected row) only.
         var listRect = new Vector4(cardPos.X, cardPos.Y, listOuterW, cardSize.Y);
         var listMin = new Vector2(listRect.X, listRect.Y);
         var listMax = new Vector2(listRect.X + listRect.Z, listRect.Y + listRect.W);
-        if (_peer is not null)
-        {
-            dl.AddRect(listMin, listMax, TabletChrome.GuiColor(bubbleOutline.Hairline), cardRadius, ImDrawFlags.RoundCornersAll, 3f * scale);
-            dl.AddRect(listMin, listMax, TabletChrome.GuiColor(bubbleOutline.Stroke), cardRadius, ImDrawFlags.RoundCornersAll, 1.5f * scale);
-        }
         DrawConversationList(listMin + new Vector2(inset), new Vector2(listRect.Z - inset * 2f, listRect.W - inset * 2f), scale);
 
         // 2) Chat bubble with the speech-balloon edge.
