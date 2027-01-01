@@ -933,11 +933,13 @@ internal sealed class NotificationsProvider : IStatusProvider
 
     public IEnumerable<StatusItem> GetItems()
     {
+        int count;
+        lock (_gate) count = _items.Count;
         yield return new StatusItem
         {
             Id = "notifications",
             Glyph = "",
-            Label = NotifyAlerts.ChipLabel(AlertsEnabled, _items.Count),
+            Label = NotifyAlerts.ChipLabel(AlertsEnabled, count),
             OnClick = () => BubbleOpen = !BubbleOpen,
         };
     }
