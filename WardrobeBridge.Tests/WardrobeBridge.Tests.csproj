@@ -67,6 +67,8 @@
     <Compile Include="../WardrobeBridge/Security/ZoomTransition.cs" Link="ZoomTransition.cs" />
     <!-- Home-feed tie-stable ordering: (createdAt desc, id desc) total key. Pure. -->
     <Compile Include="../WardrobeBridge/Security/FeedOrder.cs" Link="FeedOrder.cs" />
+    <!-- Enabled-mod override summary: game-path category mapping + grouping. Pure. -->
+    <Compile Include="../WardrobeBridge/Security/ModOverrides.cs" Link="ModOverrides.cs" />
   </ItemGroup>
 
 </Project>

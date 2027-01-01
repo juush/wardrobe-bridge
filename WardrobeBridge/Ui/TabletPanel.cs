@@ -388,6 +388,19 @@ public sealed class TabletPanel : IUiPanel
         if (!_config.TabletOpen)
             return;
 
+        // Minimised: the mini device replaces the tablet. This branch MUST live after the
+        // Shrinking phase above (so the shrink draws the tablet until Done) and BEFORE the
+        // Growing phase below, because the pop-out/un-minimise triggers set TabletMinimized
+        // false BEFORE starting the grow — a grow therefore never competes with a live
+        // minimised flag. Dropping this branch in the zoom rework is what made minimise look
+        // dead: the flag flipped, the shrink completed, and the full tablet simply stayed.
+        // Idle + minimised is the steady state the shrink's Done frame hands over to.
+        if (_config.TabletMinimized)
+        {
+            DrawMinimizedBar(TabletBaseSize);
+            return;
+        }
+
         // A grow in flight draws the tablet content in the growing rect (the caller that
         // un-minimised started it with BeginZoomGrow); once it reports Done the normal full-rect
         // path below takes over with the exact full rect. Reduced motion: the first Evaluate
@@ -2062,6 +2075,8 @@ public sealed class TabletPanel : IUiPanel
             var collection = _penumbra.ActiveCollection(_config.Collection);
             if (collection is { } c)
             {
+                if (mod.Enabled)
+                    DrawModOverrides(mod.Directory, c.Id, scale);
                 if (TabletChrome.Toggle("##detail-enabled", mod.Enabled))
                 {
                     _penumbra.SetEnabled(c.Id, mod.Directory, !mod.Enabled);
@@ -2140,6 +2155,58 @@ public sealed class TabletPanel : IUiPanel
             ImGui.PopStyleVar();
         }
         TabletChrome.RestoreStyleDepth(drawerColorDepth, drawerVarDepth, "TabletPanel.Drawer");
+    }
+
+    /// <summary>Cache for the detail card's override summary: the paths are read from disk only
+    /// when the card opens (or its options change), never on the draw path every frame.</summary>
+    private ModOverrides.Summary? _overrideSummary;
+    private string? _overrideSummaryKey;
+
+    /// <summary>
+    /// What an enabled mod overrides, shown on the detail card right above the Enabled toggle:
+    /// its selected options and the categories (animation, model, minion, ...) with the names of
+    /// the game files they redirect. The applied paths come from the same local definition
+    /// (default_mod.json / group_*.json, live or .bak) the conflict scan uses; nothing is fetched
+    /// over IPC here. Read once per (mod, selection) and cached.
+    /// </summary>
+    private void DrawModOverrides(string modDirectory, Guid collectionId, float scale)
+    {
+        var selected = _penumbra.CurrentSettings(collectionId, modDirectory);
+        var key = modDirectory + "|" + string.Join("|", selected
+            .OrderBy(kv => kv.Key, StringComparer.Ordinal)
+            .Select(kv => kv.Key + "=" + string.Join(",", kv.Value)));
+        if (_overrideSummaryKey != key)
+        {
+            var applied = _meta.HasDefinition(modDirectory)
+                ? _meta.AppliedFiles(modDirectory, selected)
+                : Array.Empty<string>();
+            _overrideSummary = ModOverrides.Summarize(applied, selected);
+            _overrideSummaryKey = key;
+        }
+
+        var summary = _overrideSummary;
+        if (summary is null || !summary.HasAny)
+            return;
+
+        if (summary.Options.Length > 0)
+        {
+            ImGui.PushStyleColor(ImGuiCol.Text, ImGui.ColorConvertFloat4ToU32(TabletChrome.Muted));
+            ImGui.TextWrapped("Options: " + string.Join("  ·  ", summary.Options));
+            ImGui.PopStyleColor();
+        }
+
+        foreach (var bucket in summary.Categories)
+        {
+            var more = bucket.Hidden > 0 ? $"  (+{bucket.Hidden} more)" : string.Empty;
+            ImGui.PushStyleColor(ImGuiCol.Text, ImGui.ColorConvertFloat4ToU32(TabletChrome.Accent));
+            ImGui.TextUnformatted(bucket.Label + ":" + more);
+            ImGui.PopStyleColor();
+            ImGui.PushStyleColor(ImGuiCol.Text, ImGui.ColorConvertFloat4ToU32(TabletChrome.Text));
+            foreach (var item in bucket.Items)
+                ImGui.TextWrapped("  " + item.Name);
+            ImGui.PopStyleColor();
+        }
+        ImGui.Spacing();
     }
 
     /// <summary>
