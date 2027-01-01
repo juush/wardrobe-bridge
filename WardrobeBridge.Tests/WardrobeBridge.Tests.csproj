@@ -95,6 +95,9 @@
     <!-- Chat bottom-follow rules: wheel-up outranks the pin, the latch re-measures only on
          settled idle frames, and a pin re-arms only on a genuinely new message id. Pure. -->
     <Compile Include="../WardrobeBridge/Security/BottomPin.cs" Link="BottomPin.cs" />
+    <!-- Chat marketplace-link scanner: manual IndexOf scan, host test against ONE host list,
+         punctuation/wrapper trimming, 3-per-message cap. Pure. -->
+    <Compile Include="../WardrobeBridge/Security/ChatLinkScanner.cs" Link="ChatLinkScanner.cs" />
   </ItemGroup>
 
 </Project>
