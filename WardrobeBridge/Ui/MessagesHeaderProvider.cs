@@ -48,6 +48,9 @@ internal sealed class MessagesHeaderProvider : AppHeader.IAppHeaderProvider
         /// <summary>A header sync pill fired: pill id + whether a LocalDecision click was the
         /// APPROVE pill. The tablet routes to SyncInbox.LocalAction and sends the reply.</summary>
         public Action<string, bool>? SyncPill { get; init; }
+        /// <summary>Seconds left on the selected peer's pending outgoing request (for the
+        /// "Requested Ns" countdown); null/absent when not waiting.</summary>
+        public Func<string, int?>? SyncSecondsLeft { get; init; }
     }
 
     private readonly Callbacks _callbacks;
@@ -153,12 +156,19 @@ internal sealed class MessagesHeaderProvider : AppHeader.IAppHeaderProvider
                 {
                     var (id, label) = pills[i];
                     var isDeny = id == SyncPrompt.IdDeny;
+                    var isCancel = id == SyncPrompt.IdCancel;
+                    var destructive = isDeny || isCancel;
+                    // The Requested pill's label is LIVE: "Requested Ns" counts down to the
+                    // request's expiry (the tablet feeds SecondsLeft via Callbacks).
+                    if (isCancel && syncState == SyncPairs.PairState.Requested)
+                        label = SyncPrompt.RequestedLabel(_callbacks.SyncSecondsLeft?.Invoke(selected!));
                     // Phone shape (IconsOnly): words don't fit — compact glyphs, tooltips keep
-                    // the meaning. Request ⇄, Approve ✓, Deny ✕, paired menu ◐.
+                    // the meaning. Request ⇄, waiting ⏳, Approve ✓, Deny ✕, paired menu ◐.
                     var glyph = iconsOnly
                         ? id switch
                         {
                             SyncPrompt.IdSync => syncState == SyncPairs.PairState.Paired ? "◐" : "⇄",
+                            SyncPrompt.IdCancel => "⏳",
                             SyncPrompt.IdApprove => "✓",
                             SyncPrompt.IdDeny => "✕",
                             _ => label,
@@ -169,10 +179,10 @@ internal sealed class MessagesHeaderProvider : AppHeader.IAppHeaderProvider
                         Id = "sync-" + id,
                         Glyph = glyph,
                         Label = iconsOnly ? null : label,
-                        Kind = isDeny ? AppHeader.ActionKind.Primary : AppHeader.ActionKind.Toggle,
+                        Kind = destructive ? AppHeader.ActionKind.Primary : AppHeader.ActionKind.Toggle,
                         Order = 40 + i,
                         Enabled = true,
-                        Tone = isDeny
+                        Tone = destructive
                             ? AppHeader.ActionTone.Destructive
                             : syncState == SyncPairs.PairState.Paired
                                 ? AppHeader.ActionTone.Emphasised

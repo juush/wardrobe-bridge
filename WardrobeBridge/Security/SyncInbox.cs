@@ -19,6 +19,19 @@ public sealed class SyncInbox
     /// store's persistence bound; one narrower bound everywhere keeps flooding bounded).</summary>
     public const int MaxPeerKeyLength = SyncPairStore.MaxPeerKeyLength;
 
+    /// <summary>How long an unanswered outgoing request stays pending. After this the request
+    /// expires: our row drops and the caller sends the cancel tell so the peer's Incoming
+    /// prompt clears too (nobody sits on a stale Approve/Deny forever).</summary>
+    public TimeSpan RequestTimeout { get; set; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>Time source (tests inject a fake clock; production uses UTC now).</summary>
+    public Func<DateTime> Clock { get; set; } = static () => DateTime.UtcNow;
+
+    /// <summary>When each pending Requested row entered that state (per canonical key). In
+    /// memory only: a reloaded Requested row simply gets a fresh window, which is the
+    /// friendlier reading of a session restart anyway.</summary>
+    private readonly Dictionary<string, DateTime> _requestedAt = new(StringComparer.Ordinal);
+
     /// <summary>Raised whenever persisted state changed (the UI listens to refresh its
     /// request/approve affordances). Fires after the store save returns.</summary>
     public event Action? Changed;
@@ -47,6 +60,53 @@ public sealed class SyncInbox
     {
         lock (_gate)
             return _peers.TryGetValue(NormKey(peer), out var p) ? (SyncPairs.PairState)p.State : SyncPairs.PairState.None;
+    }
+
+    /// <summary>Seconds until a pending Requested row expires (null when the peer is not
+    /// waiting on our request). Drives the header's "Requested Ns" countdown.</summary>
+    public int? SecondsLeft(string peer)
+    {
+        lock (_gate)
+        {
+            var key = NormKey(peer);
+            if (!_peers.TryGetValue(key, out var p) || (SyncPairs.PairState)p.State != SyncPairs.PairState.Requested
+                || !_requestedAt.TryGetValue(key, out var at))
+                return null;
+            return Math.Max(0, (int)Math.Ceiling((at + RequestTimeout - Clock()).TotalSeconds));
+        }
+    }
+
+    /// <summary>Expires every overdue pending request: drops the row, persists, fires
+    /// <see cref="Changed"/>, and returns (peer, cancel-envelope) pairs for the caller to
+    /// transmit — the peer must learn the request died so ITS Incoming prompt clears.</summary>
+    public IReadOnlyList<(string Peer, string Envelope)> ExpireOverdue()
+    {
+        var expired = new List<(string Peer, string Envelope)>();
+        lock (_gate)
+        {
+            var now = Clock();
+            var overdue = new List<string>();
+            foreach (var p in _peers.Values)
+            {
+                if ((SyncPairs.PairState)p.State == SyncPairs.PairState.Requested
+                    && _requestedAt.TryGetValue(p.Key, out var at)
+                    && now - at >= RequestTimeout)
+                    overdue.Add(p.Key);
+            }
+            foreach (var peer in overdue)
+            {
+                _peers.Remove(peer);
+                _requestedAt.Remove(peer);
+                if (SyncEnvelope.TryBuild(SyncEnvelope.KindSyncCancel, null, out var env))
+                    expired.Add((peer, env));
+            }
+            if (overdue.Count > 0)
+            {
+                SaveLocked();
+                Changed?.Invoke();
+            }
+        }
+        return expired;
     }
 
     /// <summary>Capability blocks for a peer (missing → None). Blocks live ONLY on a Paired
@@ -128,8 +188,12 @@ public sealed class SyncInbox
             if (newState == state && replyKind is null)
                 return null; // stale/duplicate: don't touch storage, don't notify
             if (newState == SyncPairs.PairState.None)
+            {
                 _peers.Remove(peer);
+                _requestedAt.Remove(peer);
+            }
             else
+            {
                 _peers[peer] = new SyncPairStore.Peer
                 {
                     Key = peer,
@@ -137,6 +201,9 @@ public sealed class SyncInbox
                     Handle = row?.Handle,
                     Blocked = newState == SyncPairs.PairState.Paired ? row?.Blocked ?? 0 : (byte)0,
                 };
+                if (newState == SyncPairs.PairState.Requested)
+                    _requestedAt[peer] = Clock();
+            }
             SaveLocked();
             Changed?.Invoke();
             return replyKind;

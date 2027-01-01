@@ -176,6 +176,7 @@ public sealed class TabletPanel : IUiPanel
             // through the inbox and the messenger's encoded path. Approve=true is implicit in
             // the pill id (the provider passes it as the decision bit).
             SyncState = peer => _messenger?.Sync.StateOf(peer) ?? SyncPairs.PairState.None,
+            SyncSecondsLeft = peer => _messenger?.SyncRequestSecondsLeft(peer),
             SyncPill = (pillId, approve) =>
             {
                 if (_messenger is null || _messages.SelectedPeer is not { } peer)

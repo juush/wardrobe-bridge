@@ -43,6 +43,10 @@ internal sealed class MessengerService
     /// <summary>The sync-pair inbox (UI binds request/approve/block controls to it).</summary>
     public SyncInbox Sync => _sync;
 
+    /// <summary>Seconds until a pending outgoing sync request expires (null when not waiting).
+    /// Drives the header's "Requested Ns" countdown pill.</summary>
+    public int? SyncRequestSecondsLeft(string peer) => _sync.SecondsLeft(peer);
+
     /// <summary>Earliest time the next command may be sent (pacing for the game's tell throttle).</summary>
     private DateTime _nextSendAllowed = DateTime.MinValue;
 
@@ -512,6 +516,10 @@ internal sealed class MessengerService
                 }
                 return;
             }
+            // Pending sync requests time out: drop overdue rows and tell the peer (paced by
+            // the same outbox queue as every other tell).
+            foreach (var (peer, env) in _sync.ExpireOverdue())
+                SendEnvelope(peer, env);
             if (_outbox.Count == 0)
                 return;
             var now = DateTime.UtcNow;

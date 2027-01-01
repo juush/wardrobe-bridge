@@ -191,15 +191,21 @@ public class MessagesHeaderProviderTests
     }
 
     [Fact]
-    public void Paired_conversation_shows_the_toggle_look_pill_and_requested_shows_nothing()
+    public void Paired_shows_the_toggle_look_pill_and_requested_shows_the_countdown_pill()
     {
         var paired = SyncProvider(_ => SyncPairs.PairState.Paired)
             .GetActionList(State(peer: "alice"))!.Single(a => a.Id == "sync-" + SyncPrompt.IdSync);
         Assert.Equal("Sync", paired.Text);
         Assert.Equal(AppHeader.ActionTone.Emphasised, paired.Tone);
 
-        Assert.DoesNotContain(SyncProvider(_ => SyncPairs.PairState.Requested)
-            .GetActionList(State(peer: "alice")) ?? [], a => a.Id.StartsWith("sync-"));
+        // Waiting: the pill reads "Requested Ns" (destructive, withdrawable). The countdown
+        // comes from the inbox callback the tablet wires.
+        var waiting = SyncProvider(_ => SyncPairs.PairState.Requested);
+        var req = waiting.GetActionList(State(peer: "alice"))!.Single(a => a.Id == "sync-" + SyncPrompt.IdCancel);
+        Assert.Equal("Requested", req.Text);
+        Assert.Equal(AppHeader.ActionTone.Destructive, req.Tone);
+        req.Invoked!.Invoke();
+        Assert.Equal((SyncPrompt.IdCancel, true), _fired);
     }
 
     [Fact]
