@@ -24,6 +24,9 @@ internal sealed class MessengerPopupPanel : IUiPanel
     private readonly Action<string> _openInTablet;
     /// <summary>Optional full visibility check (tablet OR popped-out float) for the peer.</summary>
     private readonly Func<string, bool>? _isVisible;
+    /// <summary>The Settings "Messaging" switch (live read): false suppresses new popups and
+    /// closes one already showing, so nothing messenger-related appears while it is off.</summary>
+    private readonly Func<bool> _isEnabled;
 
     // Current popup state. _queue holds further arrivals while one is showing.
     private string _peer = string.Empty;
@@ -44,19 +47,24 @@ internal sealed class MessengerPopupPanel : IUiPanel
         Func<bool> tabletVisible,
         Func<string?> activePeer,
         Action<string> openInTablet,
-        Func<string, bool>? isVisible = null)
+        Func<string, bool>? isVisible = null,
+        Func<bool>? isEnabled = null)
     {
         _messenger = messenger;
         _tabletVisible = tabletVisible;
         _activePeer = activePeer;
         _openInTablet = openInTablet;
         _isVisible = isVisible;
+        _isEnabled = isEnabled ?? (() => true);
         if (messenger is not null)
             messenger.Inbound += OnInbound;
     }
 
     private void OnInbound(Conversation conv, ChatMessage msg)
     {
+        // The Settings "Messaging" switch is the only way in: while it is off no popup is raised.
+        if (!_isEnabled())
+            return;
         // No popup when this conversation is already on screen: open in the tablet, or floating
         // in the popped-out chat window.
         if (_isVisible is not null)
@@ -84,6 +92,14 @@ internal sealed class MessengerPopupPanel : IUiPanel
 
     public void Draw()
     {
+        // Toggling Messaging off while a popup is showing drops it (and its queued arrivals).
+        if (!_isEnabled())
+        {
+            _queue.Clear();
+            _active = false;
+            _closing = false;
+            return;
+        }
         if (!_active) return;
         var now = ImGui.GetTime();
         var age = (float)(now - _bornAt);
@@ -146,7 +162,7 @@ internal sealed class MessengerPopupPanel : IUiPanel
         // Click handling via a zero-decoration overlay window sized to the bubble.
         ImGui.SetNextWindowPos(min);
         ImGui.SetNextWindowSize(max - min);
-        ImGui.PushStyleColor(ImGuiCol.WindowBg, new Vector4(0, 0, 0, 0));
+        ImGui.PushStyleColor(ImGuiCol.WindowBg, TabletChrome.GuiColor(TabletChrome.WithAlpha(TabletChrome.Surface, 0f)));
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, Vector2.Zero);
         var open = false;
         if (ImGui.Begin("##msgs-popup-hit", ImGuiWindowFlags.NoDecoration | ImGuiWindowFlags.NoMove |

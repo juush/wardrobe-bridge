@@ -22,6 +22,10 @@ namespace WardrobeBridge.Ui;
 internal sealed class MessengerService
 {
     private readonly IPluginLog _log;
+    /// <summary>The Settings "Messaging" switch (live read, no restart): false gates off the chat
+    /// hook, the outbox, Send, and AddMessage's inbound recording. Default true so a service built
+    /// without the connection (tests) keeps its old behaviour.</summary>
+    private readonly Func<bool> _messagingEnabled;
     private readonly ConversationStore _store;
     private readonly ChunkAssembler _assembler = new();
     private readonly Dictionary<string, Conversation> _conversations = new(StringComparer.Ordinal);
@@ -49,9 +53,10 @@ internal sealed class MessengerService
     /// <summary>Raised when conversations change, so the screen can refresh ordering.</summary>
     public event Action? Changed;
 
-    public MessengerService(IPluginLog log)
+    public MessengerService(IPluginLog log, Func<bool>? messagingEnabled = null)
     {
         _log = log;
+        _messagingEnabled = messagingEnabled ?? (() => true);
         var root = Path.Combine(Plugin.PluginInterface.ConfigDirectory.FullName, "messages");
         _store = new ConversationStore(root);
         try { _store.Init(root); } catch (Exception e) { _log.Warning(e, "Atelier: could not create messaging directory"); }
@@ -138,6 +143,20 @@ internal sealed class MessengerService
     public ChatMessage AddMessage(string peer, string? displayName, bool outgoing, string body, bool system = false)
     {
         ChatMessage message;
+        // The chat hook and the outbox both gate on the switch above, but a direct caller (the
+        // screen's composer, or a send that raced the toggle) must not slip through either:
+        // while messaging is disabled nothing gets recorded or persisted.
+        if (!_messagingEnabled())
+        {
+            return new ChatMessage
+            {
+                Id = string.Empty,
+                Outgoing = outgoing,
+                Body = body,
+                AtUtc = DateTime.UtcNow,
+                System = system,
+            };
+        }
         Conversation conv;
         lock (_gate)
         {
@@ -177,6 +196,8 @@ internal sealed class MessengerService
     /// </summary>
     public bool Send(string peer, string? displayName, string text)
     {
+        if (!_messagingEnabled())
+            return false;
         if (Plugin.Objects.LocalPlayer is null)
             return false;
         // Plain text (default): the text travels verbatim as the tell body, so a player without
@@ -262,6 +283,8 @@ internal sealed class MessengerService
     {
         try
         {
+            if (!_messagingEnabled())
+                return;
             if (cm.LogKind != XivChatType.TellIncoming && cm.LogKind != XivChatType.TellOutgoing)
                 return;
             var outgoing = cm.LogKind == XivChatType.TellOutgoing;
@@ -347,6 +370,17 @@ internal sealed class MessengerService
     {
         try
         {
+            if (!_messagingEnabled())
+            {
+                // Drop anything queued before the switch went off: a stale tell must never be
+                // typed into the chat box later (not even after messaging is turned back on).
+                if (_outbox.Count > 0)
+                {
+                    lock (_gate)
+                        _outbox.Clear();
+                }
+                return;
+            }
             if (_outbox.Count == 0)
                 return;
             var now = DateTime.UtcNow;

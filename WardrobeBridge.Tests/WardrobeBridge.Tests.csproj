@@ -36,9 +36,13 @@
     <Compile Include="../WardrobeBridge/Security/ConversationStore.cs" Link="ConversationStore.cs" />
     <Compile Include="../WardrobeBridge/Security/GifDecoder.cs" Link="GifDecoder.cs" />
     <Compile Include="../WardrobeBridge/Security/EmojiCatalog.cs" Link="EmojiCatalog.cs" />
+    <Compile Include="../WardrobeBridge/Security/EmojiAtlasData.cs" Link="EmojiAtlasData.cs" />
+    <Compile Include="../WardrobeBridge/Security/PngDecoder.cs" Link="PngDecoder.cs" />
     <Compile Include="../WardrobeBridge/Security/SymbolFontCmap.cs" Link="SymbolFontCmap.cs" />
     <Compile Include="../WardrobeBridge/Security/MessagePopout.cs" Link="MessagePopout.cs" />
     <Compile Include="../WardrobeBridge/Security/OutfitStore.cs" Link="OutfitStore.cs" />
+    <Compile Include="../WardrobeBridge/Security/WhatsNew.cs" Link="WhatsNew.cs" />
+    <Compile Include="../WardrobeBridge/Security/MessagingGate.cs" Link="MessagingGate.cs" />
   </ItemGroup>
 
 </Project>

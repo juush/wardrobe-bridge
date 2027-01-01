@@ -226,7 +226,7 @@ internal sealed class AetherLensScreen
             TabletChrome.GuiColor(TabletChrome.Text), "AetherLens");
 
         ImGui.SetCursorScreenPos(new Vector2(contentPos.X, contentPos.Y + titleH));
-        ImGui.PushStyleColor(ImGuiCol.ChildBg, new Vector4(0f, 0f, 0f, 0f));
+        ImGui.PushStyleColor(ImGuiCol.ChildBg, TabletChrome.GuiColor(TabletChrome.WithAlpha(TabletChrome.Surface, 0f)));
         ImGui.BeginChild("##aetherlens-feed", new Vector2(contentSize.X, contentSize.Y - titleH), false, ImGuiWindowFlags.None);
 
         if (posts.Length == 0)
@@ -368,11 +368,8 @@ internal sealed class AetherLensScreen
         var top = contentPos.Y + backH + 4f * scale;
         var bodyH = contentSize.Y - (top - contentPos.Y);
         var gap = 10f * scale;
-        var leftW = MathF.Max(contentSize.X * 0.55f, contentSize.X - 300f * scale);
-        leftW = MathF.Min(leftW, contentSize.X - 160f * scale);
-        var rightW = contentSize.X - leftW - gap;
 
-        // The two panes are glass panels in the messenger language: translucent Surface,
+        // The panes are glass panels in the messenger language: translucent Surface,
         // lifted Track outline + outer dark hairline (no opaque fill, no drop shadow).
         var outline = TabletChrome.OutlineFor();
         var paneRadius = 12f * scale;
@@ -382,37 +379,79 @@ internal sealed class AetherLensScreen
             dl.AddRect(min, max, TabletChrome.GuiColor(outline.Hairline), paneRadius, ImDrawFlags.RoundCornersAll, 3f * scale);
             dl.AddRect(min, max, TabletChrome.GuiColor(outline.Stroke), paneRadius, ImDrawFlags.RoundCornersAll, 1.5f * scale);
         }
-        var panePad = 10f * scale;
+
+        if (TabletPanel.NarrowLayout)
+        {
+            // Phone shape: stack the panes — media on top at full width, comments below filling
+            // the rest of the card. The two-column split collapses to a 150px-wide comments
+            // column on a phone, which is the bug this branch fixes; give the comments pane at
+            // least 55% of the body height so the list and composer stay usable.
+            var mediaH = bodyH * 0.42f;
+            var commentsH = bodyH - mediaH - gap;
+            if (commentsH < bodyH * 0.55f)
+                commentsH = bodyH * 0.55f;
+            mediaH = MathF.Max(40f * scale, bodyH - commentsH - gap);
+            GlassPane(new Vector2(contentPos.X, top), new Vector2(contentPos.X + contentSize.X, top + mediaH));
+            DrawPostMedia(post, new Vector2(contentPos.X, top), new Vector2(contentSize.X, mediaH), scale);
+            var cTop = top + mediaH + gap;
+            GlassPane(new Vector2(contentPos.X, cTop), new Vector2(contentPos.X + contentSize.X, cTop + commentsH));
+            DrawPostComments(post, new Vector2(contentPos.X, cTop), new Vector2(contentSize.X, commentsH), scale, outline);
+            return;
+        }
+
+        var leftW = MathF.Max(contentSize.X * 0.55f, contentSize.X - 300f * scale);
+        leftW = MathF.Min(leftW, contentSize.X - 160f * scale);
+        var rightW = contentSize.X - leftW - gap;
 
         // Left: image fills the column; caption pinned at the bottom under it.
         var leftPane = new Vector2(leftW, bodyH);
         GlassPane(new Vector2(contentPos.X, top), new Vector2(contentPos.X, top) + leftPane);
-        ImGui.SetCursorScreenPos(new Vector2(contentPos.X, top));
-        ImGui.PushStyleColor(ImGuiCol.ChildBg, new Vector4(0f, 0f, 0f, 0f));
-        ImGui.BeginChild("##aetherlens-post-left", leftPane, false, ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse);
+        DrawPostMedia(post, new Vector2(contentPos.X, top), leftPane, scale);
+
+        // Right: comments list (scrolling) + comment box at the bottom.
+        var rx = contentPos.X + leftW + gap;
+        GlassPane(new Vector2(rx, top), new Vector2(rx, top) + new Vector2(rightW, bodyH));
+        DrawPostComments(post, new Vector2(rx, top), new Vector2(rightW, bodyH), scale, outline);
+    }
+
+    /// <summary>The post's image pane: cover-cropped image filling the pane above, caption
+    /// wrapped under it. Shared by the tablet's left column and the phone's stacked top pane.</summary>
+    private void DrawPostMedia(AetherLensPost post, Vector2 panePos, Vector2 paneSize, float scale)
+    {
+        var panePad = 10f * scale;
+        var (paneW, paneH) = (paneSize.X, paneSize.Y);
+        ImGui.SetCursorScreenPos(panePos);
+        ImGui.PushStyleColor(ImGuiCol.ChildBg, TabletChrome.GuiColor(TabletChrome.WithAlpha(TabletChrome.Surface, 0f)));
+        ImGui.BeginChild("##aetherlens-post-left", paneSize, false, ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse);
         var ldl = ImGui.GetWindowDrawList();
-        var imgW = leftW - panePad * 2f;
+        var imgW = paneW - panePad * 2f;
         var capH = 46f * scale;
-        var imgH = MathF.Max(40f, bodyH - panePad - capH - panePad);
-        var leftX = contentPos.X + panePad;
-        var imgMin = new Vector2(leftX, top + panePad);
+        var imgH = MathF.Max(40f, paneH - panePad - capH - panePad);
+        var leftX = panePos.X + panePad;
+        var imgMin = new Vector2(leftX, panePos.Y + panePad);
         var imgMax = imgMin + new Vector2(imgW, imgH);
         DrawImageCover(ldl, ImageFor(post.ImageUrl), imgMin, imgMax, 12f * scale);
         ImGui.Dummy(new Vector2(imgW, imgH));
 
-        ImGui.SetCursorScreenPos(new Vector2(leftX, top + panePad + imgH + 4f * scale));
+        ImGui.SetCursorScreenPos(new Vector2(leftX, panePos.Y + panePad + imgH + 4f * scale));
         ImGui.PushStyleColor(ImGuiCol.Text, TabletChrome.GuiColor(TabletChrome.Text));
         ImGui.TextWrapped(post.Body);
         ImGui.PopStyleColor();
         ImGui.EndChild();
         ImGui.PopStyleColor();
+    }
 
-        // Right: comments list (scrolling) + comment box at the bottom.
-        var rx = contentPos.X + leftW + gap;
-        GlassPane(new Vector2(rx, top), new Vector2(rx, top) + new Vector2(rightW, bodyH));
-        ImGui.SetCursorScreenPos(new Vector2(rx, top));
-        ImGui.PushStyleColor(ImGuiCol.ChildBg, new Vector4(0f, 0f, 0f, 0f));
-        ImGui.BeginChild("##aetherlens-comments", new Vector2(rightW, bodyH), false, ImGuiWindowFlags.None);
+    /// <summary>The post's comments pane: scrolling comment list (with its "No comments yet."
+    /// empty text inside the list child, so it follows the pane in both layouts) and the comment
+    /// box + Send pill docked at the bottom. Shared by the tablet's right column and the phone's
+    /// stacked bottom pane.</summary>
+    private void DrawPostComments(AetherLensPost post, Vector2 panePos, Vector2 paneSize, float scale, (Vector4 Hairline, Vector4 Stroke) outline)
+    {
+        var panePad = 10f * scale;
+        var (paneW, paneH) = (paneSize.X, paneSize.Y);
+        ImGui.SetCursorScreenPos(panePos);
+        ImGui.PushStyleColor(ImGuiCol.ChildBg, TabletChrome.GuiColor(TabletChrome.WithAlpha(TabletChrome.Surface, 0f)));
+        ImGui.BeginChild("##aetherlens-comments", paneSize, false, ImGuiWindowFlags.None);
         var rdl = ImGui.GetWindowDrawList();
         var comments = AetherLensComments.For(post.Id);
         var headerH = 22f * scale;
@@ -421,9 +460,9 @@ internal sealed class AetherLensScreen
         ImGui.Dummy(new Vector2(0f, headerH));
 
         var boxH = ImGui.GetFrameHeight() + 6f * scale;
-        var listH = MathF.Max(20f, bodyH - headerH - boxH);
-        ImGui.PushStyleColor(ImGuiCol.ChildBg, new Vector4(0f, 0f, 0f, 0f));
-        ImGui.BeginChild("##aetherlens-comment-list", new Vector2(rightW - panePad * 2f, listH), false, ImGuiWindowFlags.NoScrollbar);
+        var listH = MathF.Max(20f, paneH - headerH - boxH);
+        ImGui.PushStyleColor(ImGuiCol.ChildBg, TabletChrome.GuiColor(TabletChrome.WithAlpha(TabletChrome.Surface, 0f)));
+        ImGui.BeginChild("##aetherlens-comment-list", new Vector2(paneW - panePad * 2f, listH), false, ImGuiWindowFlags.NoScrollbar);
         var cdl = ImGui.GetWindowDrawList();
         if (comments.Length == 0)
         {
@@ -452,14 +491,14 @@ internal sealed class AetherLensScreen
 
         // Comment box pinned under the list: frame-height input + Send pill (Accent when
         // sendable, Track when idle, RowHover on hover; label centred).
-        var boxY = top + bodyH - ImGui.GetFrameHeight() - 4f * scale;
-        var inputW = rightW - 62f * scale - panePad;
-        ImGui.SetCursorScreenPos(new Vector2(rx + panePad, boxY));
+        var boxY = panePos.Y + paneH - ImGui.GetFrameHeight() - 4f * scale;
+        var inputW = paneW - 62f * scale - panePad;
+        ImGui.SetCursorScreenPos(new Vector2(panePos.X + panePad, boxY));
         ImGui.SetNextItemWidth(inputW);
         ImGui.InputTextWithHint("##aetherlens-comment-input", "Write a comment...", ref _commentDraft, 500);
         var canSend = !string.IsNullOrWhiteSpace(_commentDraft);
         var sendW = 46f * scale;
-        ImGui.SetCursorScreenPos(new Vector2(rx + panePad + inputW + 6f * scale, boxY));
+        ImGui.SetCursorScreenPos(new Vector2(panePos.X + panePad + inputW + 6f * scale, boxY));
         if (ImGui.InvisibleButton("##aetherlens-send", new Vector2(sendW, ImGui.GetFrameHeight())) && canSend)
         {
             var body = _commentDraft.Trim();

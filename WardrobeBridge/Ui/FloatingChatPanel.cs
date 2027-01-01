@@ -24,8 +24,9 @@ internal sealed class FloatingChatPanel : IUiPanel
 
     /// <summary>Body veil alpha for a float: translucent enough to feel like glass over the
     /// game, opaque enough that the message text stays readable (frosted look without a real
-    /// blur pass; a true backdrop-grab blur could replace this later). The tablet app windows
-    /// share this value so the in-tablet apps match the pop-outs.</summary>
+    /// blur pass; a true backdrop-grab blur could replace this later). Only the floating cards
+    /// use this veil — in-tablet app windows are opaque outlined-solid cards
+    /// (TabletPanel's app-window recipe).</summary>
     internal const float VeilAlpha = 0.74f;
 
     private readonly TabletPanel _tablet;
@@ -58,7 +59,10 @@ internal sealed class FloatingChatPanel : IUiPanel
             _draggingPeer = null;
 
         var scale = Math.Clamp(_tablet.Config.TabletSize, BaseScale * 0.6f, BaseScale * 1.25f);
-        var size = new Vector2(Width * scale, Height * scale);
+        // Pop-out legibility boost: the content (chat view text + header, and the card rect so
+        // nothing clips) draws ~15% larger than the tablet-derived scale alone.
+        var contentScale = scale * 1.15f;
+        var size = new Vector2(Width * contentScale, Height * contentScale);
 
         // First-open position: right-hand side of the viewport, cascaded by slot so several
         // floats don't sit exactly on top of each other; afterwards each card keeps where the
@@ -84,7 +88,7 @@ internal sealed class FloatingChatPanel : IUiPanel
             for (var i = peers.Count - 1; i >= 0; i--)
             {
                 var p = _pos[peers[i]];
-                var metrics = HeaderMetrics(scale, p, size);
+                var metrics = HeaderMetrics(contentScale, p, size);
                 if (io.MousePos.X >= p.X && io.MousePos.X <= metrics.PopInPos.X - 4f * scale
                     && io.MousePos.Y >= p.Y && io.MousePos.Y <= p.Y + metrics.StripH)
                 {
@@ -95,7 +99,7 @@ internal sealed class FloatingChatPanel : IUiPanel
         }
 
         foreach (var peer in peers)
-            DrawOne(peer, scale, size);
+            DrawOne(peer, scale, contentScale, size);
     }
 
     /// <summary>Side/bottom padding between the card's edge and the message list/composer.
@@ -121,7 +125,7 @@ internal sealed class FloatingChatPanel : IUiPanel
         return (outer, inner, ctrl, stripH, popInPos);
     }
 
-    private void DrawOne(string peer, float scale, Vector2 size)
+    private void DrawOne(string peer, float scale, float contentScale, Vector2 size)
     {
         var pos = _pos[peer];
 
@@ -138,7 +142,7 @@ internal sealed class FloatingChatPanel : IUiPanel
 
         ImGui.PushStyleVar(ImGuiStyleVar.WindowRounding, TabletChrome.Radius * scale);
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, Vector2.Zero);
-        ImGui.PushStyleColor(ImGuiCol.WindowBg, new Vector4(0f, 0f, 0f, 0f));
+        ImGui.PushStyleColor(ImGuiCol.WindowBg, TabletChrome.GuiColor(TabletChrome.WithAlpha(TabletChrome.Surface, 0f)));
         var flags = ImGuiWindowFlags.NoDecoration | ImGuiWindowFlags.NoSavedSettings |
                     ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse;
         ImGui.SetNextWindowSize(size, ImGuiCond.Always);
@@ -160,7 +164,7 @@ internal sealed class FloatingChatPanel : IUiPanel
             TabletChrome.PushStyle();
             stylePushed = true;
             fontPush = TabletFont.Push();
-            var fontScale = scale / BaseScale;
+            var fontScale = contentScale / BaseScale;
             ImGui.SetWindowFontScale(1f);
             var activeFontPx = MathF.Max(1f, ImGui.GetFontSize());
             ImGui.SetWindowFontScale((20f * fontScale) / activeFontPx);
@@ -177,7 +181,7 @@ internal sealed class FloatingChatPanel : IUiPanel
             var outline = TabletChrome.OutlineFor();
             dl.AddRectFilled(min, max, TabletChrome.GuiColor(TabletChrome.WithAlpha(TabletChrome.Body, VeilAlpha)), radius);
             // Header strip: slightly stronger fill so the title/controls read above the veil.
-            var (pad, innerPad, ctrl, stripH, _) = HeaderMetrics(scale, pos, size);
+            var (pad, innerPad, ctrl, stripH, _) = HeaderMetrics(contentScale, pos, size);
             // Header strip: flush with the card's top edge AND full card width — the rounded
             // top corners clip it, so no horizontal inset; it fills edge to edge.
             dl.AddRectFilled(min, new Vector2(max.X, min.Y + stripH),
@@ -208,14 +212,14 @@ internal sealed class FloatingChatPanel : IUiPanel
                 TabletChrome.GuiColor(ImGui.IsItemHovered() ? TabletChrome.RowHover : TabletChrome.Track), 8f * scale);
             dl.AddRect(popPos, popPos + new Vector2(ctrl, ctrl),
                 TabletChrome.GuiColor(outline.Stroke), 8f * scale, ImDrawFlags.RoundCornersAll, 1.5f * scale);
-            dl.AddText(new Vector2(popPos.X + (ctrl - ImGui.CalcTextSize("<").X) * 0.5f,
+            dl.AddText(new Vector2(popPos.X + (ctrl - ImGui.CalcTextSize("-").X) * 0.5f,
                     popPos.Y + (ctrl - textLine) * 0.5f),
-                TabletChrome.GuiColor(TabletChrome.Text), "<");
+                TabletChrome.GuiColor(TabletChrome.Text), "-");
 
             // The shared chat view (message list + composer) fills the rest of the card.
             var viewPos = new Vector2(min.X + pad, min.Y + stripH + 4f * scale);
             var viewSize = new Vector2(size.X - pad * 2f, size.Y - pad - (stripH + 4f * scale));
-            _tablet.Messages.DrawDetached(viewPos, viewSize, scale, peer);
+            _tablet.Messages.DrawDetached(viewPos, viewSize, contentScale, peer);
 
             if (clickPopIn)
             {

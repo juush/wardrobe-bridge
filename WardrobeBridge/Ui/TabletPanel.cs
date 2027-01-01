@@ -47,8 +47,6 @@ public sealed class TabletPanel : IUiPanel
     private readonly List<string> _colRoots = new() { string.Empty };
     private float _easedDrawer;
     private bool _dragging;
-    private float _navHomeT = 1f;
-    private float _navHover; // 0..1 hover fade for the whole gesture bar
     /// <summary>The tablet scale that is shown as 100% (the tablet's design size).</summary>
     private const float TabletBaseSize = 1.3f;
     // (Size slider removed: no drag state needed anymore.)
@@ -113,21 +111,26 @@ public sealed class TabletPanel : IUiPanel
             _config.TabletMinimized = true;
             _config.Save(Plugin.PluginInterface);
         };
+        // The status pill's "×" chip (shown only while an app is open) closes the app -> home.
+        _statusBar.CloseAppRequested += CloseApp;
         if (messenger is not null)
             messenger.IsPeerVisible = peer => _popout.IsVisible(peer, SelectedPeer);
         _profileCard = new ProfileCard(textures, log);
     }
 
     /// <summary>The peers floating in their own windows, in the order they were popped out.</summary>
-    public IReadOnlyList<string> PoppedPeers => _popout.Peers;
+    public IReadOnlyList<string> PoppedPeers => _config.MessagingEnabled ? _popout.Peers : Array.Empty<string>();
 
     /// <summary>True when the given peer's chat is floating in its own window.</summary>
-    public bool IsPoppedOut(string peer) => _popout.Shows(peer);
+    public bool IsPoppedOut(string peer) => _config.MessagingEnabled && _popout.Shows(peer);
 
     /// <summary>Pops a conversation out into its own floating window (no-op when it already
     /// floats): deselects it in the tablet so it is never shown twice.</summary>
     public void PopOut(string peer)
     {
+        // The Messenger switch is the only way in: while it is off nothing may float.
+        if (!_config.MessagingEnabled)
+            return;
         if (_popout.PopOut(peer) is null)
             return;
         if (string.Equals(_messages.SelectedPeer, peer, StringComparison.Ordinal))
@@ -163,11 +166,15 @@ public sealed class TabletPanel : IUiPanel
 
     /// <summary>The peer whose conversation is open in the messenger (null = none/other screen).</summary>
     public string? SelectedPeer
-        => _config.TabletOpen && !_config.TabletMinimized && _screen == Screen.Messages ? _messages.SelectedPeer : null;
+        => _config.TabletOpen && !_config.TabletMinimized && _screen == Screen.Messages && _config.MessagingEnabled ? _messages.SelectedPeer : null;
 
     /// <summary>Opens the tablet straight into a conversation (used by the floating popups).</summary>
     public void OpenConversation(string peer)
     {
+        // The Messenger switch is the only way in: while it is off the app cannot be opened
+        // (an in-flight popup click is a no-op instead of resurrecting the Messages screen).
+        if (!MessagingGate.ShouldShowTile(MessagingGate.AppId, _config.MessagingEnabled))
+            return;
         _config.TabletOpen = true;
         _config.TabletMinimized = false;
         _screen = Screen.Messages;
@@ -176,6 +183,8 @@ public sealed class TabletPanel : IUiPanel
 
     public void Draw()
     {
+        if (!_config.MessagingEnabled)
+            ApplyMessagingGate();
         if (!_config.TabletOpen)
             return;
 
@@ -216,11 +225,15 @@ public sealed class TabletPanel : IUiPanel
 
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(0f, 0f));
         ImGui.PushStyleVar(ImGuiStyleVar.WindowRounding, TabletChrome.Radius * scale);
-        ImGui.PushStyleColor(ImGuiCol.WindowBg, new Vector4(0f, 0f, 0f, 0f));
+        ImGui.PushStyleColor(ImGuiCol.WindowBg, TabletChrome.GuiColor(TabletChrome.WithAlpha(TabletChrome.Surface, 0f)));
         var flags = ImGuiWindowFlags.NoDecoration | ImGuiWindowFlags.NoBackground | ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse;
         ImGui.SetNextWindowSize(size, ImGuiCond.Always);
-        if (_config.TabletPosX >= 0f && _config.TabletPosY >= 0f)
-            ImGui.SetNextWindowPos(new Vector2(_config.TabletPosX, _config.TabletPosY), ImGuiCond.Always);
+        // Per-shape window position: phone and tablet remember separate placements, so each
+        // mode can use its own spot (e.g. the phone parked wherever it fits best).
+        var (posX, posY) = _config.ShapePos;
+        var pos = new Vector2(posX, posY);
+        if (pos.X >= 0f && pos.Y >= 0f)
+            ImGui.SetNextWindowPos(new Vector2(pos.X, pos.Y), ImGuiCond.Always);
         else
         {
             var center = ImGui.GetMainViewport().GetCenter();
@@ -279,7 +292,8 @@ public sealed class TabletPanel : IUiPanel
                 : _screen == Screen.AetherLens ? AppTheme.AetherLens
                 : _screen == Screen.Kupo ? AppTheme.Penumbra
                 : AppTheme.Wardrobe);
-            var navH = 22f * scale;
+            // The bottom nav band is retired (nav bar removed): 0 bottom inset lets content run
+            // to the screen's bottom padding edge on every screen.
             var statusH = StatusBar.Height(scale);
             // The wallpaper stays visible behind the notification bar (and around the app window)
             // on every screen, so apps look like overlays on the home screen.
@@ -289,7 +303,7 @@ public sealed class TabletPanel : IUiPanel
             TabletChrome.PushColors();
             try
             {
-                TabletChrome.BeginScreen("tablet-screen", baseSize, out contentPos, out contentSize, wallpaperBg, navH, statusH, tile: _screen != Screen.Home);
+                TabletChrome.BeginScreen("tablet-screen", baseSize, out contentPos, out contentSize, wallpaperBg, 0f, statusH, tile: _screen != Screen.Home);
                 // The screen's own content rect: BeginAppContent below rewrites contentPos/contentSize
                 // to the app's padded child area, so the shell (status bar, nav bar) must keep these.
                 (screenPos, screenSize) = (contentPos, contentSize);
@@ -329,6 +343,11 @@ public sealed class TabletPanel : IUiPanel
                     // now draws over a glass veil — the same Body-at-VeilAlpha card the pop-out
                     // chat windows use (alpha derived locally; the shared theme stays opaque) —
                     // instead of the old opaque Body fill (Messages was fully transparent).
+                    // Card outline: the shared themed treatment (OutlineFor) on every app window
+                    // so the card edge reads against the wallpaper and follows the app palette.
+                    var appOutline = TabletChrome.OutlineFor();
+                    appDl.AddRect(animMin, animMax, ImGui.ColorConvertFloat4ToU32(appOutline.Hairline), radiusPx, ImDrawFlags.RoundCornersAll, 3f * scale);
+                    appDl.AddRect(animMin, animMax, ImGui.ColorConvertFloat4ToU32(appOutline.Stroke), radiusPx, ImDrawFlags.RoundCornersAll, 1.5f * scale);
                     appDl.AddRectFilled(animMin + new Vector2(0f, 4f * scale), animMax + new Vector2(0f, 4f * scale), 0x66000000u, radiusPx);
                     appDl.AddRectFilled(animMin, animMax, ImGui.ColorConvertFloat4ToU32(TabletChrome.WithAlpha(TabletChrome.Body, FloatingChatPanel.VeilAlpha)), radiusPx);
                     // Clip the app content to the animated window while it is still small: the
@@ -348,13 +367,20 @@ public sealed class TabletPanel : IUiPanel
                         var scrMax = tabletTop + baseSize - new Vector2(TabletChrome.Bezel);
                         var inScreen = mouse.X >= scrMin.X && mouse.X <= scrMax.X && mouse.Y >= scrMin.Y && mouse.Y <= scrMax.Y;
                         var inWindow = mouse.X >= winMin.X && mouse.X <= winMax.X && mouse.Y >= winMin.Y && mouse.Y <= winMax.Y;
-                        var onNav = mouse.Y >= scrMax.Y - navH;
-                        if (inScreen && !inWindow && !onNav)
+                        if (inScreen && !inWindow)
                             CloseApp();
                     }
                 }
 
-                ImGui.PushClipRect(contentPos, contentPos + contentSize, true);
+                // Clip to the app-window CARD rect when an app is open: card-style app outlines
+                // sit ON the card edge, outside the padded content rect, so a content-rect clip
+                // discards them entirely (the "no outline visible on any app" regression). The
+                // animated zoom clip inside BeginAppContent still bounds content during the
+                // animation; on the home screen (no app window) the padded rect stays the clip.
+                if (hasAppWin)
+                    ImGui.PushClipRect(appWinMin, appWinMax, true);
+                else
+                    ImGui.PushClipRect(contentPos, contentPos + contentSize, true);
                 // Shared app-window template: all apps draw inside the same padded, scrollable area.
                 // The animation's closing state keeps the app code alive until the zoom-back finishes.
                 if (hasAppWin)
@@ -389,6 +415,14 @@ public sealed class TabletPanel : IUiPanel
 
                 // Notification/status bar across the top of the screen (Pixel-style).
                 StatusBar.Use24Hour = _config.TabletClock24Hour;
+                // The centre pill names the open app (lowercase); empty on the home screen.
+                StatusBar.AppLabel =
+                    _screen == Screen.Folders || _screen == Screen.Mods || _screen == Screen.Detail ? "penumbra"
+                    : _screen == Screen.Settings ? "settings"
+                    : _screen == Screen.AetherLens ? "aetherlens"
+                    : _screen == Screen.Kupo ? "kupo!"
+                    : _screen == Screen.Messages ? "messages"
+                    : null;
                 _statusBar.Draw(new Vector2(screenPos.X, screenPos.Y - statusH), screenSize.X, scale,
                     tabletTop + new Vector2(TabletChrome.Bezel), tabletTop + baseSize - new Vector2(TabletChrome.Bezel));
             }
@@ -400,15 +434,10 @@ public sealed class TabletPanel : IUiPanel
                 TabletChrome.SetTheme(AppTheme.Custom ?? AppTheme.Wardrobe);
             }
 
-            // Android-style system navigation bar at the bottom of the screen: Home only.
-            // Its pill is drawn inside the screen; only a slim band is reserved under the content.
-            // It is always anchored to the bottom of the screen (same spot on every screen, home
-            // or an app) regardless of how the screen content is inset.
-            var screenBottom = tabletTop + baseSize - new Vector2(TabletChrome.Bezel);
-            DrawNavBar(new Vector2(screenPos.X, screenBottom.Y - navH), new Vector2(screenSize.X, navH), scale);
-
             // Profile card: opens when a profile picture / author name is tapped in Kupo! or
             // AetherLens, drawn over everything else in the tablet.
+            // (The Android-style bottom nav bar is retired: close-the-app moved into the status
+            // pill's "×" chip, and the pill itself handles minimize.)
             _profileCard.Draw(tabletTop + new Vector2(TabletChrome.Bezel), baseSize - new Vector2(TabletChrome.Bezel * 2f), scale);
 
             // Drag the tablet by its bezel frame: the strips around the screen, not the screen
@@ -421,7 +450,8 @@ public sealed class TabletPanel : IUiPanel
             _dragRects.Add((new Vector2(screenMaxPt.X, screenMinPt.Y), new Vector2(tabletTop.X + baseSize.X, screenMaxPt.Y))); // right
             _dragRects.Add((new Vector2(tabletTop.X, screenMaxPt.Y), tabletTop + baseSize)); // bottom
 
-            // Minimize moved to a home-screen tile (see DrawHome); the bezel corner button is gone.
+            // Minimize is the status-bar "minimize" pill (StatusBar.MinimizeRequested); the
+            // home-screen tile and the old bezel corner button are both gone.
 
             if (_drawerT > 0.001f)
             {
@@ -473,86 +503,10 @@ public sealed class TabletPanel : IUiPanel
     /// Modern Android-style gesture bar: a single centered pill at the bottom of the screen.
     /// Clicking anywhere on it goes Home.
     /// </summary>
-    private void DrawNavBar(Vector2 pos, Vector2 size, float scale)
-    {
-        // Drawn on the foreground draw list so it stays visible above app windows (their children
-        // are separate ImGui windows and paint over the tablet window's own draw list).
-        var dl = ImGui.GetForegroundDrawList();
-        var midX = pos.X + size.X * 0.5f;
-        var midY = pos.Y + size.Y * 0.5f;
-
-        var pillW = 132f * scale;
-        var pillH = 5f * scale;
-        var dt = ImGui.GetIO().DeltaTime;
-
-        // One element: the whole bar hovers/glows as a unit; only the click splits into back/home.
-        var hitHalfMin = midX - pillW * 0.5f - 14f * scale;
-        var hitHalfMax = midX + pillW * 0.5f + 14f * scale;
-        var mouse = ImGui.GetIO().MousePos;
-        var pointerInBar = mouse.Y >= pos.Y && mouse.Y <= pos.Y + size.Y
-                          && mouse.X >= hitHalfMin && mouse.X <= hitHalfMax;
-        var hoverTarget = pointerInBar ? 1f : 0f;
-        var hoverStep = dt / 0.16f;
-        if (_navHover < hoverTarget)
-            _navHover = Math.Min(hoverTarget, _navHover + hoverStep);
-        else if (_navHover > hoverTarget)
-            _navHover = Math.Max(hoverTarget, _navHover - hoverStep);
-
-        // Home-button jump: while the click animation runs, the pill lifts briefly and settles.
-        if (_navHomeT < 1f) _navHomeT = Math.Clamp(_navHomeT + dt / 0.28f, 0f, 1f);
-        var jump = _navHomeT < 1f ? MathF.Sin(_navHomeT * MathF.PI) * 5f * scale : 0f;
-
-        var pMin = new Vector2(midX - pillW * 0.5f, midY - pillH * 0.5f - jump);
-        var pMax = new Vector2(midX + pillW * 0.5f, midY + pillH * 0.5f - jump);
-
-        // Soft accent glow around the whole pill: many faint, progressively smaller rounded rects
-        // make a smooth falloff instead of visible bands.
-        DrawNavGlow(dl, pMin, pMax, pillH, TabletChrome.Accent, _navHover);
-
-        var hitMin = new Vector2(pMin.X - 14f * scale, pos.Y);
-        var hitMax = new Vector2(pMax.X + 14f * scale, pos.Y + size.Y);
-        // Hit-test in screen space: an InvisibleButton here would be blocked by the app window's
-        // child window covering the bottom of the tablet.
-        var hovered = ImGui.IsMouseHoveringRect(hitMin, hitMax);
-        var clicked = hovered && ImGui.IsMouseClicked(ImGuiMouseButton.Left);
-        if (clicked) ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
-
-        var pillColor = ImGui.ColorConvertFloat4ToU32(
-            hovered ? TabletChrome.Text : TabletChrome.Muted);
-        dl.AddRectFilled(pMin, pMax, pillColor, pillH * 0.5f);
-
-        if (clicked)
-        {
-            // Always play the jump animation, even when the home screen is already open.
-            _navHomeT = 0f;
-            // Home closes the open app with the same zoom-back animation as clicking outside it.
-            CloseApp();
-        }
-    }
-
     /// <summary>
-    /// A soft halo around the gesture pill. Layers of very low-alpha rounded rects widen outwards
-    /// so the brightness falls off smoothly (no hard rings).
+    /// The Android-style bottom nav bar (gesture pill + glow) was removed: its Home role moved
+    /// into the status pill — the "×" chip closes the app, the pill itself minimizes.
     /// </summary>
-    private static void DrawNavGlow(ImDrawListPtr dl, Vector2 pMin, Vector2 pMax, float pillH, Vector4 color, float intensity)
-    {
-        if (intensity <= 0.01f) return;
-        const int layers = 14;
-        var maxSpread = pillH * 7f;
-        var maxAlpha = 0.022f * intensity;
-        for (var i = layers; i >= 1; i--)
-        {
-            var t = i / (float)layers; // 1 = outermost
-            var spread = maxSpread * t * t;
-            var alpha = maxAlpha * (1f - t) * (1f - t) + maxAlpha * 0.15f;
-            var c = new Vector4(color.X, color.Y, color.Z, alpha);
-            dl.AddRectFilled(
-                new Vector2(pMin.X - spread, pMin.Y - spread),
-                new Vector2(pMax.X + spread, pMax.Y + spread),
-                ImGui.ColorConvertFloat4ToU32(c),
-                pillH * 0.5f + spread);
-        }
-    }
 
     private void GoHome()
     {
@@ -583,7 +537,7 @@ public sealed class TabletPanel : IUiPanel
         var h = 44f * scale;
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, Vector2.Zero);
         ImGui.PushStyleVar(ImGuiStyleVar.WindowRounding, h * 0.5f);
-        ImGui.PushStyleColor(ImGuiCol.WindowBg, new Vector4(0f, 0f, 0f, 0f));
+        ImGui.PushStyleColor(ImGuiCol.WindowBg, TabletChrome.GuiColor(TabletChrome.WithAlpha(TabletChrome.Surface, 0f)));
         var flags = ImGuiWindowFlags.NoDecoration | ImGuiWindowFlags.NoBackground | ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoMove;
         ImGui.SetNextWindowSize(new Vector2(w, h), ImGuiCond.Always);
         if (_config.TabletMiniX >= 0f && _config.TabletMiniY >= 0f)
@@ -772,8 +726,7 @@ public sealed class TabletPanel : IUiPanel
             else
             {
                 var target = io.MousePos - _dragOffset;
-                _config.TabletPosX = target.X;
-                _config.TabletPosY = target.Y;
+                _config.ShapePos = (target.X, target.Y);
             }
         }
     }
@@ -926,11 +879,35 @@ public sealed class TabletPanel : IUiPanel
         {
             new() { Id = "penumbra", Label = "Penumbra", Glyph = "P", IconColor = AppTheme.Penumbra.Accent, DefaultCol = -1, DefaultRow = 0, Col = _config.HomeTileCol, Row = _config.HomeTileRow },
             new() { Id = "settings", Label = "Settings", Glyph = "S", IconColor = TabletChrome.Surface, DefaultCol = 0, DefaultRow = 0, Col = _config.SettingsTileCol, Row = _config.SettingsTileRow },
-            new() { Id = "aetherlens", Label = "AetherLens", Glyph = "A", IconColor = new Vector4(0.55f, 0.36f, 0.78f, 1f), DefaultCol = 1, DefaultRow = 0, Col = _config.AetherLensTileCol, Row = _config.AetherLensTileRow },
-            new() { Id = "kupo", Label = "Kupo!", Glyph = "K", IconColor = new Vector4(0.30f, 0.55f, 0.36f, 1f), DefaultCol = 2, DefaultRow = 0, Col = _config.KupoTileCol, Row = _config.KupoTileRow },
-            new() { Id = "messages", Label = "Messages", Glyph = "M", IconColor = new Vector4(0.24f, 0.50f, 0.56f, 1f), DefaultCol = 0, DefaultRow = 1, Col = _config.MessagesTileCol, Row = _config.MessagesTileRow },
-            new() { Id = "minimize", Label = "Minimize", Glyph = "-", IconColor = new Vector4(0.35f, 0.35f, 0.40f, 1f), DefaultCol = 3, DefaultRow = 0 },
+            new() { Id = "aetherlens", Label = "AetherLens", Glyph = "A", IconColor = AppTheme.AetherLens.Accent, DefaultCol = 1, DefaultRow = 0, Col = _config.AetherLensTileCol, Row = _config.AetherLensTileRow },
+            new() { Id = "kupo", Label = "Kupo!", Glyph = "K", IconColor = AppTheme.Penumbra.Accent, DefaultCol = 2, DefaultRow = 0, Col = _config.KupoTileCol, Row = _config.KupoTileRow },
         };
+        // The Messages tile is only laid out while the Messenger switch is on; toggling it back on
+        // re-appends the tile at its configured cell (SetMessagingEnabled clears the cached list).
+        if (MessagingGate.ShouldShowTile(MessagingGate.AppId, _config.MessagingEnabled))
+            _apps.Add(new() { Id = MessagingGate.AppId, Label = "Messages", Glyph = "M", IconColor = AppTheme.Wardrobe.Accent, DefaultCol = 0, DefaultRow = 1, Col = _config.MessagesTileCol, Row = _config.MessagesTileRow });
+    }
+
+    /// <summary>The Settings "Messaging" switch changed: hide the tile (or bring it back) and close
+    /// an open Messages screen / float. Saves through the standard config save.</summary>
+    private void SetMessagingEnabled(bool enabled)
+    {
+        _config.MessagingEnabled = enabled;
+        _config.Save(Plugin.PluginInterface);
+        _apps = null;
+        ApplyMessagingGate();
+    }
+
+    /// <summary>Enforces the Messenger switch on the shell: the Messages screen must not stay open
+    /// while messaging is disabled (close it through the normal app-close path), and popped-out
+    /// chats are dropped with the feature.</summary>
+    private void ApplyMessagingGate()
+    {
+        var enabled = _config.MessagingEnabled;
+        if (MessagingGate.ShouldLeaveMessagesScreen(enabled, _screen == Screen.Messages))
+            CloseApp();
+        if (!enabled)
+            _popout.CloseAll();
     }
 
     private void SaveAppPositions()
@@ -991,12 +968,11 @@ public sealed class TabletPanel : IUiPanel
         }
         else if (id == "messages")
         {
-            _screen = Screen.Messages;
-        }
-        else if (id == "minimize")
-        {
-            _config.TabletMinimized = true;
-            _config.Save(Plugin.PluginInterface);
+            // The Messenger switch is the only way in: while it is off the app cannot be opened
+            // by any path (tile, popup, OpenConversation), so this is a no-op instead of a
+            // messages screen with nothing to drive it.
+            if (MessagingGate.ShouldShowTile(MessagingGate.AppId, _config.MessagingEnabled))
+                _screen = Screen.Messages;
         }
     }
 
@@ -1180,6 +1156,36 @@ public sealed class TabletPanel : IUiPanel
             _config.Save(Plugin.PluginInterface);
         }
         y += clockCardH + 26f * scale;
+
+        // --- Section: Features ---
+        // Master switch for the tablet's messenger: off hides the Messages tile, blocks the app
+        // (any open Messages screen closes on the next frame) and stops the messenger's background
+        // polling/sending through the live config read in MessengerService.
+        y = DrawSettingsSection(dl, "Features", x, y, w, scale);
+        var msgRowH = 56f * scale;
+        var msgCardH = msgRowH + 8f * scale;
+        dl.AddRectFilled(new Vector2(x, y), new Vector2(x + w, y + msgCardH), TabletChrome.GuiColor(TabletChrome.Surface), 16f * scale);
+        ImGui.SetCursorScreenPos(new Vector2(x + 8f * scale, y + 4f * scale));
+        var msgHit = ImGui.InvisibleButton("##settings-messaging", new Vector2(w - 16f * scale, msgRowH));
+        if (ImGui.IsItemHovered())
+            dl.AddRectFilled(new Vector2(x + 8f * scale, y + 4f * scale), new Vector2(x + w - 8f * scale, y + 4f * scale + msgRowH), TabletChrome.GuiColor(TabletChrome.RowHover), 12f * scale);
+        dl.AddText(new Vector2(x + 24f * scale, y + 4f * scale + 10f * scale), TabletChrome.GuiColor(TabletChrome.Text), "Messaging");
+        var msgSub = _config.MessagingEnabled
+            ? "On — Messages app, pop-outs and message features"
+            : "Off — Messages app hidden, nothing sent or received";
+        // Same ellipsis rule as the Appearance rows: fit between the text's left inset and the
+        // toggle on the right at the phone width.
+        var msgSubMaxW = w - 24f * scale - 44f * scale;
+        while (msgSub.Length > 4 && ImGui.CalcTextSize(msgSub).X > msgSubMaxW)
+            msgSub = msgSub[..^4] + "...";
+        dl.AddText(new Vector2(x + 24f * scale, y + 4f * scale + 32f * scale), TabletChrome.GuiColor(TabletChrome.Muted), msgSub);
+        var msgLh = ImGui.GetTextLineHeight();
+        ImGui.SetCursorScreenPos(new Vector2(x + w - 92f * scale, y + 4f * scale + (msgRowH - msgLh) * 0.5f));
+        if (TabletChrome.Toggle("##settings-messaging-toggle", _config.MessagingEnabled))
+            SetMessagingEnabled(!_config.MessagingEnabled);
+        if (msgHit)
+            SetMessagingEnabled(!_config.MessagingEnabled);
+        y += msgCardH + 26f * scale;
 
         // --- Section: Size ---
         // REMOVED: the free size slider. Scaling the whole UI down shrank text without
@@ -1569,7 +1575,7 @@ public sealed class TabletPanel : IUiPanel
         // (the exact tablet screen color) shows through instead of the card surface color.
         ImGui.PushClipRect(contentPos, new Vector2(contentPos.X + contentSize.X, contentPos.Y + drawerH - 28f), true);
         ImGui.SetCursorScreenPos(new Vector2(contentPos.X, y + 18f - (drawerH - 18f) * (1f - eased)));
-        ImGui.PushStyleColor(ImGuiCol.ChildBg, new Vector4(0f, 0f, 0f, 0f));
+        ImGui.PushStyleColor(ImGuiCol.ChildBg, TabletChrome.GuiColor(TabletChrome.WithAlpha(TabletChrome.Surface, 0f)));
         if (ImGui.BeginChild("##drawer", contentSize, false))
         {
             var childDl = ImGui.GetWindowDrawList();

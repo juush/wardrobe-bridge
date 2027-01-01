@@ -96,7 +96,7 @@ internal sealed class MessengerPopup
         // Hit target: full-size invisible rect so the popup is clickable even mid-zoom.
         ImGui.SetNextWindowPos(min);
         ImGui.SetNextWindowSize(max - min);
-        ImGui.PushStyleColor(ImGuiCol.WindowBg, new Vector4(0, 0, 0, 0));
+        ImGui.PushStyleColor(ImGuiCol.WindowBg, TabletChrome.GuiColor(TabletChrome.WithAlpha(TabletChrome.Surface, 0f)));
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, Vector2.Zero);
         if (ImGui.Begin("##msgs-popup-hit", ImGuiWindowFlags.NoDecoration | ImGuiWindowFlags.NoMove |
             ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoSavedSettings |

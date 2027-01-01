@@ -78,10 +78,17 @@ public sealed class Plugin : IDalamudPlugin
         _bridge.Start();
 
         // Headless for now: no panels are registered. Future UI modules call _ui.Add(panel).
-        Messenger = new Ui.MessengerService(Log);
+        // The Settings "Messaging" switch is read live on every hook/tick (no restart needed).
+        Messenger = new Ui.MessengerService(Log, () => _configuration.MessagingEnabled);
         _ui = new UiHost();
         _tablet = new TabletPanel(_penumbra, _folders, _meta, _configuration, Log, Textures, Messenger);
         _ui.Add(_tablet);
+        // Once-per-version "what's new" card; the version comes from the assembly, the save
+        // callback persists the seen version (same Save call as ToggleTablet below).
+        _ui.Add(new Ui.WhatsNewScreen(
+            _configuration,
+            () => _configuration.Save(PluginInterface),
+            typeof(Plugin).Assembly.GetName().Version));
         _ui.Add(new Ui.FloatingChatPanel(_tablet));
         _ui.Add(new Ui.MessengerPopupPanel(
             Messenger,
@@ -89,7 +96,8 @@ public sealed class Plugin : IDalamudPlugin
             activePeer: () => _tablet.SelectedPeer,
             openInTablet: peer => { _configuration.TabletOpen = true; _configuration.TabletMinimized = false; _tablet.OpenConversation(peer); },
             isVisible: peer => string.Equals(_tablet.SelectedPeer, peer, StringComparison.Ordinal)
-                               || _tablet.IsPoppedOut(peer)));
+                               || _tablet.IsPoppedOut(peer),
+            isEnabled: () => _configuration.MessagingEnabled));
         PluginInterface.UiBuilder.Draw += _ui.Draw;
         PluginInterface.UiBuilder.OpenConfigUi += ToggleTablet;
         PluginInterface.UiBuilder.OpenMainUi += ToggleTablet;
@@ -155,6 +163,7 @@ public sealed class Plugin : IDalamudPlugin
         Commands.RemoveHandler("/wardrobe");
         _bridge.Dispose();
         _penumbra.Dispose();
+        _tablet.Messages.DisposeAtlas();
         Messenger?.Dispose();
     }
 }

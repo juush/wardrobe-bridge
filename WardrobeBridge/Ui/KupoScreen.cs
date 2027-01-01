@@ -184,7 +184,7 @@ internal sealed class KupoScreen
     private const float RowMinHeightPx = 64f;  // feed row minimum
     private const float UnderlinePx = 2.5f;    // active tab underline thickness
     private const float ComposeBarHeightPx = 36f;
-    private const float ComposeFabPx = 38f;
+    private const float ComposeFabPx = 27.5f;
     private const float AvatarPx = 30f;
     private const float ActionHitPx = 26f;     // clickable height of the quiet glyph+count actions
     private const float HeartPx = 15f;
@@ -201,7 +201,6 @@ internal sealed class KupoScreen
     private const float LikePulseCap = 0.2f;    // heart pop scale (1 + cap)
 
     // Fill alphas (derived locally from theme colours; the shared palette stays untouched).
-    private const float GlassAlpha = 0.85f;     // compose bar / modal card surface
     private const float HairlineAlpha = 0.50f;  // faint Track rule
     private const float RowHoverAlpha = 0.55f;  // row hover wash
     private const float BackdropAlpha = 0.69f;  // modal dim (0xB0)
@@ -225,7 +224,9 @@ internal sealed class KupoScreen
     private readonly Dictionary<string, float> _likePulseT = new(StringComparer.Ordinal);  // heart pulse 0..1
 
     private int _tab; // 0 = Following, 1 = Community, 2 = Trending
-    private float _underlineT; // underline position in tab-index units (0..2), eased for display
+    private float _underlineT; // underline slide travel timer 0..1 between _underlineFrom and _tab
+    private float _underlineFrom; // tab-index the underline is sliding FROM
+    private int _underlineLastTab;
     private bool _underlineInit;
     private readonly float[] _tabFade = { 0f, 0f, 0f }; // per-tab label activation fade 0..1
     private string _draft = string.Empty;
@@ -268,6 +269,14 @@ internal sealed class KupoScreen
     private static float PanelRadius(float scale) => PanelRadiusPx * scale;
     private static float ControlRadius(float scale) => ControlRadiusPx * scale;
     private static float PillRadius(float height) => height * PillFactor;
+
+    /// <summary>Padding around a FAB host child: enough for the Track rim (HairlinePx*scale beyond
+    /// the disc radius) plus its anti-aliased edge, so the child's clip rect never squares the disc.</summary>
+    private static float HostPad(float scale) => HairlinePx * scale * 2f + 2f * scale;
+
+    /// <summary>The app card's corner radius at the given scale (TabletPanel's appWinRadius);
+    /// the FAB must stay fully outside the MaskAppCorners arc band.</summary>
+    private static float AppCardCornerRadius(float scale) => 14f * scale;
 
     /// <summary>Line height of a type-scale row: factor × the current font's text line height.</summary>
     private static float LineH(float factor) => ImGui.GetTextLineHeight() * factor;
@@ -341,10 +350,12 @@ internal sealed class KupoScreen
         var gone = new List<string>();
         foreach (var id in _rowHoverT.Keys) if (!live.Contains(id)) gone.Add(id);
         foreach (var id in _likePulseT.Keys) if (!live.Contains(id)) gone.Add(id);
+        if (_glideId is string gliding && !live.Contains(gliding)) gone.Add(gliding);
         foreach (var id in gone)
         {
             _rowHoverT.Remove(id);
             _likePulseT.Remove(id);
+            if (id == _glideId) _glideId = null;
         }
     }
 
@@ -501,45 +512,47 @@ internal sealed class KupoScreen
     // Geometry: the layout is computed once per frame from the content rect, then painted.
     // =====================================================================================
 
-    /// <summary>The tab cells: label widths measured once, padded by one unit on each side so the
-    /// underline spans the label plus its padding exactly. Tabs sit right-of-centre in the bar.</summary>
+    /// <summary>The tab cells: the strip is split into even thirds, one cell per tab, and each
+    /// label is centred inside its own third. Tabs sit right-of-centre in the bar.</summary>
     private readonly struct TabGeometry
     {
         public readonly int Count;
         public readonly float[] CellX;   // absolute x of each cell's left edge
         public readonly float[] LabelW;  // text width of each label
-        public readonly float Pad;       // horizontal padding inside a cell
+        public readonly float StripW;    // full width of the tab strip (three cells)
         public readonly float BarY;
         public readonly float BarH;
         public readonly float UnderlineY;
 
-        public TabGeometry(float[] cellX, float[] labelW, float pad, float barY, float barH, float underlineY)
+        public TabGeometry(float[] cellX, float[] labelW, float stripW, float barY, float barH, float underlineY)
         {
             Count = cellX.Length;
             CellX = cellX;
             LabelW = labelW;
-            Pad = pad;
+            StripW = stripW;
             BarY = barY;
             BarH = barH;
             UnderlineY = underlineY;
         }
 
-        /// <summary>Non-uniform cells: each cell is its own label plus one pad per side.</summary>
-        public float CellWidth(int i) => LabelW[i] + Pad * 2f;
+        /// <summary>Even thirds: every cell occupies the same slice of the strip.</summary>
+        public float CellWidth(int i) => StripW / Count;
 
-        /// <summary>The underline rect for a fractional tab position (0..count-1): x slides and
-        /// the width morphs between the two neighbouring labels' measured widths.</summary>
+        /// <summary>The underline rect for a fractional tab position (0..count-1): x slides so the
+        /// fixed-width bar (one third of the tab strip) stays centred under the interpolated target.</summary>
         public (float X, float W) UnderlineAt(float pos)
         {
             pos = Math.Clamp(pos, 0f, Count - 1f);
             var from = (int)MathF.Floor(pos);
             var to = Math.Min(Count - 1, from + 1);
             var frac = pos - from;
-            var x0 = CellX[from] + Pad;
-            var x1 = CellX[to] + Pad;
-            var w0 = LabelW[from];
-            var w1 = LabelW[to];
-            return (x0 + (x1 - x0) * frac, w0 + (w1 - w0) * frac);
+            // Fixed width: exactly one third of the strip the three tabs occupy.
+            var w = StripW / Count;
+            // Slide the fixed-width bar so its centre tracks the target cell's centre.
+            var c0 = CellX[from] + w * 0.5f;
+            var c1 = CellX[to] + w * 0.5f;
+            var cx = c0 + (c1 - c0) * frac;
+            return (cx - w * 0.5f, w);
         }
     }
 
@@ -550,35 +563,20 @@ internal sealed class KupoScreen
         var labelW = new float[TabNames.Length];
         for (var i = 0; i < TabNames.Length; i++)
             labelW[i] = ImGui.CalcTextSize(TabNames[i]).X;
-        var pad = U(scale);                          // label + one unit of padding each side
-        var gap = Gap(scale) * 2f;                   // two units between cells: labels must not crowd
-        // Non-uniform cells: each cell fits its own label (no averaging — averaging is what made
-        // "Community" and "Trending" collide on the narrow phone width).
-        var total = labelW.Sum() + pad * 2f * TabNames.Length + gap * (TabNames.Length - 1);
-        // Tabs start at the left margin and spread across the whole bar.
+        // Even thirds: the strip spans the full available width; each tab owns one slice and its
+        // label is centred inside it (the old sequential-with-gaps packing left labels drifting
+        // off their underline segments).
         var brandEnd = contentPos.X + Margin(scale);
         var availStart = brandEnd;
         var availEnd = contentPos.X + contentWidth - Margin(scale);
-        // If the labels can't fit even edge-to-edge, shrink the inter-cell padding first, then
-        // the per-cell padding, so labels never overlap at the narrowest width.
-        var shrinkSteps = 0;
-        while (total > availEnd - availStart && shrinkSteps < 3)
-        {
-            if (gap > 0f) { gap = MathF.Max(0f, gap - U(scale)); shrinkSteps++; continue; }
-            if (pad > 0f) { pad = MathF.Max(0f, pad - U(scale) * 0.5f); shrinkSteps++; continue; }
-            break;
-        }
-        var cursor = availStart;
+        var stripW = MathF.Max(availEnd - availStart, U(scale));
         var cellX = new float[TabNames.Length];
         for (var i = 0; i < TabNames.Length; i++)
-        {
-            cellX[i] = cursor;
-            cursor += labelW[i] + pad * 2f + gap;
-        }
+            cellX[i] = availStart + stripW * (i / (float)TabNames.Length);
         // Underline sits on the bar hairline: the bar's bottom edge is at barY + barH, the rule
         // is drawn just inside it and the 2.5px accent bar is centred on the row's baseline.
         var underlineY = barY + barH - UnderlinePx * scale;
-        return new TabGeometry(cellX, labelW, pad, barY, barH, underlineY);
+        return new TabGeometry(cellX, labelW, stripW, barY, barH, underlineY);
     }
 
     /// <summary>The feed row column geometry shared by the row painter and the empty state.</summary>
@@ -629,12 +627,18 @@ internal sealed class KupoScreen
         _composeT = Approach(_composeT, composeTarget, dt, StandardSeconds);
         var fabD = ComposeFabPx * scale;
         var barH = ComposeBarHeightPx * scale;
-        var barMargin = Margin(scale);
         var barGap = Gap(scale);
-        var fabInset = MathF.Max(barMargin, U(scale) * 3f); // FAB sits clear of the corner so its full rim shows
+        // The FAB's outer edge must clear the app card's rounded corner by the MaskAppCorners
+        // radius plus a couple of pixels (TabletPanel repaints the corner band over the card, so
+        // anything inside that arc gets shaved). fabInset = corner radius + two gaps: one inset
+        // drives both the right and the bottom clearance so the FAB sits symmetric in the corner.
+        var barMargin = MathF.Max(Margin(scale), AppCardCornerRadius(scale) + 2f * barGap);
+        var fabInset = barMargin;
         var barW = contentSize.X - barMargin * 2f;
-        var barP = ComputeComposeBarPos(contentPos, contentSize, scale);
-        var fabOpen = new Vector2(rightX - fabD - fabInset, bottomY - fabInset - barMargin - barH - barGap - fabD);
+        var barP = ComputeComposeBarPos(contentPos, contentSize, scale, barMargin);
+        // FAB right/bottom edges sit fabInset from the content edge — equal to the bar's own
+        // margin, so the bar's left margin and the FAB's right margin are the same line.
+        var fabOpen = new Vector2(rightX - fabD - fabInset, bottomY - barMargin * 2f - barH - barGap - fabD);
         var fabClosed = new Vector2(rightX - fabD - fabInset, bottomY - fabD - fabInset);
         var fabP = Vector2.Lerp(fabClosed, fabOpen, EaseIn(_composeT));
 
@@ -647,7 +651,7 @@ internal sealed class KupoScreen
         var listBottomPad = barMargin + barH + barMargin; // keep the last row clear of the docked bar
         var listH = MathF.Max(U(scale) * 3f, bottomY - listY - Gap(scale));
         ImGui.SetCursorScreenPos(new Vector2(contentPos.X, listY));
-        ImGui.PushStyleColor(ImGuiCol.ChildBg, new Vector4(0f, 0f, 0f, 0f));
+        ImGui.PushStyleColor(ImGuiCol.ChildBg, TabletChrome.GuiColor(TabletChrome.WithAlpha(TabletChrome.Surface, 0f)));
         ImGui.BeginChild("##kupo-list", new Vector2(contentSize.X, listH), false, ImGuiWindowFlags.None);
         {
             if (_scrollToTop > 0.5f)
@@ -703,15 +707,26 @@ internal sealed class KupoScreen
         var wordmarkW = 0f;
         var _ = wordmarkW;
 
-        // Underline slide (standard, t²) and per-tab label lift (micro, t²) + its track.
+        // Underline slide (standard, t²): animate a 0..1 travel timer between tab indices, then
+        // ease THAT so targets past index 1 still land under the selected tab (t clamps to 0..1).
         if (!_underlineInit)
         {
-            _underlineT = _tab;
+            _underlineFrom = _tab;
+            _underlineT = 1f;
             _tabFade[_tab] = 1f;
+            _underlineLastTab = _tab;
             _underlineInit = true;
         }
-        _underlineT = Approach(_underlineT, _tab, dt, StandardSeconds);
-        var slideE = EaseIn(_underlineT);
+        if (_tab != _underlineLastTab)
+        {
+            // Restart the slide from wherever the underline visually is, not from a stale origin.
+            var cur = Math.Clamp(_underlineFrom + (_underlineLastTab - _underlineFrom) * EaseIn(_underlineT), 0f, tabs.Count - 1f);
+            _underlineFrom = cur;
+            _underlineT = 0f;
+            _underlineLastTab = _tab;
+        }
+        _underlineT = Approach(_underlineT, 1f, dt, StandardSeconds);
+        var slideE = _underlineFrom + (_tab - _underlineFrom) * EaseIn(_underlineT);
 
         // Hairline rule under the bar, full width.
         var ruleY = tabs.BarY + tabs.BarH;
@@ -738,7 +753,8 @@ internal sealed class KupoScreen
             _tabFade[i] = Approach(_tabFade[i], _tab == i ? 1f : 0f, dt, MicroSeconds);
             var lift = EaseIn(_tabFade[i]);
             var labelCol = hovered ? TextColor() : Blend(MetaColor(), TextColor(), lift);
-            dl.AddText(new Vector2(cellMin.X + tabs.Pad, cellMin.Y + (tabs.BarH - lineH) * 0.5f), Col(labelCol), TabNames[i]);
+            // Label centred in its own third (same slice the 1/3 underline spans).
+            dl.AddText(new Vector2(cellMin.X + (tabs.CellWidth(i) - ImGui.CalcTextSize(TabNames[i]).X) * 0.5f, cellMin.Y + (tabs.BarH - lineH) * 0.5f), Col(labelCol), TabNames[i]);
         }
     }
 
@@ -773,7 +789,7 @@ internal sealed class KupoScreen
         var icon = LikeIcon()?.GetWrapOrDefault();
         if (icon is not null && icon.Width > 0 && icon.Height > 0)
             listDl.AddImage(icon.Handle, new Vector2(cx - iconS * 0.5f, top), new Vector2(cx + iconS * 0.5f, top + iconS),
-                new Vector2(0f, 0f), new Vector2(1f, 1f), ACol(new Vector4(1f, 1f, 1f, 1f), EmptyIconAlpha));
+                new Vector2(0f, 0f), new Vector2(1f, 1f), ACol(TextColor(), EmptyIconAlpha));
         var titleY = top + iconS + gapT;
         listDl.AddText(new Vector2(cx - titleW * 0.5f, titleY), Col(TextColor()), title);
         listDl.AddText(new Vector2(cx - hintW * 0.5f, titleY + lineH + gapH), Col(MetaColor()), hint);
@@ -990,11 +1006,11 @@ internal sealed class KupoScreen
     // =====================================================================================
 
     /// <summary>Top-left of the docked compose bar: content width minus one margin each side,
-    /// one margin above the content bottom edge, 36·scale tall. The FAB sits one gap above it
-    /// when open, so the bar and FAB read as one layer.</summary>
-    private static Vector2 ComputeComposeBarPos(Vector2 contentPos, Vector2 contentSize, float scale)
+    /// one margin above the content bottom edge, 36·scale tall. The margin is passed in (it is
+    /// the corner-clearing inset, shared with the FAB so both share the same side margin). The
+    /// FAB sits one gap above the bar when open, so the bar and FAB read as one layer.</summary>
+    private static Vector2 ComputeComposeBarPos(Vector2 contentPos, Vector2 contentSize, float scale, float margin)
     {
-        var margin = Margin(scale);
         var barH = ComposeBarHeightPx * scale;
         return new Vector2(contentPos.X + margin, contentPos.Y + contentSize.Y - margin - barH);
     }
@@ -1011,9 +1027,15 @@ internal sealed class KupoScreen
         var childBegan = false;
         try
         {
-            ImGui.SetCursorScreenPos(fabP);
+            // The host child is padded by a few pixels so the rim (radius + HairlinePx*scale, i.e.
+            // larger than the disc) is not shaved by the child's clip rect — the old exact
+            // diameter×diameter host clipped the rim on all four sides and squared the "circle".
+            var hostPad = HostPad(scale);
+            var hostPos = fabP - new Vector2(hostPad, hostPad);
+            var hostSize = new Vector2(diameter, diameter) + new Vector2(hostPad * 2f, hostPad * 2f);
+            ImGui.SetCursorScreenPos(hostPos);
             childBegan = true;
-            ImGui.BeginChild("##kupo-fab-host", new Vector2(diameter, diameter), false, flags);
+            ImGui.BeginChild("##kupo-fab-host", hostSize, false, flags);
             var dl = ImGui.GetWindowDrawList();
             ImGui.SetCursorScreenPos(fabP);
             if (ImGui.InvisibleButton("##kupo-fab", new Vector2(diameter, diameter)))
@@ -1039,7 +1061,9 @@ internal sealed class KupoScreen
             if (hovered)
                 dl.AddCircle(center, radius - HairlinePx * scale, ACol(RowHoverColor(), 0.9f), 32, 1.5f * scale);
             var plusR = diameter * 0.21f * (1f - 0.04f * pressE);
-            var plusCol = Col(new Vector4(1f, 1f, 1f, 0.92f));
+            // On-Accent ink: the theme's Text lifted almost opaque (the file's on-Accent
+            // convention — avatar initials, the Post pill label), never a raw white.
+            var plusCol = ACol(TextColor(), 0.92f);
             var plusT = 2f * scale;
             dl.AddLine(new Vector2(center.X - plusR, center.Y), new Vector2(center.X + plusR, center.Y), plusCol, plusT);
             dl.AddLine(new Vector2(center.X, center.Y - plusR), new Vector2(center.X, center.Y + plusR), plusCol, plusT);
@@ -1054,9 +1078,10 @@ internal sealed class KupoScreen
     }
 
     /// <summary>The docked compose bar: slides up + fades in (standard, t²) when the FAB opens it.
-    /// A glass input bar (Surface 0.85, Track outline, control radius) spanning the content width
-    /// minus the margins, with an optional "in reply to" meta line above the input, and a "Post"
-    /// pill at its right end (Accent when the draft is non-empty, Track otherwise). Lives in its own
+    /// An opaque outlined-solid input bar (Surface fill, OutlineFor() hairline + stroke, control
+    /// radius; the text box inside gets a Track 0.55 wash) spanning the content width minus the
+    /// margins, with an optional "in reply to" meta line above the input, and a "Post" pill at
+    /// its right end (Accent when the draft is non-empty, Track otherwise). Lives in its own
     /// transparent child window created after the list, so its input and button take the mouse.</summary>
     private void DrawComposeBar(Vector2 barPos, float barW, float scale, float dt)
     {
@@ -1096,11 +1121,16 @@ internal sealed class KupoScreen
                 fy += LineH(MetaLine) + Gap(scale);
             }
 
-            // Bar shell: glass Surface 0.85, Track outline, control radius.
+            // Bar shell: opaque Surface with the shared outlined-solid recipe (outer dark hairline
+            // + OutlineFor() stroke), matching the Messages composer; the text box inside gets a
+            // Track wash (0.55) like the friend-dropdown filter box, so the input reads as an
+            // input rather than a hole in the bar.
             var barMin = new Vector2(barX, fy);
             var barMax = barMin + new Vector2(barW, barH);
-            dl.AddRectFilled(barMin, barMax, Fade(ACol(SurfaceColor(), GlassAlpha)), radius);
-            dl.AddRect(barMin, barMax, Fade(Col(TrackColor())), radius, ImDrawFlags.RoundCornersAll, HairlinePx * scale);
+            var barOutline = TabletChrome.OutlineFor();
+            dl.AddRectFilled(barMin, barMax, Fade(Col(SurfaceColor())), radius);
+            dl.AddRect(barMin, barMax, Fade(Col(barOutline.Hairline)), radius, ImDrawFlags.RoundCornersAll, 3f * scale);
+            dl.AddRect(barMin, barMax, Fade(Col(barOutline.Stroke)), radius, ImDrawFlags.RoundCornersAll, 1.5f * scale);
 
             // Text input inside the bar.
             var sendW = MathF.Max(44f * scale, ImGui.CalcTextSize("Post").X + pad * 2f);
@@ -1110,7 +1140,7 @@ internal sealed class KupoScreen
             ImGui.SetCursorScreenPos(new Vector2(inputX, inputY));
             ImGui.SetNextItemWidth(inputW);
             var hint = _replyPostId is null ? "Write a post..." : $"Reply to {_replyAuthor}...";
-            ImGui.PushStyleColor(ImGuiCol.FrameBg, 0x00000000u);
+            ImGui.PushStyleColor(ImGuiCol.FrameBg, Fade(ACol(TrackColor(), 0.55f)));
             ImGui.PushStyleColor(ImGuiCol.Text, Fade(Col(TextColor())));
             var entered = ImGui.InputTextWithHint("##kupo-compose", hint, ref _draft, 300, ImGuiInputTextFlags.EnterReturnsTrue);
             ImGui.PopStyleColor(2);
@@ -1235,7 +1265,23 @@ internal sealed class KupoScreen
             if (comments.Length > 3) commentsH += ExpandPx * scale;
             var naturalH = pad + headerH + gap + (bodyLines - 1) * bodyAdvance + bodyLineH + pad + gap
                            + ActionHitPx * scale + gap + commentsH + pad + footerH;
-            mh = MathF.Min(contentSize.Y * 0.75f, naturalH);
+            // The compact card must actually fit its content. When the 0.75·screen cap would
+            // cut it below its natural height (short screens / the phone shape), the docked
+            // composer rode up into the comments area ("Write a comment..." folded into
+            // "No comments yet."). Switch to the expanded layout instead: its comment list
+            // scrolls in its own child, so nothing can overlap the docked input.
+            if (naturalH > contentSize.Y * 0.75f)
+            {
+                expanded = true;
+                mw = contentSize.X * 0.5f - pad;
+                mh = contentSize.Y - pad * 2f;
+                mMin = new Vector2(contentPos.X + contentSize.X * 0.5f + pad * 0.5f, contentPos.Y + pad);
+            }
+            else
+            {
+                mh = naturalH;
+                mMin = new Vector2(contentPos.X + (contentSize.X - mw) * 0.5f, contentPos.Y + (contentSize.Y - mh) * 0.5f);
+            }
             mMin = new Vector2(contentPos.X + (contentSize.X - mw) * 0.5f, contentPos.Y + (contentSize.Y - mh) * 0.5f);
         }
         var mMax = mMin + new Vector2(mw, mh);
@@ -1298,9 +1344,38 @@ internal sealed class KupoScreen
             uint Fade(uint c) => ((uint)(int)Math.Clamp(((c >> 24) & 0xFFu) * enterAlpha, 0f, 255f) << 24) | (c & 0x00FFFFFFu);
             var dl = ImGui.GetWindowDrawList();
 
-            // Glass card: translucent Surface 0.85, panel radius 12, Track outline.
-            dl.AddRectFilled(mMin, mMax, Fade(ACol(SurfaceColor(), GlassAlpha)), radius);
-            dl.AddRect(mMin, mMax, Fade(Col(TrackColor())), radius, ImDrawFlags.RoundCornersAll, HairlinePx * scale);
+            // Card surface uses the ProfileCard recipe exactly (drop shadow, then the theme's
+            // CardStyle branch — liquid 0.46 / glass 0.58 / otherwise opaque Surface) so every
+            // in-app modal sits at the profile card's opacity. Phone shape always gets the
+            // opaque branch: on the narrow layout the glass treatments read as washed-out over
+            // the app window and break the opaque-card rule the phone UI follows.
+            dl.AddRectFilled(mMin + new Vector2(0f, 6f * scale), mMax + new Vector2(0f, 6f * scale), Fade(ACol(new Vector4(0f, 0f, 0f, 1f), 0.47f)), radius);
+            var theme = TabletChrome.Theme;
+            var opaqueModal = TabletPanel.NarrowLayout;
+            if (theme.IsLiquid && !opaqueModal)
+            {
+                var surf = TabletChrome.Surface;
+                dl.AddRectFilled(mMin, mMax, Fade(ACol(surf, 0.46f)), radius);
+                // Subtle dark inner bottom edge and brightened refracting border (no top-left highlight).
+                dl.AddRect(mMin + new Vector2(1f, 1f), mMax - new Vector2(1f, 1f), Fade(ACol(new Vector4(0f, 0f, 0f, 1f), 0.22f)), radius, ImDrawFlags.RoundCornersBottom, 1.5f * scale);
+                dl.AddRect(mMin, mMax, Fade(ACol(new Vector4(1f, 1f, 1f, 1f), 0.18f)), radius, ImDrawFlags.RoundCornersAll, 1f);
+            }
+            else if (theme.IsGlass && !opaqueModal)
+            {
+                var surf = TabletChrome.Surface;
+                dl.AddRectFilled(mMin, mMax, Fade(ACol(surf, 0.58f)), radius);
+                dl.AddRectFilledMultiColor(mMin, mMax,
+                    Fade(ACol(new Vector4(1f, 1f, 1f, 1f), 0.12f)),
+                    Fade(ACol(new Vector4(1f, 1f, 1f, 1f), 0.06f)),
+                    Fade(ACol(new Vector4(1f, 1f, 1f, 1f), 0f)),
+                    Fade(ACol(new Vector4(1f, 1f, 1f, 1f), 0f)));
+                dl.AddRect(mMin, mMax, Fade(ACol(TrackColor(), 0.5f)), radius, ImDrawFlags.RoundCornersAll, 1f);
+            }
+            else
+            {
+                dl.AddRectFilled(mMin, mMax, Fade(Col(SurfaceColor())), radius);
+                dl.AddRect(mMin, mMax, Fade(ACol(TrackColor(), 0.5f)), radius, ImDrawFlags.RoundCornersAll, 1f);
+            }
 
             // Header: avatar + author name (Text) + "· 5m ago" (Meta) on the left, X close right.
             var headerY = mMin.Y + pad + headerH * 0.5f;
@@ -1367,13 +1442,19 @@ internal sealed class KupoScreen
                 Fade(Col(commentHover ? AccentColor() : MetaColor())), commentText);
             y += buttonH + gap;
 
-            // Comments area between the action row and the docked comment input.
-            var footerY = mMax.Y - footerH;
+            // Comments area between the action row and the docked comment input. The input is
+            // anchored to the card's bottom edge HERE (draw time), and the comments clamp
+            // against it — precomputed footer math drifted from the drawn font metrics and let
+            // the composer fold up into "No comments yet.".
+            var inputY = mMax.Y - pad - inputH;
+            var footerY = inputY - gap * 0.75f; // separator line between comments and the input
             if (!expanded)
             {
                 if (comments.Length == 0)
                 {
-                    dl.AddText(new Vector2(mMin.X + pad, y), Fade(Col(MetaColor())), "No comments yet.");
+                    // Only draw the empty note when it truly fits above the composer.
+                    if (y + lineH <= footerY - gap)
+                        dl.AddText(new Vector2(mMin.X + pad, y), Fade(Col(MetaColor())), "No comments yet.");
                 }
                 else
                 {
@@ -1415,7 +1496,7 @@ internal sealed class KupoScreen
                 // Expanded: the post stays at the top, comments scroll below it.
                 var listH = MathF.Max(U(scale) * 2f, footerY - gap - y);
                 ImGui.SetCursorScreenPos(new Vector2(mMin.X + pad, y));
-                ImGui.PushStyleColor(ImGuiCol.ChildBg, new Vector4(0f, 0f, 0f, 0f));
+                ImGui.PushStyleColor(ImGuiCol.ChildBg, TabletChrome.GuiColor(TabletChrome.WithAlpha(TabletChrome.Surface, 0f)));
                 ImGui.BeginChild($"##kupo-modal-comments-list-{post.Id}", new Vector2(innerW, listH), false, ImGuiWindowFlags.None);
                 if (comments.Length == 0)
                 {
@@ -1440,9 +1521,9 @@ internal sealed class KupoScreen
                 ImGui.PopStyleColor();
             }
 
-            // Docked comment input at the modal bottom, spanning the inner width, with a "Post"
-            // pill at its right end. Enter posts the comment.
-            var inputY = footerY + pad * 0.5f;
+            // Docked comment input at the modal bottom (inputY/footerY computed above at draw
+            // time), spanning the inner width, with a "Post" pill at its right end. Enter posts
+            // the comment.
             var sendW = MathF.Max(44f * scale, ImGui.CalcTextSize("Post").X + gap * 2f);
             var inputW = innerW - sendW - gap;
             ImGui.SetCursorScreenPos(new Vector2(mMin.X + pad, inputY));

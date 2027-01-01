@@ -41,6 +41,10 @@ internal sealed class StatusBar
     /// <summary>Raised when the centred "minimize" pill is pressed: the tablet window minimises.</summary>
     public event Action? MinimizeRequested;
 
+    /// <summary>Raised when the centre pill's "×" chip is pressed (only rendered while an app is
+    /// open): closes the app and returns the tablet to the home screen.</summary>
+    public event Action? CloseAppRequested;
+
     public StatusBar()
     {
         // Built-in modules. The clock is drawn directly on the left, so it is not a provider.
@@ -53,6 +57,10 @@ internal sealed class StatusBar
 
     /// <summary>24-hour clock when true (default), 12-hour with AM/PM when false.</summary>
     public static bool Use24Hour { get; set; } = true;
+
+    /// <summary>Name of the app currently open in the tablet, drawn in the centre pill
+    /// (lowercased). Empty/null falls back to "minimize" (the home screen).</summary>
+    public static string? AppLabel { get; set; }
 
     public void Draw(Vector2 pos, float width, float scale, Vector2 boundsMin = default, Vector2 boundsMax = default)
     {
@@ -67,15 +75,21 @@ internal sealed class StatusBar
         var pillPad = 10f * scale;
         var tw = ImGui.CalcTextSize(time).X;
         var pillW = tw + pillPad * 2f;
-        var pillMin = new Vector2(pos.X + 12f * scale, pos.Y + (h - pillH) * 0.5f);
+        var pillMin = new Vector2(pos.X + 6f * scale, pos.Y + (h - pillH) * 0.5f);
         var pillMax = pillMin + new Vector2(pillW, pillH);
         dl.AddRectFilled(pillMin, pillMax, ImGui.ColorConvertFloat4ToU32(TabletChrome.Surface), pillH * 0.5f);
         dl.AddText(new Vector2(pillMin.X + pillPad, pillMin.Y + (pillH - ImGui.GetTextLineHeight()) * 0.5f),
             ImGui.ColorConvertFloat4ToU32(TabletChrome.Text), time);
 
-        // Centre: "minimize" pill — minimises the tablet/phone window (the same minimise the
-        // home tile uses: the window collapses to the draggable mini bar).
-        var miniLabel = "minimize";
+        // Click semantics (user spec): while an app is open the pill acts as the HOME button —
+        // clicking it (anywhere, including the "×" zone) closes the app. On the home screen the
+        // pill reads "minimize" and clicking minimizes the tablet window. The separate "×" chip
+        // is therefore redundant and not drawn.
+        // Static bar: the bar's position, offsets and pill heights never change with app state;
+        // the centre pill's LABEL reflects the open app (falling back to "minimize" on home) and
+        // stays exactly centred as its width follows the text.
+        var hasApp = !string.IsNullOrWhiteSpace(AppLabel);
+        var miniLabel = hasApp ? AppLabel!.ToLowerInvariant() : "minimize";
         var miniTw = ImGui.CalcTextSize(miniLabel).X;
         var miniH = 20f * scale;
         var miniW = miniTw + 14f * scale;
@@ -85,12 +99,18 @@ internal sealed class StatusBar
         ImGui.InvisibleButton("##status-minimize", new Vector2(miniW, miniH));
         var miniHovered = ImGui.IsItemHovered();
         var miniPressed = ImGui.IsItemClicked(ImGuiMouseButton.Left);
+
         dl.AddRectFilled(miniMin, miniMax, ImGui.ColorConvertFloat4ToU32(miniHovered ? TabletChrome.RowHover : TabletChrome.WithAlpha(TabletChrome.Surface, 0.72f)), miniH * 0.5f);
         dl.AddRect(miniMin, miniMax, ImGui.ColorConvertFloat4ToU32(TabletChrome.OutlineFor().Stroke), miniH * 0.5f, ImDrawFlags.RoundCornersAll, 1f * scale);
         dl.AddText(new Vector2(miniMin.X + (miniW - miniTw) * 0.5f, miniMin.Y + (miniH - ImGui.GetTextLineHeight()) * 0.5f),
             ImGui.ColorConvertFloat4ToU32(TabletChrome.Text), miniLabel);
         if (miniPressed)
-            MinimizeRequested?.Invoke();
+        {
+            if (hasApp)
+                CloseAppRequested?.Invoke();
+            else
+                MinimizeRequested?.Invoke();
+        }
 
         // Right: chips from providers, laid out right-to-left.
         var items = new List<StatusItem>();
@@ -104,7 +124,7 @@ internal sealed class StatusBar
             catch { /* a bad provider must not break the bar */ }
         }
 
-        var x = pos.X + width - 12f * scale;
+        var x = pos.X + width - 6f * scale;
         var chipH = 20f * scale;
         Vector2 chipMin = default, chipMax = default;
         var haveChip = false;

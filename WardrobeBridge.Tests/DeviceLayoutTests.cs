@@ -25,7 +25,7 @@ public class DeviceLayoutTests
     public void Phone_base_is_portrait_and_narrower_than_the_tablet()
     {
         var phone = DeviceLayout.BaseSize(DeviceShapeKind.Phone, 1f);
-        Assert.Equal(new Vector2(380f, 680f), phone);
+        Assert.Equal(new Vector2(342f, 612f), phone);
         Assert.True(phone.Y > phone.X, "the phone base must be portrait");
         Assert.True(phone.X < DeviceLayout.BaseSize(DeviceShapeKind.Tablet, 1f).X, "the phone base must be narrower than the tablet");
     }
@@ -43,10 +43,17 @@ public class DeviceLayoutTests
     }
 
     [Fact]
-    public void Phone_launcher_shows_four_columns_at_the_design_size()
+    public void Phone_launcher_columns_fit_the_narrow_screen_at_the_design_size()
     {
-        var content = Design*(380f - 2f * 16f); // screen width minus the bezel on each side
-        Assert.Equal(4, DeviceLayout.GridCols(DeviceShapeKind.Phone, Design, content));
+        // Phone base is 342 wide (0.9 × the original 380); with the fixed 72-unit tiles that
+        // yields 3 columns at the design size (the old 380 base gave 4). Whatever the count,
+        // it must fit without overflow.
+        var content = Design*(342f - 2f * 16f); // screen width minus the bezel on each side
+        var cols = DeviceLayout.GridCols(DeviceShapeKind.Phone, Design, content);
+        Assert.True(cols >= 3, $"phone launcher should keep at least 3 columns at design size, got {cols}");
+        var tile = DeviceLayout.TileSize(DeviceShapeKind.Phone, Design);
+        var gap = DeviceLayout.TileGap(DeviceShapeKind.Phone, Design);
+        Assert.True(cols * tile.X + (cols - 1) * gap <= content + 0.01f);
     }
 
     [Fact]
@@ -66,7 +73,7 @@ public class DeviceLayoutTests
         var max = 1.3f * 1.25f;
         foreach (var scale in new[] { min, Design, max })
         {
-            var content = scale * (380f - 2f * 16f);
+            var content = scale * (342f - 2f * 16f);
             var cols = DeviceLayout.GridCols(DeviceShapeKind.Phone, scale, content);
             var tile = DeviceLayout.TileSize(DeviceShapeKind.Phone, scale);
             var gap = DeviceLayout.TileGap(DeviceShapeKind.Phone, scale);
@@ -78,9 +85,10 @@ public class DeviceLayoutTests
     [Fact]
     public void Phone_rows_are_capped_so_the_launcher_stays_a_short_page()
     {
-        var content = Design * 680f; // generous: more rows would fit if not capped
+        // A generous height proves the phone grid stops at the cap while the tablet grid keeps
+        // growing with the same height (the tablet has no row cap).
+        var content = Design * 612f * 3f; // generous: more rows would fit if not capped
         Assert.Equal(DeviceLayout.PhoneMaxRows, DeviceLayout.GridRows(DeviceShapeKind.Phone, Design, content));
-        // The tablet has no cap: its grid grows with the screen.
         Assert.True(DeviceLayout.GridRows(DeviceShapeKind.Tablet, Design, content) > DeviceLayout.PhoneMaxRows);
     }
 
@@ -117,8 +125,8 @@ public class DeviceLayoutTests
     {
         // The launcher has six tiles (Penumbra, Settings, AetherLens, Kupo!, Messages,
         // Minimize); the phone grid must place all of them without a collision push.
-        var contentX = Design * (380f - 2f * 16f);
-        var contentY = Design * 680f;
+        var contentX = Design * (342f - 2f * 16f);
+        var contentY = Design * 612f;
         var cols = DeviceLayout.GridCols(DeviceShapeKind.Phone, Design, contentX);
         var rows = DeviceLayout.GridRows(DeviceShapeKind.Phone, Design, contentY);
         Assert.True(cols * 2 >= 6, $"phone grid is {cols}x{rows}: six apps need two rows");

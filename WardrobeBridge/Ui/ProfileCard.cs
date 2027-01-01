@@ -119,10 +119,10 @@ internal sealed class ProfileCard
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, Vector2.Zero);
         ImGui.SetNextWindowPos(cardMin, ImGuiCond.Always);
         ImGui.SetNextWindowSize(new Vector2(cardW, cardH), ImGuiCond.Always);
-        ImGui.PushStyleColor(ImGuiCol.ChildBg, new Vector4(0f, 0f, 0f, 0f));
-        ImGui.PushStyleColor(ImGuiCol.WindowBg, new Vector4(0f, 0f, 0f, 0f));
-        ImGui.PushStyleColor(ImGuiCol.Border, new Vector4(0f, 0f, 0f, 0f));
-        ImGui.PushStyleColor(ImGuiCol.ScrollbarBg, new Vector4(0f, 0f, 0f, 0f));
+        ImGui.PushStyleColor(ImGuiCol.ChildBg, TabletChrome.GuiColor(TabletChrome.WithAlpha(TabletChrome.Surface, 0f)));
+        ImGui.PushStyleColor(ImGuiCol.WindowBg, TabletChrome.GuiColor(TabletChrome.WithAlpha(TabletChrome.Surface, 0f)));
+        ImGui.PushStyleColor(ImGuiCol.Border, TabletChrome.GuiColor(TabletChrome.WithAlpha(TabletChrome.Surface, 0f)));
+        ImGui.PushStyleColor(ImGuiCol.ScrollbarBg, TabletChrome.GuiColor(TabletChrome.WithAlpha(TabletChrome.Surface, 0f)));
         ImGui.PushStyleColor(ImGuiCol.ScrollbarGrab, ImGui.ColorConvertFloat4ToU32(TabletChrome.Track));
         var (baseColors, baseVars) = TabletChrome.StyleDepth();
         var cardOpen = false;
@@ -339,57 +339,82 @@ internal sealed class ProfileCard
                 y += 5f * scale;
                 var gap = 6f * scale;
                 var tagH = 22f * scale;
-                var total = 0f;
-                foreach (var t in tags) total += ImGui.CalcTextSize(t).X + 18f * scale;
-                total += gap * (tags.Count - 1);
-                var tx = cardMin.X + (cardW - total) * 0.5f;
+                // Wrap tags into centred rows within the card width: a peer with several tags
+                // would otherwise push the row wider than the card. Cap at 3 rows; anything
+                // beyond is dropped (the tags stay visible on the user's app profile).
+                var rows = new List<List<(string Tag, float W)>> { new() };
+                var rowW = 0f;
+                const int maxRows = 3;
                 foreach (var t in tags)
                 {
                     var tw = ImGui.CalcTextSize(t).X + 18f * scale;
-                    var tMin = new Vector2(tx, y);
-                    var tMax = new Vector2(tx + tw, y + tagH);
-                    Vector4 border, fill, text;
+                    var cur = rows[^1];
+                    if (cur.Count > 0 && rowW + gap + tw > contentW && rows.Count < maxRows)
+                    {
+                        cur = new List<(string, float)>();
+                        rows.Add(cur);
+                        rowW = 0f;
+                    }
+                    if (cur.Count > 0) rowW += gap;
+                    cur.Add((t, tw));
+                    rowW += tw;
+                }
+                foreach (var row in rows)
+                {
+                    if (row.Count == 0) continue;
+                    var total = row.Sum(r => r.W) + gap * (row.Count - 1);
+                    var tx = cardMin.X + (cardW - total) * 0.5f;
+                    foreach (var (t, tw) in row)
+                    {
+                        var tMin = new Vector2(tx, y);
+                        var tMax = new Vector2(tx + tw, y + tagH);
+                        Vector4 border, fill, text;
                     if (t == "founder")
                     {
-                        // Pastel pink with a soft glow (like the tester tag's emerald glow).
-                        border = new Vector4(0.98f, 0.73f, 0.85f, 0.7f);
-                        fill = new Vector4(0.96f, 0.51f, 0.72f, 0.18f);
-                        text = new Vector4(1f, 0.94f, 0.97f, 1f);
+                        // Community-tag palette derived from the theme accents (no raw hues):
+                        // AetherLens' warm pink for founder, Penumbra's violet for staff, the
+                        // shared emerald Green for tester. Alpha stays per-tag so each reads as
+                        // a soft tinted chip with a matching glow.
+                        var c = AppTheme.AetherLens.Accent;
+                        border = TabletChrome.WithAlpha(c, 0.7f);
+                        fill = TabletChrome.WithAlpha(c, 0.18f);
+                        text = TabletChrome.WithAlpha(TabletChrome.Text, 1f);
                         for (var g = 4; g >= 1; g--)
                         {
                             var sp = g * 1.5f * scale;
-                            wdl.AddRect(tMin - new Vector2(sp), tMax + new Vector2(sp), ImGui.ColorConvertFloat4ToU32(new Vector4(0.96f, 0.45f, 0.71f, 0.09f * (5 - g))),
+                            wdl.AddRect(tMin - new Vector2(sp), tMax + new Vector2(sp), ImGui.ColorConvertFloat4ToU32(TabletChrome.WithAlpha(c, 0.09f * (5 - g))),
                                 11f * scale + sp, ImDrawFlags.RoundCornersAll, 1.5f * scale);
                         }
                     }
                     else if (t == "staff")
                     {
-                        // Blue with a soft glow (moderator staff tag).
-                        border = new Vector4(0.38f, 0.65f, 0.98f, 0.7f);
-                        fill = new Vector4(0.23f, 0.51f, 0.96f, 0.18f);
-                        text = new Vector4(0.94f, 0.97f, 1f, 1f);
+                        var c = AppTheme.Penumbra.Accent;
+                        border = TabletChrome.WithAlpha(c, 0.7f);
+                        fill = TabletChrome.WithAlpha(c, 0.18f);
+                        text = TabletChrome.WithAlpha(TabletChrome.Text, 1f);
                         for (var g = 4; g >= 1; g--)
                         {
                             var sp = g * 1.5f * scale;
-                            wdl.AddRect(tMin - new Vector2(sp), tMax + new Vector2(sp), ImGui.ColorConvertFloat4ToU32(new Vector4(0.38f, 0.65f, 0.98f, 0.09f * (5 - g))),
+                            wdl.AddRect(tMin - new Vector2(sp), tMax + new Vector2(sp), ImGui.ColorConvertFloat4ToU32(TabletChrome.WithAlpha(c, 0.09f * (5 - g))),
                                 11f * scale + sp, ImDrawFlags.RoundCornersAll, 1.5f * scale);
                         }
                     }
                     else if (t == "creator")
                     {
-                        border = new Vector4(TabletChrome.Accent.X, TabletChrome.Accent.Y, TabletChrome.Accent.Z, 0.6f);
-                        fill = new Vector4(TabletChrome.Accent.X, TabletChrome.Accent.Y, TabletChrome.Accent.Z, 0.15f);
+                        border = TabletChrome.WithAlpha(TabletChrome.Accent, 0.6f);
+                        fill = TabletChrome.WithAlpha(TabletChrome.Accent, 0.15f);
                         text = TabletChrome.Text;
                     }
                     else // tester: emerald with a soft glow
                     {
-                        border = new Vector4(0.31f, 0.82f, 0.60f, 0.5f);
-                        fill = new Vector4(0.31f, 0.82f, 0.60f, 0.12f);
-                        text = new Vector4(0.88f, 1f, 0.94f, 1f);
+                        var c = TabletChrome.Green;
+                        border = TabletChrome.WithAlpha(c, 0.5f);
+                        fill = TabletChrome.WithAlpha(c, 0.12f);
+                        text = TabletChrome.WithAlpha(TabletChrome.Text, 1f);
                         for (var g = 4; g >= 1; g--)
                         {
                             var sp = g * 1.5f * scale;
-                            wdl.AddRect(tMin - new Vector2(sp), tMax + new Vector2(sp), ImGui.ColorConvertFloat4ToU32(new Vector4(0.20f, 0.83f, 0.60f, 0.08f * (5 - g))),
+                            wdl.AddRect(tMin - new Vector2(sp), tMax + new Vector2(sp), ImGui.ColorConvertFloat4ToU32(TabletChrome.WithAlpha(c, 0.08f * (5 - g))),
                                 11f * scale + sp, ImDrawFlags.RoundCornersAll, 1.5f * scale);
                         }
                     }
@@ -398,7 +423,10 @@ internal sealed class ProfileCard
                     wdl.AddText(new Vector2(tx + 9f * scale, y + (tagH - lineH) * 0.5f), ImGui.ColorConvertFloat4ToU32(text), t);
                     tx += tw + gap;
                 }
-                y += tagH + 13f * scale;
+                    // The next row starts one tag height down (+ the row gap).
+                    y += tagH + gap;
+                }
+                y += 13f * scale - gap;
             }
 
             for (var bi = 0; bi < headerCount; bi++)

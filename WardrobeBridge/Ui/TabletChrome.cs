@@ -224,18 +224,21 @@ internal static class TabletChrome
         var screenMin = p + inner;
         var screenMax = p + size - inner;
         var screenSize = screenMax - screenMin;
-        var contentInset = new System.Numerics.Vector2(10f, 8f);
+        var contentInset = ScreenContentInset;
         if (tile)
         {
             // App window: fills the screen as an overlay with a clear gap around it (drawn as a
             // rounded window by the caller), starting below the notification bar. A gap is left
             // at the bottom too so a sliver of wallpaper shows between the app and the tablet
             // edge (the nav bar is drawn on top of that sliver).
-            // The caller draws the window rect 3px outside this content rect, so 12 here puts the
-            // visible rounded window edge about 9px from the screen edge. The top and bottom get a
-            // matching 3px more so the card sits a touch smaller in the screen.
-            contentPos = screenMin + new System.Numerics.Vector2(12f, topInset + 11f);
-            contentSize = new System.Numerics.Vector2(screenSize.X - 24f, screenSize.Y - topInset - 42f);
+            // Static status bar: the app window shares the home branch's TOP offset so the bar's
+            // top edge never moves between home and app-open. HORIZONTAL keeps the wider 12px
+            // inset: the app card's rounded corners + outline arcs need that clearance from the
+            // screen's own rounded corners (10px shaved them — "edges disappearing"). The bar
+            // anchors to the screen rect, so this does not shift the clock/notifications.
+            // The bottom keeps a fixed 27px wallpaper gap.
+            contentPos = screenMin + new System.Numerics.Vector2(12f, topInset + contentInset.Y);
+            contentSize = new System.Numerics.Vector2(screenSize.X - 24f, screenSize.Y - topInset - contentInset.Y - 27f);
         }
         else
         {
@@ -269,6 +272,12 @@ internal static class TabletChrome
     private static bool _tilePaddingPushed;
     private static System.Numerics.Vector2 _screenMin, _screenMax;
     private static Dalamud.Interface.Textures.ISharedImmediateTexture? _screenWallpaper;
+
+    /// <summary>Static-shell inset between the tablet screen's edges and the content/status
+    /// bar, in unscaled units: the status bar's top edge and the screen-side origins stay at
+    /// this offset in BOTH device shapes and in BOTH states (home / app open), so the bar and
+    /// the clock/notifications never move relative to the screen when apps open or close.</summary>
+    public static System.Numerics.Vector2 ScreenContentInset => new(10f, 4f);
 
     /// <summary>Standard padding inside an app window, in unscaled units (same for every app).
     /// Fluid: it grows with the tablet size (6px on the smallest, ~10px at the default size,

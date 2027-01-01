@@ -67,9 +67,24 @@ public sealed class Configuration : IPluginConfiguration
     public int MessagesTileCol { get; set; } = -1;
     public int MessagesTileRow { get; set; } = -1;
 
-    /// <summary>Saved tablet window position; X &lt; 0 means "not set yet" (centered on first open).</summary>
+    /// <summary>Saved window position per device shape — phone and tablet remember separate
+    /// placements so the phone can use its own spot (X &lt; 0 means "not set yet": centered on
+    /// first open).</summary>
     public float TabletPosX { get; set; } = -1f;
     public float TabletPosY { get; set; } = -1f;
+    public float PhonePosX { get; set; } = -1f;
+    public float PhonePosY { get; set; } = -1f;
+
+    /// <summary>Position fields for the CURRENT device shape (shape-aware read/write).</summary>
+    public (float X, float Y) ShapePos
+    {
+        get => Shape == DeviceShape.Phone ? (PhonePosX, PhonePosY) : (TabletPosX, TabletPosY);
+        set
+        {
+            if (Shape == DeviceShape.Phone) (PhonePosX, PhonePosY) = value;
+            else (TabletPosX, TabletPosY) = value;
+        }
+    }
 
     /// <summary>Absolute path to a background image for the tablet; null/empty = none.</summary>
     public string? TabletWallpaper { get; set; }
@@ -98,8 +113,13 @@ public sealed class Configuration : IPluginConfiguration
     /// <summary>Show the tablet clock in 24-hour format (off = 12-hour with AM/PM).</summary>
     public bool TabletClock24Hour { get; set; } = true;
 
+    /// <summary>The tablet Messenger feature (the Messages app, its home tile, the popped-out
+    /// chats and the new-message popup). True by default; the Settings switch is an opt-out that
+    /// hides the tile, closes an open Messages screen and stops all message polling/sending.</summary>
+    public bool MessagingEnabled { get; set; } = Security.MessagingGate.DefaultEnabled;
+
     /// <summary>Device shape of the tablet UI: Tablet (landscape 760×520 base, side nav) or
-    /// Phone (portrait 380×680 base, narrow-screen layouts). Persists so the chosen shape
+    /// Phone (portrait 342×612 base, narrow-screen layouts). Persists so the chosen shape
     /// survives reloads; the Size slider scales whichever shape is active.</summary>
     public DeviceShape Shape { get; set; } = DeviceShape.Tablet;
 
@@ -107,6 +127,12 @@ public sealed class Configuration : IPluginConfiguration
     /// size, text, padding and icons all scale with it — independent of the game's UI scale.
     /// 1.3 is the tablet's design size and is displayed as 100% in the settings slider.</summary>
     public float TabletSize { get; set; } = 1.3f;
+
+    /// <summary>The plugin version whose "what's new" card the user has already seen (normalised
+    /// assembly version, e.g. "0.1.58"); null/empty = never acknowledged yet. The card shows on
+    /// the first load after an update and writes this on close, so a version only ever pops
+    /// once. Null-safe for configs written before this field existed.</summary>
+    public string? WhatsNewSeenVersion { get; set; }
 
     public void Save(IDalamudPluginInterface pi) => pi.SavePluginConfig(this);
 }

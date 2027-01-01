@@ -45,8 +45,20 @@ internal sealed class MessagesScreen
         _messenger?.GetOrCreate(peer);
         _messenger?.MarkRead(peer);
         if (_messenger is not null) _messenger.ActivePeer = peer;
-        _scrollToBottom = 1f;
+        RequestBottomPin(peer);
     }
+
+    /// <summary>Arms a few frames of unconditional bottom pinning for <paramref name="peer"/>:
+    /// covers freshly (re)created chat children whose first SetScrollY may not stick (app
+    /// re-open, conversation switch, popout).</summary>
+    private void RequestBottomPin(string peer)
+    {
+        _forceBottomPeer = peer;
+        _forceBottomFrames = 4;
+    }
+
+    private string? _forceBottomPeer;
+    private int _forceBottomFrames;
 
     /// <summary>Clears the selection so the in-tablet chat isn't shown twice while the same
     /// conversation floats in its own window. Returns the peer that was deselected, or null.</summary>
@@ -64,18 +76,27 @@ internal sealed class MessagesScreen
     /// inside a caller-supplied rect. Route it through here instead of the tablet draw so both
     /// use the same drawing code.</summary>
     public void DrawDetached(Vector2 pos, Vector2 size, float scale, string peer)
-        => DrawChatView(pos, size, scale, peer);
+    {
+        // Popout window: freshly created child every open. Arm only when the pin target
+        // changes — this draws every frame, so unconditional arming would pin forever.
+        if (_forceBottomPeer != peer)
+            RequestBottomPin(peer);
+        DrawChatView(pos, size, scale, peer);
+    }
 
     private string _draft = string.Empty;
+    private bool _refocusComposer;
     private string _newPeer = string.Empty;
     private string _friendFilter = string.Empty;
     private bool _showNewChat;
     private readonly FriendListService _friends = new();
-    private float _scrollToBottom;
     /// <summary>Per-conversation arrival animation state: how many messages were present last
-    /// frame and the entry-slide progress (0..1) of the newly appended ones. Keys are peers;
-    /// drawing at scale uses the eased fraction for the slide-up offset.</summary>
-    private readonly Dictionary<string, (int Prev, float T)> _msgAnim = new();
+    /// frame, the newest message id then, wall-clock start (TickCount64 ms), the index of
+    /// the first new message, and the bottom-lock latch — persisted across frames so the slide
+    /// measurement, stagger and lock survive past the arrival frame. Wall-clock (not
+    /// accumulated dt) keeps the speed right even when the tablet chat and a popped-out window
+    /// draw the same conversation.</summary>
+    private readonly Dictionary<string, (int Prev, string PrevId, long Start, int FirstNew, bool Stick, float PrevSettledH)> _msgAnim = new();
     private bool _emojiPickerOpen;
 
     // Speech-bubble edge: the chat bubble's left edge flows out of the selected conversation row.
@@ -105,12 +126,18 @@ internal sealed class MessagesScreen
         public int TotalDelayMs;
     }
 
+    // Baked emoji atlas for the astral catalog glyphs (U+1F300+): ImGui's 16-bit glyph ranges
+    // can't carry them, so the picker and whole-body emoji bubbles draw pictures instead of
+    // text. Lazily loaded on first draw; unavailable atlas -> everything stays text.
+    private readonly EmojiAtlas _emojiAtlas;
+
     public MessagesScreen(ITextureProvider textures, IPluginLog log, Configuration config, MessengerService? messenger)
     {
         _textures = textures;
         _log = log;
         _config = config;
         _messenger = messenger;
+        _emojiAtlas = new EmojiAtlas(textures, log);
     }
 
     public void Draw(Vector2 contentPos, Vector2 contentSize, float scale)
@@ -130,55 +157,60 @@ internal sealed class MessagesScreen
         // conversation is opened, then the chat takes over full-screen with a "< Messages"
         // back pill (phone navigation pattern); no speech-balloon edge.
         const float gapScale = 10f;                       // gap between the two bubbles
-        // Extra bottom margin: the app-content rect runs to the window card's rounded bottom
-        // corners, where the tablet's corner mask and nav-bar band eat the last few pixels of
-        // the outline. Lift both bubbles above that zone.
-        const float bottomMarginScale = 8f;
-        var innerH = contentSize.Y - bottomMarginScale * scale;
+        // The app-window card: BeginAppContent hands us the card's padded inner rect, so the
+        // card itself is AppPadding bigger on every side. The outlines hug the CARD edge (not
+        // the padded content edge) and the chat content is laid out inside them with the same
+        // inset — content never reaches past the outline.
+        var cardPadX = TabletChrome.AppPaddingX(scale);
+        var cardPadY = TabletChrome.AppPaddingY(scale);
+        var cardPos = contentPos - new Vector2(cardPadX, cardPadY);
+        var cardSize = contentSize + new Vector2(cardPadX * 2f, cardPadY * 2f);
+        // Content inset inside an outline card: keeps the composer/rows/strokes off the edge.
+        var inset = CardInset(scale);
+        // Corner radius of the outlines: the app-window card's own radius, so the outlines and
+        // the card's rounded corners (TabletPanel's MaskAppCorners, same radius) coincide
+        // instead of the mask clipping the outline's arcs.
+        var cardRadius = 14f * scale;
         // Outlines use the shared readable-stroke treatment (lifted Track + outer hairline).
         var bubbleOutline = TabletChrome.OutlineFor();
 
         if (TabletPanel.NarrowLayout)
         {
             // Phone shape: one full-screen bubble (list or chat, never side by side) with the
-            // same outline treatment as the tablet's bubbles.
-            var full = new Vector2(contentPos.X, contentPos.Y);
-            var fullSize = new Vector2(contentSize.X, innerH);
-            dl.AddRect(full, full + fullSize, TabletChrome.GuiColor(bubbleOutline.Hairline), 12f * scale, ImDrawFlags.RoundCornersAll, 3f * scale);
-            dl.AddRect(full, full + fullSize, TabletChrome.GuiColor(bubbleOutline.Stroke), 12f * scale, ImDrawFlags.RoundCornersAll, 1.5f * scale);
+            // same outline treatment as the tablet's bubbles, on the app-window card edge.
+            var full = cardPos;
+            var fullSize = cardSize;
+            dl.AddRect(full, full + fullSize, TabletChrome.GuiColor(bubbleOutline.Hairline), cardRadius, ImDrawFlags.RoundCornersAll, 3f * scale);
+            dl.AddRect(full, full + fullSize, TabletChrome.GuiColor(bubbleOutline.Stroke), cardRadius, ImDrawFlags.RoundCornersAll, 1.5f * scale);
             if (_peer is null)
             {
-                DrawConversationList(
-                    new Vector2(full.X + 6f * scale, full.Y + 4f * scale),
-                    new Vector2(contentSize.X - 12f * scale, innerH - 8f * scale), scale);
+                DrawConversationList(full + new Vector2(inset, inset), fullSize - new Vector2(inset * 2f), scale);
                 return;
             }
 
             // Full-screen chat: drawn inside the plain outline above (the balloon edge needs a
             // list to root at). Its chat view gets a top inset so the avatar row sits below the
             // "< Messages" pill, which is painted last so it stays on top.
-            DrawChatFull(full, fullSize, scale, _peer);
+            DrawChatFull(full + new Vector2(inset), fullSize - new Vector2(inset * 2f), scale, _peer);
             DrawPhoneBackPill(full, fullSize.X, scale);
             return;
         }
 
         var gap = gapScale * scale;
-        var listOuterW = MathF.Max(150f * scale, contentSize.X * 0.34f);
-        var chatPos = new Vector2(contentPos.X + listOuterW + gap, contentPos.Y);
-        var chatSize = new Vector2(contentSize.X - listOuterW - gap, innerH);
+        var listOuterW = MathF.Max(150f * scale, cardSize.X * 0.34f);
+        var chatPos = new Vector2(cardPos.X + listOuterW + gap, cardPos.Y);
+        var chatSize = new Vector2(cardSize.X - listOuterW - gap, cardSize.Y);
 
         // 1) List bubble.
-        var listRect = new Vector4(contentPos.X, contentPos.Y, listOuterW, innerH);
+        var listRect = new Vector4(cardPos.X, cardPos.Y, listOuterW, cardSize.Y);
         var listMin = new Vector2(listRect.X, listRect.Y);
         var listMax = new Vector2(listRect.X + listRect.Z, listRect.Y + listRect.W);
-        dl.AddRect(listMin, listMax, TabletChrome.GuiColor(bubbleOutline.Hairline), 12f * scale, ImDrawFlags.RoundCornersAll, 3f * scale);
-        dl.AddRect(listMin, listMax, TabletChrome.GuiColor(bubbleOutline.Stroke), 12f * scale, ImDrawFlags.RoundCornersAll, 1.5f * scale);
-        DrawConversationList(
-            new Vector2(listRect.X + 6f * scale, listRect.Y + 4f * scale),
-            new Vector2(listRect.Z - 12f * scale, listRect.W - 8f * scale), scale);
+        dl.AddRect(listMin, listMax, TabletChrome.GuiColor(bubbleOutline.Hairline), cardRadius, ImDrawFlags.RoundCornersAll, 3f * scale);
+        dl.AddRect(listMin, listMax, TabletChrome.GuiColor(bubbleOutline.Stroke), cardRadius, ImDrawFlags.RoundCornersAll, 1.5f * scale);
+        DrawConversationList(listMin + new Vector2(inset), new Vector2(listRect.Z - inset * 2f, listRect.W - inset * 2f), scale);
 
         // 2) Chat bubble with the speech-balloon edge.
-        _rootFallbackY = contentPos.Y + contentSize.Y * 0.5f;
+        _rootFallbackY = cardPos.Y + cardSize.Y * 0.5f;
         var rootTarget = RootTargetY();                   // selected row's live Y (or fallback)
         if (!_rootInit)
         {
@@ -202,8 +234,8 @@ internal sealed class MessagesScreen
         if (_peer is null)
         {
             // Nothing selected: plain outline bubble with a hint.
-            dl.AddRect(chatPos, chatPos + chatSize, TabletChrome.GuiColor(bubbleOutline.Hairline), 12f * scale, ImDrawFlags.RoundCornersAll, 3f * scale);
-            dl.AddRect(chatPos, chatPos + chatSize, TabletChrome.GuiColor(bubbleOutline.Stroke), 12f * scale, ImDrawFlags.RoundCornersAll, 1.5f * scale);
+            dl.AddRect(chatPos, chatPos + chatSize, TabletChrome.GuiColor(bubbleOutline.Hairline), cardRadius, ImDrawFlags.RoundCornersAll, 3f * scale);
+            dl.AddRect(chatPos, chatPos + chatSize, TabletChrome.GuiColor(bubbleOutline.Stroke), cardRadius, ImDrawFlags.RoundCornersAll, 1.5f * scale);
             ImGui.PushStyleColor(ImGuiCol.Text, TabletChrome.GuiColor(TabletChrome.Muted));
             ImGui.SetCursorScreenPos(new Vector2(chatPos.X + 12f * scale, chatPos.Y + 12f * scale));
             ImGui.TextUnformatted("Select a conversation or start a new one.");
@@ -309,7 +341,10 @@ internal sealed class MessagesScreen
         var frameH = ImGui.GetFrameHeight();
 
         var outline = TabletChrome.OutlineFor();
-        dl.AddRectFilled(panelMin, panelMax, TabletChrome.GuiColor(TabletChrome.WithAlpha(TabletChrome.Surface, 0.85f)), 10f * scale);
+        // Backing: this theme's Surface alpha can be low (glass themes), which let conversation
+        // rows bleed straight through the dropdown (user screenshot). Use the outlined-solid
+        // recipe instead — fully opaque Surface — matching the standardized modal treatment.
+        dl.AddRectFilled(panelMin, panelMax, TabletChrome.GuiColor(TabletChrome.Surface), 10f * scale);
         dl.AddRect(panelMin, panelMax, TabletChrome.GuiColor(outline.Hairline), 10f * scale, ImDrawFlags.RoundCornersAll, 3f * scale);
         dl.AddRect(panelMin, panelMax, TabletChrome.GuiColor(outline.Stroke), 10f * scale, ImDrawFlags.RoundCornersAll, 1.5f * scale);
         // Filter box: narrows the friends and is also where a manual Name@World is typed.
@@ -326,7 +361,7 @@ internal sealed class MessagesScreen
         var rowsTop = panelMin.Y + pad + frameH + 4f * scale;
         var rowsH = panelH - (pad + frameH + 4f * scale) - pad;
         ImGui.SetCursorScreenPos(new Vector2(panelMin.X + pad, rowsTop));
-        ImGui.PushStyleColor(ImGuiCol.ChildBg, new Vector4(0, 0, 0, 0));
+        ImGui.PushStyleColor(ImGuiCol.ChildBg, TabletChrome.GuiColor(TabletChrome.WithAlpha(TabletChrome.Surface, 0f)));
         ImGui.BeginChild("##msgs-friend-rows", new Vector2(panelW - pad * 2f, rowsH), false, ImGuiWindowFlags.None);
         var rowDl = ImGui.GetWindowDrawList();
         var changed = false;
@@ -349,7 +384,7 @@ internal sealed class MessagesScreen
                 var hit = ImGui.InvisibleButton("##friend", new Vector2(rowW, rowH));
                 var hovered = ImGui.IsItemHovered();
                 rowDl.AddRectFilled(p, p + new Vector2(rowW, rowH),
-                    TabletChrome.GuiColor(hovered ? TabletChrome.RowHover : new Vector4(0, 0, 0, 0)), 6f * scale);
+                    TabletChrome.GuiColor(hovered ? TabletChrome.RowHover : TabletChrome.WithAlpha(TabletChrome.Surface, 0f)), 6f * scale);
                 // Online dot: green when StatusIconId != 0, muted track otherwise.
                 var dotC = f.Online ? TabletChrome.Green : TabletChrome.WithAlpha(TabletChrome.Track, 0.8f);
                 rowDl.AddCircleFilled(new Vector2(p.X + 8f * scale, p.Y + rowH * 0.5f), 3.5f * scale, TabletChrome.GuiColor(dotC));
@@ -410,9 +445,9 @@ internal sealed class MessagesScreen
         // Header row: "Messages" pill + the "+" pill (opens the friend dropdown anchored under
         // it). Both draw through DrawHeaderPill so they match the chat header's pills exactly.
         var headerH = ImGui.GetFrameHeight() * PillShrink(scale);
-        var msgPillW = ImGui.CalcTextSize("Messages").X * PillShrink(scale) + 20f * scale;
+        var msgPillW = ImGui.CalcTextSize("Messages").X * PillShrink(scale) + 10f * scale;
         var msgPillP = new Vector2(x + 2f * scale, y);
-        DrawHeaderPill(dl, msgPillP, msgPillW, headerH, "Messages", scale, hovered: false, accent: false, center: false);
+        DrawHeaderPill(dl, msgPillP, msgPillW, headerH, "Messages", scale, hovered: false, accent: false);
         var pillW = headerH + 8f * scale;
         var pillP = new Vector2(x + size.X - pillW - 2f * scale, y);
         var pillRect = new Vector2(pillW, headerH);
@@ -420,14 +455,14 @@ internal sealed class MessagesScreen
         var pillClicked = ImGui.InvisibleButton("##msgs-new-chat", pillRect);
         if (pillClicked)
             _showNewChat = !_showNewChat;
-        DrawHeaderPill(dl, pillP, pillW, headerH, "+", scale, ImGui.IsItemHovered(), _showNewChat, center: true);
+        DrawHeaderPill(dl, pillP, pillW, headerH, "+", scale, ImGui.IsItemHovered(), _showNewChat);
 
         // The list always starts right under the header and keeps its full height: the friend
         // dropdown is a pure overlay drawn after the rows, so opening it never shifts the list.
         var listY = y + headerH + 4f * scale;
         var listH = MathF.Max(20f, pos.Y + size.Y - listY);
         ImGui.SetCursorScreenPos(new Vector2(x, listY));
-        ImGui.PushStyleColor(ImGuiCol.ChildBg, new Vector4(0, 0, 0, 0));
+        ImGui.PushStyleColor(ImGuiCol.ChildBg, TabletChrome.GuiColor(TabletChrome.WithAlpha(TabletChrome.Surface, 0f)));
         ImGui.BeginChild("##msgs-list", new Vector2(size.X, listH), false, ImGuiWindowFlags.None);
         var rowDl = ImGui.GetWindowDrawList();
         var convs = _messenger!.Conversations.ToList();
@@ -449,21 +484,39 @@ internal sealed class MessagesScreen
         // conversations collapse to name + a muted "popped out" mark instead of the snippet;
         // the selected row gets a soft surface fill.
 
-        // Google Messages colors unknown-contact discs from a small friendly palette, stable
-        // per contact. Body-on-color keeps initials readable on every hue.
+        // Google Messages colours unknown-contact discs from a small stable palette; here the
+        // palette is derived from the theme tokens instead of raw hues (House rule: no raw
+        // colour literals in draw code), so a custom theme's palette flows through the discs.
+        // Six slots: the four app accents full-strength, then two softened mixes (an accent
+        // tinted over Track, so the chip still carries the theme's hue at reduced saturation)
+        // to round out the palette. Stable per contact. Body-on-color keeps initials readable
+        // on every slot.
         static Vector4 DiscFor(string peer)
         {
             uint seed = 0;
             foreach (var ch in peer) seed = seed * 31u + ch;
             return (seed % 6u) switch
             {
-                0 => new Vector4(0.85f, 0.55f, 0.25f, 1f), // orange
-                1 => new Vector4(0.62f, 0.45f, 0.92f, 1f), // purple
-                2 => new Vector4(0.30f, 0.58f, 0.36f, 1f), // green
-                3 => new Vector4(0.28f, 0.48f, 0.85f, 1f), // blue
-                4 => new Vector4(0.86f, 0.36f, 0.42f, 1f), // red/pink
-                _ => new Vector4(0.85f, 0.70f, 0.25f, 1f), // yellow
+                0 => AppTheme.Wardrobe.Accent,                       // teal (Wardrobe)
+                1 => AppTheme.AetherLens.Accent,                     // warm pink (AetherLens)
+                2 => AppTheme.Penumbra.Accent,                       // violet (Penumbra)
+                3 => TabletChrome.Accent,                            // active theme accent
+                4 => SoftMix(AppTheme.AetherLens.Accent, 0.55f),     // rose-tinted Track
+                _ => SoftMix(TabletChrome.Accent, 0.55f),            // teal-tinted Track
             };
+        }
+
+        // A softened accent: the hue keeps its identity but leans toward the current theme's
+        // Track, so the disc reads as a tint rather than a flat accent and stays legible in
+        // both dark and light palettes.
+        static Vector4 SoftMix(Vector4 accent, float amount)
+        {
+            var track = TabletChrome.Track;
+            return new Vector4(
+                track.X + (accent.X - track.X) * amount,
+                track.Y + (accent.Y - track.Y) * amount,
+                track.Z + (accent.Z - track.Z) * amount,
+                1f);
         }
 
         foreach (var c in convs)
@@ -552,7 +605,7 @@ internal sealed class MessagesScreen
                     _peer = c.Peer;
                     _messenger!.MarkRead(c.Peer);
                     _messenger!.ActivePeer = c.Peer;
-                    _scrollToBottom = 1f;
+                    RequestBottomPin(c.Peer);
                 }
             }
             ImGui.PopID();
@@ -569,17 +622,19 @@ internal sealed class MessagesScreen
     /// <summary>Scale factor for the phone chat's header pills (back + pop out) and the text
     /// inside them. Only these two pills shrink — bubble text, rows and the composer keep the
     /// global scale.</summary>
-    private static float PillShrink(float scale) => scale * 0.7f;
+    /// <summary>Header-pill shrink factor for the Messages / + / Pop out pill family: was
+    /// halved to 0.35, nudged back up to 0.5 ("a little bit bigger"); the label font scales
+    /// with the same factor so text always matches the pill size.</summary>
+    private static float PillShrink(float scale) => scale * 0.5f;
 
     /// <summary>
     /// The one header-pill painter for the Messages app (list header and phone chat header
-    /// alike): rounded fill (RowHover on hover, Surface 0.72 otherwise), hairline outline
+    /// alike): rounded fill (RowHover on hover, Surface at 0.72 otherwise), hairline outline
     /// (Accent when accent, the shared outline stroke otherwise), and the label drawn at the
-    /// shrunken pill font — centred when <paramref name="center"/> (the "+" pill), otherwise
-    /// left-padded 10px. Both headers call THIS, so their pills can never drift apart again.
+    /// shrunken pill font, centred in the pill.
     /// </summary>
     private static void DrawHeaderPill(ImDrawListPtr dl, Vector2 p, float w, float h, string label,
-        float scale, bool hovered, bool accent, bool center)
+        float scale, bool hovered, bool accent)
     {
         dl.AddRectFilled(p, p + new Vector2(w, h),
             TabletChrome.GuiColor(hovered ? TabletChrome.RowHover : TabletChrome.WithAlpha(TabletChrome.Surface, 0.72f)), h * 0.5f);
@@ -590,7 +645,7 @@ internal sealed class MessagesScreen
         var fontSize = ImGui.GetFontSize() * s;
         var lineH = ImGui.GetTextLineHeight() * s;
         var tw = ImGui.CalcTextSize(label).X * s;
-        var tx = center ? p.X + (w - tw) * 0.5f : p.X + 10f * scale;
+        var tx = p.X + (w - tw) * 0.5f;
         dl.AddText(ImGui.GetFont(), fontSize, new Vector2(tx, p.Y + (h - lineH) * 0.5f),
             TabletChrome.GuiColor(TabletChrome.Text), label);
     }
@@ -607,8 +662,8 @@ internal sealed class MessagesScreen
     {
         var h = ImGui.GetFrameHeight() * PillShrink(scale);
         var dl = ImGui.GetWindowDrawList();
-        var backW = ImGui.CalcTextSize("< Messages").X * PillShrink(scale) + 20f * scale;
-        var popW = ImGui.CalcTextSize("Pop out").X * PillShrink(scale) + 20f * scale;
+        var backW = ImGui.CalcTextSize("< Messages").X * PillShrink(scale) + 10f * scale;
+        var popW = ImGui.CalcTextSize("Pop out").X * PillShrink(scale) + 10f * scale;
         var p = new Vector2(chatPos.X + 10f * scale, chatPos.Y + 10f * scale);
         var popP = new Vector2(chatPos.X + chatW - popW - 10f * scale, chatPos.Y + 10f * scale);
 
@@ -622,8 +677,8 @@ internal sealed class MessagesScreen
         ImGui.SetCursorScreenPos(popP);
         if (ImGui.InvisibleButton("##msgs-phone-popout", new Vector2(popW, h)) && _peer is not null)
             PopOutRequested?.Invoke(_peer);
-        DrawHeaderPill(dl, p, backW, h, "< Messages", scale, backHovered, accent: false, center: false);
-        DrawHeaderPill(dl, popP, popW, h, "Pop out", scale, ImGui.IsItemHovered(), accent: false, center: false);
+        DrawHeaderPill(dl, p, backW, h, "< Messages", scale, backHovered, accent: false);
+        DrawHeaderPill(dl, popP, popW, h, "Pop out", scale, ImGui.IsItemHovered(), accent: false);
     }
 
     /// <summary>Vertical space the phone header pills occupy at the top of the full-screen chat
@@ -653,7 +708,9 @@ internal sealed class MessagesScreen
         var right = pos.X + size.X;
         var top = pos.Y;
         var bot = pos.Y + size.Y;
-        const float bevel = 12f;
+        // Corner radius matches the app-window card (and the MaskAppCorners radius), so the
+        // outline's arcs sit exactly on the card's rounded corners instead of being clipped.
+        const float bevel = 14f;
         var r = bevel * scale;
         var bubbleOutline = TabletChrome.OutlineFor();
         var outline = TabletChrome.GuiColor(bubbleOutline.Stroke);
@@ -695,8 +752,14 @@ internal sealed class MessagesScreen
         dl.PathStroke(TabletChrome.GuiColor(bubbleOutline.Hairline), 0, 3.5f * scale);
         dl.PathStroke(outline, 0, 1.5f * scale);
 
-        DrawChat(pos, size, scale, peer);
+        // Content sits inside the outline stroke: the same 6*scale card inset the list side
+        // uses, so the header/pills/message child/composer never touch the outline edge.
+        DrawChat(pos + new Vector2(CardInset(scale)), size - new Vector2(CardInset(scale) * 2f), scale, peer);
     }
+
+    /// <summary>Content inset inside an outline card: keeps the chat view (and the list) off
+    /// the outline stroke. The caller's outline rect is the app-window card edge.</summary>
+    private static float CardInset(float scale) => 6f * scale;
 
     private void DrawChat(Vector2 pos, Vector2 size, float scale, string peer)
     {
@@ -705,7 +768,9 @@ internal sealed class MessagesScreen
         _messenger.ActivePeer = peer;
         _messenger.MarkRead(peer);
 
-        var headerH = 26f * scale;
+        // Chat header row: its height IS the pill height, so the row and the pills stay in
+        // step if the pill size changes again.
+        var headerH = ImGui.GetFrameHeight() * PillShrink(scale);
         var name = conv is null || string.IsNullOrWhiteSpace(conv.Name) ? MessengerService.NameOnly(peer) : conv.Name;
         dl.AddText(new Vector2(pos.X + 4f * scale, pos.Y + 2f * scale), TabletChrome.GuiColor(TabletChrome.Text), name);
         var peerText = $"{peer}";
@@ -729,18 +794,16 @@ internal sealed class MessagesScreen
         // (DrawPhoneBackPill), so the header row here is just the name + peer.
         if (!TabletPanel.NarrowLayout)
         {
+            // Same painter as the "Messages" / "+" / phone pills: scaled text, pill-rounded
+            // fill+stroke, identical sizing formula (+10 padding like DrawPhoneBackPill).
             var popLabel = "Pop out";
-            var popTw = ImGui.CalcTextSize(popLabel).X;
-            var popW = popTw + 16f * scale;
+            var popW = ImGui.CalcTextSize(popLabel).X * PillShrink(scale) + 10f * scale;
             var popP = new Vector2(pos.X + size.X - popW - 2f * scale, pos.Y);
             var popSize = new Vector2(popW, headerH);
             ImGui.SetCursorScreenPos(popP);
             if (ImGui.InvisibleButton("##msgs-popout", popSize))
                 PopOutRequested?.Invoke(peer);
-            dl.AddRectFilled(popP, popP + popSize,
-                TabletChrome.GuiColor(ImGui.IsItemHovered() ? TabletChrome.RowHover : TabletChrome.Track), 8f * scale);
-            dl.AddText(new Vector2(popP.X + 8f * scale, popP.Y + (headerH - ImGui.GetTextLineHeight()) * 0.5f),
-                TabletChrome.GuiColor(TabletChrome.Text), popLabel);
+            DrawHeaderPill(dl, popP, popW, headerH, popLabel, scale, ImGui.IsItemHovered(), accent: false);
         }
 
         DrawChatView(pos, size, scale, peer);
@@ -759,7 +822,8 @@ internal sealed class MessagesScreen
         _messenger.ActivePeer = peer;
         _messenger.MarkRead(peer);
 
-        var headerH = 26f * scale;
+        // Chat header row (DrawChatView): pill-height, matching the shrunken pills.
+        var headerH = ImGui.GetFrameHeight() * PillShrink(scale);
         // The composer controls use the same height the text input itself renders at (its
         // ImGui frame height), so the emoji/send pills and the input box line up exactly.
         var inputH = ImGui.GetFrameHeight();
@@ -770,69 +834,136 @@ internal sealed class MessagesScreen
         var messagesH = MathF.Max(20f, size.Y - headerH - inputH - 6f * scale - compLift);
 
         ImGui.SetCursorScreenPos(new Vector2(pos.X, messagesY));
-        ImGui.PushStyleColor(ImGuiCol.ChildBg, new Vector4(0, 0, 0, 0));
+        // Zero window padding on the chat child: the message column starts at the child's
+        // top-left (contentPos == window pos), so "height of the chat area" is exactly
+        // messagesH below and the bottom-anchor spacer can be placed in child-local Y.
+        ImGui.PushStyleColor(ImGuiCol.ChildBg, TabletChrome.GuiColor(TabletChrome.WithAlpha(TabletChrome.Surface, 0f)));
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, Vector2.Zero);
         ImGui.BeginChild("##msgs-chat", new Vector2(size.X, messagesH), false, ImGuiWindowFlags.None);
-        if (_scrollToBottom > 0.5f)
-        {
-            ImGui.SetScrollY(ImGui.GetScrollMaxY());
-            _scrollToBottom = 0f;
-        }
-        // Was the view at (or near) the bottom BEFORE this frame's messages are laid out? New
-        // bubbles grow the scroll range, so the after-draw check would always see a too-far
-        // scroll and never pin — measuring first is what makes arrival auto-scroll work.
-        var wasNearBottom = ImGui.GetScrollY() >= ImGui.GetScrollMaxY() - 24f * scale;
         // Snapshot: the chat hook may append on the framework thread while we draw.
         var list = conv?.Messages.ToArray() ?? Array.Empty<ChatMessage>();
 
         // Arrival animation state per conversation: Prev = message count seen last frame,
-        // T = entry progress (0 = just arrived, 1 = settled). Growth restarts the slide.
-        var grew = false;
-        var firstNew = int.MaxValue;
+        // PrevId = the newest message id then, Start = wall-clock ms when growth was seen,
+        // FirstNew = the index of the first new message, persisted across frames. Persisting
+        // FirstNew is what keeps the animation ALIVE past its arrival frame: Prev is updated
+        // to the new length immediately, so recomputing firstNew from Prev each frame always
+        // yields int.MaxValue and kills the slide after one frame (the exact "instant" bug).
+        // Stick = the bottom-lock latch (below). Wall-clock (not accumulated dt) keeps the
+        // speed right even though both the tablet chat and a popped-out window may draw the
+        // same conversation in one frame.
         var animT = 1f;
-        if (_msgAnim.TryGetValue(peer, out var anim))
+        var nowMs = Environment.TickCount64;
+        const float AnimMs = 250f; // quarter-second: snappy slide
+        var lastId = list.Length > 0 ? list[^1].Id : "";
+        var anim = (Prev: list.Length, PrevId: lastId, Start: 0L, FirstNew: int.MaxValue, Stick: true, PrevSettledH: -1f);
+        if (_msgAnim.TryGetValue(peer, out var prevAnim))
         {
-            if (list.Length > anim.Prev)
+            if (list.Length > prevAnim.Prev || (list.Length > 0 && lastId != prevAnim.PrevId))
             {
-                grew = true;
-                firstNew = anim.Prev;
-                anim = (list.Length, 0f);
+                // Growth (or replacement): restart the timer, mark everything from the old
+                // count (or the newest index) onward as entering. The lock latch carries over:
+                // if the user was glued to the bottom they stay glued through the new arrival.
+                var fn = Math.Min(prevAnim.Prev, Math.Max(0, list.Length - 1));
+                anim = (list.Length, lastId, nowMs, fn, prevAnim.Stick, prevAnim.PrevSettledH);
             }
             else
             {
-                if (list.Length < anim.Prev)
-                    anim.Prev = list.Length; // pruned/cleared: settle without animating
-                animT = MathF.Min(1f, anim.T + ImGui.GetIO().DeltaTime / 0.35f);
-                anim.T = animT;
+                // Steady or shrunk: carry the previous entry as-is (Start==0 means settled).
+                anim = prevAnim;
             }
+            animT = anim.Start == 0 ? 1f : MathF.Min(1f, (nowMs - anim.Start) / AnimMs);
         }
-        else
-        {
-            anim = (list.Length, 1f);
-        }
+        var firstNew = anim.FirstNew;
+        var stuck = anim.Stick;
+        // Forced bottom-pin: on transitions where bottom is KNOWN to be wanted (conversation
+        // opened, message arrival, app re-opened, chat popped out) the pin is applied
+        // unconditionally for a few frames. Reason: a freshly (re)created chat child can drop
+        // the first frame's SetScrollY, and a naive latch would then measure the unapplied
+        // state as "scrolled up" and never re-attach (exact bug: "snapping to the top when
+        // you open the app").
+        var forced = _forceBottomPeer == peer && _forceBottomFrames > 0;
+        // Bottom-lock latch update. Only re-measure when SETTLED and not force-pinning:
+        // mid-animation our own SetScrollY(max − topOffset) sits topOffset below the inflated
+        // max by design, so a naive "am I at the bottom?" check fails on frame 2, disengages
+        // the lock, and the view never re-attaches. While settled the measurement is
+        // trustworthy: wheel up clears the latch, wheeling back to the bottom sets it again.
+        if (forced)
+            stuck = true;
+        else if (animT >= 1f)
+            stuck = ImGui.GetScrollY() >= ImGui.GetScrollMaxY() - 2f * scale;
+        anim.Stick = stuck;
         _msgAnim[peer] = anim;
-
         var chatDl = ImGui.GetWindowDrawList();
         var bubbleMaxW = size.X * 0.72f;
+        // Arrival slide: while a new message is entering, the WHOLE stack must travel upward so
+        // it visibly slides up out of the composer, instead of the newest bubble materialising
+        // inside the bottom gap. SNAP-PROOF MECHANISM: remember the previous frame's SETTLED
+        // stack flow height; the slide distance is the measured layout DELTA (how much taller
+        // the stack became), so any arrival — one message, a burst, an id swap — produces the
+        // exact right offset with no per-message measurement to get subtly wrong. If content
+        // changed without a height change (e.g. rewrap), delta is 0 and there is nothing to
+        // slide — correct by construction.
+        var prevSettledH = _msgAnim.TryGetValue(peer, out var hState) ? hState.PrevSettledH : -1f;
+        var stackH = 0f;
+        foreach (var m in list)
+            stackH += MeasureMessageSlot(m, size.X, bubbleMaxW, scale);
+        var itemSp = ImGui.GetStyle().ItemSpacing.Y;
+        // N messages -> (N-1) inter-slot spacings are consumed inside the flow (each Dummy's
+        // ItemSize adds ItemSpacing.Y before the next item); the trailing spacing after the
+        // last Dummy does not count toward visible stack height.
+        var stackFlowH = list.Length > 0 ? stackH + itemSp * (list.Length - 1) : 0f;
+        // Remember the settled height for the NEXT arrival's delta. Reset to "unknown" (-1)
+        // on the arrival frame so mid-slide resizes never accumulate phantom deltas.
+        _msgAnim[peer] = (anim.Prev, anim.PrevId, anim.Start, anim.FirstNew, anim.Stick, animT >= 1f ? stackFlowH : -1f);
+        var slidePx = prevSettledH >= 0f && animT < 1f ? MathF.Max(0f, stackFlowH - prevSettledH) : 0f;
+        var topOffset = slidePx * (1f - MathF.Pow(Math.Clamp(animT, 0f, 1f), 2f));
+#if DEBUG_MSG_ANIM
+        // TEMP diagnostic: proves whether the arrival branch fires and how the timer runs.
+        if (firstNew < int.MaxValue)
+            _log.Info($"[anim] GREW firstNew={firstNew} len={list.Length} topOffset={topOffset:F1}px");
+        else if (anim.Start != 0 && nowMs - anim.Start < 3100)
+            _log.Info($"[anim] run t={(nowMs - anim.Start) / 1000f:F2}s slidePx={slidePx:F1} topOffset={topOffset:F1}");
+#endif
+        // BOTTOM ANCHOR (top gap, not bottom): a scroll region lays content out from the TOP.
+        // To make the stack sit flush on the composer, the free space must go ABOVE the first
+        // bubble — a spacer BELOW the stack only pads the bottom while the bubbles still hug
+        // the header (exactly the bug the user kept seeing). So the cursor starts at the top
+        // gap. During the slide the column additionally carries `topOffset`, decaying to 0,
+        // which pushes the newest bubble up from the composer edge.
+        var topGap = MathF.Max(0f, messagesH - stackFlowH);
+        ImGui.SetCursorPosY(topGap + topOffset);
+        ImGui.BeginGroup();
         for (var i = 0; i < list.Length; i++)
         {
-            // Messages from firstNew on slide up into place (t²), staggered 0.12 per extra
-            // message so a burst reads as a cascade; everything older is settled.
+            // Alpha/dy for messages from firstNew on (t²), staggered 0.12 per extra message so a
+            // burst reads as a cascade; everything older is settled.
             var t = 1f;
             if (i >= firstNew)
                 t = Math.Clamp((animT - (i - firstNew) * 0.12f) / 0.88f, 0f, 1f);
             DrawMessage(chatDl, list[i], size.X, bubbleMaxW, scale, t * t);
         }
-        // Auto-scroll: keep pinned while the entry animation plays when the view was already at
-        // the bottom, or whenever the new messages are our own (an outgoing send always brings
-        // the view down). After settling the existing near-bottom pin keeps following.
-        var allOutgoing = firstNew < list.Length;
-        for (var i = Math.Max(0, firstNew); allOutgoing && i < list.Length; i++)
-            allOutgoing = list[i].Outgoing;
-        if ((wasNearBottom && animT < 1f) || (grew && allOutgoing))
-            ImGui.SetScrollY(ImGui.GetScrollMaxY());
-        else if (ImGui.GetScrollY() >= ImGui.GetScrollMaxY() - 24f * scale)
-            ImGui.SetScrollY(ImGui.GetScrollMaxY());
+        ImGui.EndGroup();
+        // EndGroup() re-emits the group as one item, so the cursor is one ItemSpacing.Y below
+        // the group's bottom edge (the last bubble's Dummy bottom, no trailing spacing).
+        var flowBottom = ImGui.GetCursorPosY() - ImGui.GetStyle().ItemSpacing.Y;
+        // For a conversation TALLER than the viewport the top gap is 0 and the ordinary
+        // bottom-follow scroll logic below handles the pin; nothing further to reserve.
+
+        // Bottom lock (user spec): while the latch is set the view stays glued to the bottom —
+        // new messages arrive above the composer, and a new message NEVER unlocks (the latch
+        // carries through growth). The latch is cleared only by the user wheeling up while
+        // settled, and re-set by wheeling back to the bottom. Pin target is slide-aware:
+        // during the slide the column sits topOffset below settled, so aim at (max − topOffset)
+        // and let the decaying offset supply the motion.
+        if (stuck)
+        {
+            ImGui.SetScrollY(ImGui.GetScrollMaxY() - (animT < 1f ? topOffset : 0f));
+            if (forced)
+                _forceBottomFrames--;
+        }
         ImGui.EndChild();
+        ImGui.PopStyleVar();
         ImGui.PopStyleColor();
 
         // Composer. All controls are pills of the same height as the text input; the emoji
@@ -843,7 +974,31 @@ internal sealed class MessagesScreen
         var inputW = size.X - emojiW - sendW - 12f * scale;
         ImGui.SetCursorScreenPos(new Vector2(pos.X + 2f * scale, compY));
         ImGui.SetNextItemWidth(inputW);
+        // After a successful send (Enter or the Send pill) the composer regains keyboard focus
+        // automatically: the one-shot flag was set on the send frame, consumed here right
+        // before the input so SetKeyboardFocusHere targets the composer.
+        if (_refocusComposer)
+        {
+            _refocusComposer = false;
+            ImGui.SetKeyboardFocusHere();
+        }
+        // Composer frame parity with the message-list card: the tablet chrome disables
+        // FrameBorderSize, so ImGui never draws a border and the bare dark FrameBg read as a
+        // black box next to the outlined cards. ALSO pin FrameBgHovered/Active: ImGui switches
+        // to those when the input is hovered/focused, and the chrome only themes the base —
+        // unpinned, the composer changed colour the moment a conversation/input was opened.
+        // Track fill in every state + the same OutlineFor() stroke the list card uses.
+        ImGui.PushStyleColor(ImGuiCol.FrameBg, TabletChrome.GuiColor(TabletChrome.Track));
+        ImGui.PushStyleColor(ImGuiCol.FrameBgHovered, TabletChrome.GuiColor(TabletChrome.Track));
+        ImGui.PushStyleColor(ImGuiCol.FrameBgActive, TabletChrome.GuiColor(TabletChrome.Track));
         var submitted = ImGui.InputTextWithHint("##msgs-compose", "Write a message...", ref _draft, MessageCodec.MaxMessageChars, ImGuiInputTextFlags.EnterReturnsTrue);
+        ImGui.PopStyleColor(3);
+        {
+            var cMin = new Vector2(pos.X + 2f * scale, compY);
+            var cMax = cMin + new Vector2(inputW, inputH);
+            dl.AddRect(cMin, cMax, TabletChrome.GuiColor(TabletChrome.OutlineFor().Stroke), 8f * scale,
+                ImDrawFlags.RoundCornersAll, 1.5f * scale);
+        }
 
         // Emoji picker toggle.
         var ep = new Vector2(pos.X + 2f * scale + inputW + 4f * scale, compY);
@@ -876,7 +1031,10 @@ internal sealed class MessagesScreen
             var body = _draft.Trim();
             _draft = string.Empty;
             _messenger.Send(peer, conv?.Name, body);
-            _scrollToBottom = 1f;
+            // Keep the caret in the composer after Enter so consecutive messages type without
+            // re-clicking: consume next frame, BEFORE the InputText (SetKeyboardFocusHere
+            // applies to the next widget submitted after the call).
+            _refocusComposer = true;
         }
 
         // Emoji picker: an overlay in its OWN transparent child window begun AFTER ##msgs-chat
@@ -885,7 +1043,7 @@ internal sealed class MessagesScreen
         // bubbles no matter the call order, and a button on the parent is never hovered because
         // the chat child owns the mouse over its rect.
         if (_emojiPickerOpen)
-            DrawEmojiPicker(new Vector2(pos.X + 2f * scale, compY - 86f * scale), size.X, scale);
+            DrawEmojiPicker(new Vector2(pos.X + 2f * scale, compY - 86f * scale), size.X - 4f * scale, scale);
     }
 
     private void DrawEmojiPicker(Vector2 pos, float width, float scale)
@@ -939,6 +1097,15 @@ internal sealed class MessagesScreen
                 }
                 if (ImGui.IsItemHovered())
                     dl.AddRectFilled(c, c + new Vector2(cell, cell), TabletChrome.GuiColor(TabletChrome.RowHover), 5f * scale);
+                // Astral catalog glyphs (U+1F300+) draw from the baked emoji atlas: ImGui's glyph
+                // ranges are 16-bit, so the font atlas renders them as "?" boxes. BMP entries
+                // (heart, star, sparkles, sword) still draw as text from the merged face. The
+                // atlas draws only when ready; otherwise the picker keeps its current text.
+                var glyphSize = MathF.Min(cell * 0.86f, ImGui.GetTextLineHeight());
+                if (EmojiAtlasData.IsAstralGlyph(e.Glyph) &&
+                    _emojiAtlas.Draw(dl, c + new Vector2((cell - glyphSize) * 0.5f, (cell - glyphSize) * 0.5f),
+                        glyphSize, e.Glyph, TabletChrome.Text))
+                    continue;
                 dl.AddText(c + new Vector2((cell - ImGui.CalcTextSize(e.Glyph).X) * 0.5f, (cell - ImGui.GetTextLineHeight()) * 0.5f),
                     TabletChrome.GuiColor(TabletChrome.Text), e.Glyph);
             }
@@ -982,6 +1149,8 @@ internal sealed class MessagesScreen
             if (enter < 1f) col = (col & 0x00FFFFFFu) | ((uint)(byte)(255f * enter) << 24);
             dl.AddText(new Vector2(p.X + MathF.Max(0f, (width - tw) * 0.5f), p.Y + 4f * scale + dy), col, text);
             var wrap = MathF.Max(1f, MathF.Ceiling(tw / MathF.Max(40f, width - 16f * scale)));
+            // Full-height slot from frame one: the arrival motion is the whole column's offset
+            // (DrawChatView), not this slot growing — so old messages ride up with the stack.
             ImGui.Dummy(new Vector2(width, lineH * wrap + 6f * scale));
             return;
         }
@@ -1014,6 +1183,33 @@ internal sealed class MessagesScreen
             return;
         }
 
+        // Whole-body catalog emoji: a body that is EXACTLY one astral catalog glyph (the common
+        // case — the user tapped one emoji and sent) draws from the baked emoji atlas as a
+        // picture sized ~1.5x the line height instead of a "?" text box. Mixed text+emoji (and
+        // single BMP emoji) keep the text path: inline per-glyph emoji substitution inside
+        // arbitrary message text is out of scope. EmojiForDisplay strips VS16 so the lookup and
+        // the glyph comparison agree.
+        var bodyTrim = EmojiCatalog.StripVariationSelectors(m.Body).Trim();
+        if (IsWholeBodyEmoji(bodyTrim, out var emojiSize))
+        {
+            var boxW = emojiSize + pad * 2f;
+            var boxH = emojiSize + pad * 1.6f;
+            var originE = ImGui.GetCursorScreenPos();
+            var eMin = new Vector2(isOut ? originE.X + width - boxW - 12f * scale : originE.X + 12f * scale, originE.Y + dy);
+            var eMax = eMin + new Vector2(boxW, boxH);
+            dl.AddRectFilled(eMin, eMax, isOut ? ea : sa, 10f * scale);
+            var tintE = isOut ? TabletChrome.Body : TabletChrome.Text;
+            var tintU32 = TabletChrome.GuiColor(tintE);
+            if (enter < 1f) tintU32 = (tintU32 & 0x00FFFFFFu) | ((uint)(byte)(255f * enter) << 24);
+            // Fall through to the text path when the atlas is unavailable: Draw returns false
+            // without emitting anything, so the bubble keeps drawing the glyph as text.
+            if (_emojiAtlas.Draw(dl, eMin + new Vector2(pad, pad * 0.8f), emojiSize, bodyTrim, tintU32))
+            {
+                ImGui.Dummy(new Vector2(width, boxH + 6f * scale));
+                return;
+            }
+        }
+
         // Wrap the body to the bubble width (BMP catalog emoji drop their VS16 for drawing).
         var wrapped = WrapText(EmojiForDisplay(m.Body), bubbleMaxW - pad * 2f);
         var lines = wrapped.Split('\n');
@@ -1031,16 +1227,57 @@ internal sealed class MessagesScreen
         for (var i = 0; i < lines.Length; i++)
             dl.AddText(new Vector2(bMin.X + pad, bMin.Y + pad * 0.8f + i * lineH), textCol, lines[i]);
 
-        // Timestamp beside the bubble (left for outgoing, right for incoming).
-        var stamp = m.AtUtc.ToLocalTime().ToString("HH:mm");
-        var sw = ImGui.CalcTextSize(stamp).X;
-        var stampCol = TabletChrome.GuiColor(TabletChrome.Muted);
-        if (enter < 1f) stampCol = (stampCol & 0x00FFFFFFu) | ((uint)(byte)(255f * enter) << 24);
-        dl.AddText(new Vector2(isOut ? bMin.X - sw - 4f * scale : bMax.X + 4f * scale, bMin.Y + bubbleH - lineH - 2f * scale),
-            stampCol, stamp);
-
+        // Full-height slot from frame one (see the system path above): the arrival motion is
+        // the whole column's offset, so the newest slot occupies its final space immediately.
         ImGui.Dummy(new Vector2(width, bubbleH + 6f * scale));
     }
+
+    /// <summary>The settled slot height DrawMessage reserves for a message (its Dummy height),
+    /// measured without touching the cursor or emitting draw data. Mirrors the three DrawMessage
+    /// paths exactly: system line, GIF box, text bubble. Used to size the arrival slide's
+    /// whole-column offset.</summary>
+    private float MeasureMessageSlot(ChatMessage m, float width, float bubbleMaxW, float scale)
+    {
+        var lineH = ImGui.GetTextLineHeight();
+        var pad = 8f * scale;
+        if (m.System)
+        {
+            var text = m.Body.Replace('\n', ' ');
+            var tw = ImGui.CalcTextSize(text).X;
+            var wrap = MathF.Max(1f, MathF.Ceiling(tw / MathF.Max(40f, width - 16f * scale)));
+            return lineH * wrap + 6f * scale;
+        }
+        var gifKey = ResolveGifRef(m.Body.Trim());
+        if (gifKey is not null && LoadGif(gifKey) is not null)
+            return 110f * scale + 6f * scale;
+        // Whole-body astral emoji: same picture box as DrawMessage, so the slide's column offset
+        // matches the settled layout. Checked before the text path; DrawMessage falls back to
+        // text when the atlas is unavailable, and so does this (the text wrap is measured then).
+        if (IsWholeBodyEmoji(EmojiCatalog.StripVariationSelectors(m.Body).Trim(), out var emojiSize))
+            return emojiSize + pad * 1.6f + 6f * scale;
+        // Text bubble: same wrap as DrawMessage (emoji-substituted, bubble width minus padding).
+        var wrapped = WrapText(EmojiForDisplay(m.Body), bubbleMaxW - pad * 2f);
+        var lines = wrapped.Split('\n');
+        return lines.Length * lineH + pad * 1.6f + 6f * scale;
+    }
+
+    /// <summary>True when the trimmed body is exactly one astral catalog emoji AND the atlas can
+    /// draw it right now. Both DrawMessage and MeasureMessageSlot call this so the reserved slot
+    /// height always matches what was drawn. The size is the picture's square edge (~1.5x line
+    /// height); a false result keeps the text path (BMP emoji, mixed text, missing atlas).</summary>
+    private bool IsWholeBodyEmoji(string bodyTrim, out float emojiSize)
+    {
+        emojiSize = 0f;
+        if (!EmojiCatalog.TryMatchGlyph(bodyTrim, out _) || !EmojiAtlasData.IsAstralGlyph(bodyTrim))
+            return false;
+        if (!_emojiAtlas.Has(bodyTrim))
+            return false;
+        emojiSize = ImGui.GetTextLineHeight() * 1.5f;
+        return true;
+    }
+
+    /// <summary>Releases the emoji atlas texture (call on plugin dispose).</summary>
+    public void DisposeAtlas() => _emojiAtlas.Dispose();
 
     /// <summary>Body text as drawn: catalog BMP emoji lose their VS16 (FE0F) so the selector
     /// cannot render as a stray box in the merged Noto Emoji face.</summary>

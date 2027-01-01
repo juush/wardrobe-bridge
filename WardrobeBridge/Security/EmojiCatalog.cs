@@ -58,9 +58,10 @@ public static class EmojiCatalog
         return sb.ToString();
     }
 
-    /// <summary>The catalog glyphs as drawn on the tablet/float: BMP entries (sword, star,
-    /// sparkles, heart) lose their variation selector-16 (FE0F) so it cannot render as a stray
-    /// box; astral entries keep theirs for the game's emoji font.</summary>
+    /// <summary>The catalog glyphs as drawn on the tablet/float: every entry loses its variation
+    /// selector-16 (FE0F) so it cannot render as a stray box in any face. Astral entries (U+1F300+)
+    /// are drawn through the baked emoji atlas when it is ready (ImGui's glyph ranges are 16-bit
+    /// and cannot carry them); the stripped glyph is also what the atlas lookup keys on.</summary>
     public static IReadOnlyList<Entry> ForDisplay => Display;
 
     private static readonly Entry[] Display = BuildDisplay();
@@ -71,16 +72,68 @@ public static class EmojiCatalog
         for (var i = 0; i < Entries.Length; i++)
         {
             var e = Entries[i];
-            var bmp = true;
-            foreach (var c in e.Glyph)
-                if (char.IsSurrogate(c)) { bmp = false; break; }
-            result[i] = bmp ? new Entry(e.Code, e.Glyph.Replace("\uFE0F", string.Empty)) : e;
+            result[i] = new Entry(e.Code, StripVariationSelectors(e.Glyph));
         }
         return result;
     }
+
+    /// <summary>Removes every variation selector-16 (U+FE0F) from a glyph string. A VS16 has no
+    /// standalone glyph in the merged Noto Emoji face and would draw as a stray box. Returns the
+    /// input instance unchanged (no allocation) when there is nothing to strip — the draw path
+    /// calls this per frame.</summary>
+    public static string StripVariationSelectors(string? glyph)
+    {
+        if (string.IsNullOrEmpty(glyph))
+            return glyph ?? string.Empty;
+        if (glyph!.IndexOf('\uFE0F') < 0)
+            return glyph;
+        return glyph.Replace("\uFE0F", string.Empty);
+    }
+
+    /// <summary>True when the string's first codepoint is astral (supplementary plane, U+10000+):
+    /// the catalog entries that need the baked emoji atlas instead of the font atlas.</summary>
+    public static bool IsAstralGlyph(string? glyph)
+        => WardrobeBridge.Security.EmojiAtlasData.IsAstralGlyph(glyph);
 
     /// <summary>True when the UTF-16 code unit is in an emoji-range block (surrogate halves of a
     /// supplementary emoji fall in 0xD800-0xDFFF; the BMP gesture symbols are 0x2600-0x27BF).</summary>
     public static bool IsEmoji(char c)
         => (c >= 0xD800 && c <= 0xDFFF) || (c >= 0x2600 && c <= 0x27BF);
+
+    /// <summary>
+    /// Finds the catalog entry whose glyph equals <paramref name="glyph"/> after VS16 stripping
+    /// and trimming. Returns the entry's codepoint so callers can ask the emoji atlas for a cell.
+    /// Recognises only the catalog's own glyphs (the common case: a body that is exactly one
+    /// catalog emoji) — arbitrary emoji text is not mapped.
+    /// </summary>
+    public static bool TryMatchGlyph(string? glyph, out Entry entry)
+    {
+        entry = null!;
+        if (string.IsNullOrEmpty(glyph))
+            return false;
+        var needle = StripVariationSelectors(glyph).Trim();
+        if (needle.Length == 0)
+            return false;
+        // Stripped comparison table built once (the per-frame call must not allocate per entry).
+        var stripped = StrippedGlyphs;
+        for (var i = 0; i < stripped.Length; i++)
+        {
+            if (stripped[i].Equals(needle, StringComparison.Ordinal))
+            {
+                entry = Entries[i];
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static readonly string[] StrippedGlyphs = BuildStrippedGlyphs();
+
+    private static string[] BuildStrippedGlyphs()
+    {
+        var result = new string[Entries.Length];
+        for (var i = 0; i < Entries.Length; i++)
+            result[i] = StripVariationSelectors(Entries[i].Glyph);
+        return result;
+    }
 }

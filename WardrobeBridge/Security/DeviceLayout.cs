@@ -17,16 +17,18 @@ public enum DeviceShapeKind
 /// <summary>
 /// Geometry of the two device shapes the tablet UI can take. Pure math (no ImGui, no Dalamud)
 /// so the shell's sizes and the home-screen grid can be unit-tested without the game.
-/// Tablet keeps the original landscape 760×520 base; Phone is a narrow portrait 380×680 base
-/// (roughly 9:16). The size slider scales whichever shape is active.
+/// Tablet keeps the original landscape 760×520 base; Phone is a narrow portrait 342×612 base
+/// (roughly 9:16, 10% smaller than the original 380×680). The size slider scales whichever
+/// shape is active.
 /// </summary>
 public static class DeviceLayout
 {
     /// <summary>Landscape tablet base size (scaled by the size slider).</summary>
     public static readonly Vector2 TabletBase = new(760f, 520f);
 
-    /// <summary>Portrait phone base size (scaled by the size slider).</summary>
-    public static readonly Vector2 PhoneBase = new(380f, 680f);
+    /// <summary>Portrait phone base size (scaled by the size slider). 0.9 × the original
+    /// 380×680 so the phone shape sits 10% smaller on screen; same 9:16-ish ratio.</summary>
+    public static readonly Vector2 PhoneBase = new(342f, 612f);
 
     /// <summary>Maps the plugin config's device shape onto the pure geometry enum (the two enums
     /// share member names and order). Unknown values fall back to Tablet so a future shape can
