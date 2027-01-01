@@ -103,6 +103,10 @@
     <Compile Include="../WardrobeBridge/Security/AppHeartbeat.cs" Link="AppHeartbeat.cs" />
     <!-- Messenger link chips: host+path snippet + flow layout + block height. Pure. -->
     <Compile Include="../WardrobeBridge/Security/LinkChip.cs" Link="LinkChip.cs" />
+    <!-- Marketplace metadata fetch admission + tolerant OG parser + per-session meta cache. Pure. -->
+    <Compile Include="../WardrobeBridge/Security/MarketplaceFetchPolicy.cs" Link="MarketplaceFetchPolicy.cs" />
+    <Compile Include="../WardrobeBridge/Security/OgParser.cs" Link="OgParser.cs" />
+    <Compile Include="../WardrobeBridge/Security/LinkMetaCache.cs" Link="LinkMetaCache.cs" />
   </ItemGroup>
 
 </Project>

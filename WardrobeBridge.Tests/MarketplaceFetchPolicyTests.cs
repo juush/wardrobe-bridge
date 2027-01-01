@@ -1,0 +1,191 @@
+using WardrobeBridge.Security;
+using Xunit;
+
+namespace WardrobeBridge.Tests;
+
+/// <summary>
+/// Marketplace metadata-fetch admission (a separate policy from UrlValidator's Supabase/
+/// Google-Fonts allowlist), the tolerant Open Graph parser (og:title/og:image, entity decode,
+/// 120-char title cap, attribute order/quote tolerance), and the per-session metadata cache
+/// (one fetch per URL, failure TTL, Loading state for the spinner).
+/// </summary>
+public class MarketplaceFetchPolicyTests
+{
+    [Fact]
+    public void Page_validation_admits_the_four_marketplaces_https_only()
+    {
+        Assert.NotNull(MarketplaceFetchPolicy.ValidatePage("https://xivmodarchive.com/modid/123"));
+        Assert.NotNull(MarketplaceFetchPolicy.ValidatePage("https://www.xivmodarchive.com/modid/123"));
+        Assert.NotNull(MarketplaceFetchPolicy.ValidatePage("https://heliosphere.app/mod/x"));
+        Assert.NotNull(MarketplaceFetchPolicy.ValidatePage("https://glamourdresser.com/guides/y"));
+        Assert.NotNull(MarketplaceFetchPolicy.ValidatePage("https://unvaulted.lol/mod/9"));
+    }
+
+    [Fact]
+    public void Page_validation_rejects_http_non_marketplace_credentials_ports_fragments_and_junk()
+    {
+        Assert.Null(MarketplaceFetchPolicy.ValidatePage("http://xivmodarchive.com/modid/1"));
+        Assert.Null(MarketplaceFetchPolicy.ValidatePage("https://example.com/x"));
+        Assert.Null(MarketplaceFetchPolicy.ValidatePage("https://user:pw@xivmodarchive.com/x"));
+        Assert.Null(MarketplaceFetchPolicy.ValidatePage("https://xivmodarchive.com:8443/x"));
+        Assert.Null(MarketplaceFetchPolicy.ValidatePage("https://xivmodarchive.com/x#frag"));
+        Assert.Null(MarketplaceFetchPolicy.ValidatePage("ftp://xivmodarchive.com/x"));
+        Assert.Null(MarketplaceFetchPolicy.ValidatePage("not a url"));
+        Assert.Null(MarketplaceFetchPolicy.ValidatePage(""));
+        Assert.Null(MarketplaceFetchPolicy.ValidatePage(null));
+    }
+
+    [Fact]
+    public void Image_validation_is_conservative_same_marketplace_subdomains_only()
+    {
+        Assert.NotNull(MarketplaceFetchPolicy.ValidateImage("https://static.xivmodarchive.com/og/1.png"));
+        Assert.NotNull(MarketplaceFetchPolicy.ValidateImage("https://cdn.heliosphere.app/i.jpg"));
+        Assert.NotNull(MarketplaceFetchPolicy.ValidateImage("https://unvaulted.lol/og.png"));
+        // Third-party CDNs and lookalikes are NOT admitted for og:image.
+        Assert.Null(MarketplaceFetchPolicy.ValidateImage("https://i.imgur.com/abc.png"));
+        Assert.Null(MarketplaceFetchPolicy.ValidateImage("https://cdn.discordapp.com/x.png"));
+        Assert.Null(MarketplaceFetchPolicy.ValidateImage("https://xivmodarchive.com.evil.test/x.png"));
+        Assert.Null(MarketplaceFetchPolicy.ValidateImage("http://static.xivmodarchive.com/x.png"));
+    }
+
+    [Fact]
+    public void Caps_and_ttl_are_pinned()
+    {
+        Assert.Equal(256 * 1024, MarketplaceFetchPolicy.MaxPageBytes);
+        Assert.Equal(8 * 1024 * 1024, MarketplaceFetchPolicy.MaxImageBytes);
+        Assert.Equal(TimeSpan.FromSeconds(8), MarketplaceFetchPolicy.FetchTimeout);
+        Assert.Equal(TimeSpan.FromMinutes(5), MarketplaceFetchPolicy.FailureTtl);
+    }
+
+    [Fact]
+    public void The_host_list_is_the_scanner_list()
+    {
+        // One host list: the policy delegates to ChatLinkScanner's list.
+        foreach (var host in ChatLinkScanner.MarketplaceHosts)
+        {
+            Assert.True(MarketplaceFetchPolicy.IsMarketplaceHost(host));
+            Assert.True(MarketplaceFetchPolicy.IsMarketplaceHost("www." + host));
+        }
+        Assert.False(MarketplaceFetchPolicy.IsMarketplaceHost("example.com"));
+    }
+}
+
+public class OgParserTests
+{
+    [Fact]
+    public void Parses_og_title_and_og_image_from_standard_meta_tags()
+    {
+        var html = "<html><head>"
+                 + "<meta property=\"og:title\" content=\"Lovely Dress\" />"
+                 + "<meta property=\"og:image\" content=\"https://static.xivmodarchive.com/i.png\" />"
+                 + "</head><body></body></html>";
+        var og = OgParser.Parse(html);
+        Assert.Equal("Lovely Dress", og.Title);
+        Assert.Equal("https://static.xivmodarchive.com/i.png", og.ImageUrl);
+    }
+
+    [Fact]
+    public void Tolerates_single_quotes_reversed_attribute_order_and_name_instead_of_property()
+    {
+        var html = "<meta content='Single Quoted Title' property='og:title'>"
+                 + "<meta name=\"og:image\" content='https://xivmodarchive.com/i.jpg'>";
+        var og = OgParser.Parse(html);
+        Assert.Equal("Single Quoted Title", og.Title);
+        Assert.Equal("https://xivmodarchive.com/i.jpg", og.ImageUrl);
+    }
+
+    [Fact]
+    public void Decodes_html_entities_in_title_and_image()
+    {
+        var html = "<meta property=\"og:title\" content=\"A &amp; B &#39;C&#39; &quot;D&quot;\" />"
+                 + "<meta property=\"og:image\" content=\"https://xivmodarchive.com/a.png?x=1&amp;y=2\" />";
+        var og = OgParser.Parse(html);
+        Assert.Equal("A & B 'C' \"D\"", og.Title);
+        Assert.Equal("https://xivmodarchive.com/a.png?x=1&y=2", og.ImageUrl);
+    }
+
+    [Fact]
+    public void First_og_title_wins_and_missing_tags_are_null()
+    {
+        var html = "<meta property=\"og:title\" content=\"First\">"
+                 + "<meta property=\"og:title\" content=\"Second\">";
+        var og = OgParser.Parse(html);
+        Assert.Equal("First", og.Title);
+        Assert.Null(og.ImageUrl);
+        Assert.Equal(new OgParser.OgMeta(null, null), OgParser.Parse("<html></html>"));
+        Assert.Equal(new OgParser.OgMeta(null, null), OgParser.Parse(""));
+        Assert.Equal(new OgParser.OgMeta(null, null), OgParser.Parse(null));
+    }
+
+    [Fact]
+    public void Title_is_capped_at_120_chars_with_an_ellipsis()
+    {
+        var longTitle = new string('t', 300);
+        var html = $"<meta property=\"og:title\" content=\"{longTitle}\" />";
+        var og = OgParser.Parse(html);
+        Assert.NotNull(og.Title);
+        Assert.True(og.Title!.Length <= OgParser.MaxTitleChars);
+        Assert.EndsWith("…", og.Title);
+    }
+
+    [Fact]
+    public void Malformed_tags_yield_no_metadata_and_never_throw()
+    {
+        var html = "<meta property=\"og:title\" content=\"Unterminated";
+        var og = OgParser.Parse(html);
+        Assert.Null(og.Title);
+        Assert.Null(og.ImageUrl);
+        Assert.Equal("", OgParser.CapTitle("   "));
+    }
+}
+
+public class LinkMetaCacheTests
+{
+    private static readonly DateTime T0 = new(2027, 1, 1, 12, 0, 0, DateTimeKind.Utc);
+    private const string Url = "https://xivmodarchive.com/modid/1";
+
+    [Fact]
+    public void Begin_claims_an_unknown_url_and_marks_it_loading()
+    {
+        var cache = new LinkMetaCache();
+        Assert.True(cache.Begin(Url, T0));
+        Assert.Equal(LinkMetaState.Loading, cache.Peek(Url)?.State);
+        // A second claim while in flight is refused (one fetch per URL).
+        Assert.False(cache.Begin(Url, T0));
+    }
+
+    [Fact]
+    public void A_ready_url_is_never_re_fetched_in_the_session()
+    {
+        var cache = new LinkMetaCache();
+        cache.Begin(Url, T0);
+        cache.Complete(Url, LinkMeta.Ready("Title", null), T0);
+        Assert.Equal("Title", cache.Peek(Url)?.Title);
+        Assert.False(cache.Begin(Url, T0.AddHours(50)));
+    }
+
+    [Fact]
+    public void A_failure_is_cached_for_the_ttl_then_retryable()
+    {
+        var cache = new LinkMetaCache();
+        cache.Begin(Url, T0);
+        cache.Complete(Url, LinkMeta.Failed("Not found"), T0);
+        Assert.Equal(LinkMetaState.Failed, cache.Peek(Url)?.State);
+        Assert.Equal("Not found", cache.Peek(Url)?.Reason);
+        // Inside the 5-minute TTL: no retry, no hammering.
+        Assert.False(cache.Begin(Url, T0.AddMinutes(4)));
+        // After the TTL: the URL may be claimed again (transient failure retries).
+        Assert.True(cache.Begin(Url, T0.AddMinutes(6)));
+        Assert.Equal(LinkMetaState.Loading, cache.Peek(Url)?.State);
+    }
+
+    [Fact]
+    public void Empty_urls_are_never_claimed_and_clear_empties_the_cache()
+    {
+        var cache = new LinkMetaCache();
+        Assert.False(cache.Begin("", T0));
+        cache.Begin(Url, T0);
+        cache.Clear();
+        Assert.Null(cache.Peek(Url));
+    }
+}

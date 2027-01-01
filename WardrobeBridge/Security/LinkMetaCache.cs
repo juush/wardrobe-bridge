@@ -1,0 +1,86 @@
+namespace WardrobeBridge.Security;
+
+/// <summary>The state of one link's metadata lookup (the chip's progress circle is the
+/// <see cref="Loading"/> state). <see cref="WaitingForApp"/> is not a metadata state — the
+/// chip overlays the app-away dimming using <see cref="AppHeartbeat"/>.</summary>
+public enum LinkMetaState { Loading, Ready, Failed }
+
+/// <summary>One metadata lookup's outcome: the state, the OG title (Ready), the og:image URL
+/// (Ready, may be null), and a short failure reason (Failed: "Timed out", "Not found",
+/// "Unavailable"). Immutable snapshot — safe to hand across threads.</summary>
+public sealed record LinkMeta(LinkMetaState State, string? Title = null, string? ImageUrl = null, string? Reason = null)
+{
+    public static readonly LinkMeta Loading = new(LinkMetaState.Loading);
+    public static LinkMeta Failed(string reason) => new(LinkMetaState.Failed, Reason: reason);
+    public static LinkMeta Ready(string? title, string? imageUrl) => new(LinkMetaState.Ready, Title: title, ImageUrl: imageUrl);
+}
+
+/// <summary>
+/// In-memory, session-scoped metadata cache for messenger link chips: ONE fetch per URL per
+/// session, keyed by URL (a ConcurrentDictionary; the fetch runs on a pool thread and the draw
+/// thread reads every frame). Reads are lock-free (Volatile via ConcurrentDictionary); the
+/// store is the single write point for a URL's state.
+///
+/// Rules:
+///  - <see cref="Begin"/>: the draw thread claims a URL for fetching — returns true only when
+///    the URL is unknown (never fetched) or a FAILED entry is older than
+///    <see cref="MarketplaceFetchPolicy.FailureTtl"/> (a transient failure may retry later, a
+///    404 does not hammer the site). The state flips to <see cref="LinkMetaState.Loading"/>
+///    at claim time so the chip draws its progress circle.
+///  - <see cref="Complete"/>: the fetch thread publishes the outcome (Ready/Failed with a
+///    short reason). Ready wins over a concurrent re-claim; failures carry a timestamp for TTL.
+///  - Failures stay Failed for <see cref="MarketplaceFetchPolicy.FailureTtl"/>; a successful
+///    entry stays Ready for the session (never re-fetched on re-render).
+/// Pure BCL (ConcurrentDictionary) so WardrobeBridge.Tests can drive it with a fake clock.
+/// </summary>
+public sealed class LinkMetaCache
+{
+    private sealed record Entry(LinkMeta Meta, DateTime CompletedUtc)
+    {
+        public bool IsFailedExpired(DateTime nowUtc, TimeSpan ttl)
+            => Meta.State == LinkMetaState.Failed && nowUtc - CompletedUtc >= ttl;
+    }
+
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, Entry> _byUrl = new(StringComparer.Ordinal);
+
+    /// <summary>Current snapshot for <paramref name="url"/>: null when nothing is known yet (the
+    /// caller treats null as "not started" -> claim via <see cref="Begin"/>).</summary>
+    public LinkMeta? Peek(string url)
+        => _byUrl.TryGetValue(url, out var e) ? e.Meta : null;
+
+    /// <summary>
+    /// Claims a fetch for <paramref name="url"/> if needed: unknown URL, or a failed entry older
+    /// than the TTL. Returns true when THIS call should start the background fetch (the state
+    /// is immediately <see cref="LinkMetaState.Loading"/>); false when a fetch is in flight or a
+    /// fresh Ready/Failed result is cached.
+    /// </summary>
+    public bool Begin(string url, DateTime nowUtc)
+    {
+        if (string.IsNullOrWhiteSpace(url))
+            return false;
+        if (_byUrl.TryGetValue(url, out var existing))
+        {
+            if (existing.Meta.State == LinkMetaState.Loading)
+                return false;
+            if (existing.Meta.State == LinkMetaState.Ready)
+                return false;
+            if (!existing.IsFailedExpired(nowUtc, MarketplaceFetchPolicy.FailureTtl))
+                return false;
+        }
+        _byUrl[url] = new Entry(LinkMeta.Loading, default);
+        return true;
+    }
+
+    /// <summary>Publishes a fetch outcome for <paramref name="url"/> (from the fetch thread).
+    /// A Ready result is kept; a Failed result is stamped with <paramref name="nowUtc"/> so the
+    /// TTL can let a later retry through.</summary>
+    public void Complete(string url, LinkMeta meta, DateTime nowUtc)
+    {
+        if (string.IsNullOrWhiteSpace(url))
+            return;
+        _byUrl[url] = new Entry(meta, nowUtc);
+    }
+
+    /// <summary>Drops everything (test reset / session end).</summary>
+    public void Clear() => _byUrl.Clear();
+}
