@@ -12,6 +12,12 @@ internal sealed class HomeApp
     public required string Id { get; init; }
     public required string Label { get; init; }
     public required string Glyph { get; init; }
+    /// <summary>Optional raster icon for the tile: the file name (under the plugin config
+    /// folder's <c>icons/</c> dir, see <see cref="WardrobeBridge.Security.AppTileIcon"/>) that the
+    /// shell extracts from the bundled asset and draws in place of the line icon / glyph. Null
+    /// keeps the vector line icon (AppIcon) or the centred glyph — the default for every app
+    /// that has not opted into an image.</summary>
+    public string? IconImage { get; init; }
     public Vector4 IconColor { get; init; } = TabletChrome.Accent;
     /// <summary>Cell used when no position has been saved yet.</summary>
     public int DefaultCol { get; init; }

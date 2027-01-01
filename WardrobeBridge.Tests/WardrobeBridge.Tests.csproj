@@ -119,6 +119,8 @@
     <Compile Include="../WardrobeBridge/Security/RowSlide.cs" Link="RowSlide.cs" />
     <Compile Include="../WardrobeBridge/Security/SyncMenu.cs" Link="SyncMenu.cs" />
     <Compile Include="../WardrobeBridge/Security/SyncPrompt.cs" Link="SyncPrompt.cs" />
+    <!-- Home-tile raster icon rules: extraction path, staleness decision, PNG signature. Pure. -->
+    <Compile Include="../WardrobeBridge/Security/AppTileIcon.cs" Link="AppTileIcon.cs" />
   </ItemGroup>
 
 </Project>

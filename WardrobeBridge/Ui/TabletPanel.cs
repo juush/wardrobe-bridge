@@ -1389,10 +1389,11 @@ public sealed class TabletPanel : IUiPanel
 
             var ip = p + new Vector2((tileW - iconS) * 0.5f, 10f * scale);
             dl.AddRectFilled(ip, ip + new Vector2(iconS, iconS), ImGui.ColorConvertFloat4ToU32(app.IconColor), 12f);
-            // Per-app icon: apps with a line icon (AppIcon, pure geometry) get the crisp vector
-            // face stroked in a colour resolved against the tile's own fill; the rest keep the
-            // centred glyph they shipped with.
-            if (!DrawLineIcon(dl, app, ip, iconS, scale))
+            // Per-app icon: an app that opts into a raster image (HomeApp.IconImage) draws the
+            // bundled picture over the tile fill; apps with a line icon (AppIcon, pure geometry)
+            // get the crisp vector face stroked in a colour resolved against the tile's own fill;
+            // the rest keep the centred glyph they shipped with.
+            if (!DrawTileImage(dl, app, ip, iconS) && !DrawLineIcon(dl, app, ip, iconS, scale))
             {
                 var gs = ImGui.CalcTextSize(app.Glyph);
                 dl.AddText(ip + new Vector2((iconS - gs.X) * 0.5f, (iconS - gs.Y) * 0.5f), ImGui.ColorConvertFloat4ToU32(TabletChrome.Text), app.Glyph);
@@ -1409,6 +1410,81 @@ public sealed class TabletPanel : IUiPanel
                 _appOpenFrom = ip + new Vector2(iconS, iconS) * 0.5f;
                 OpenApp(app.Id);
             }
+        }
+    }
+
+    /// <summary>
+    /// Optional raster icon for a home tile (HomeApp.IconImage): extracts the bundled Kupo!
+    /// asset (Assets/kupo.png, the "Mooglerein" moogle) to &lt;config&gt;/icons/kupo.png —
+    /// overwriting a stale cached copy when the bundled bytes differ, the same rule the Kupo!
+    /// screen's like icon uses — and draws it inside the tile's rounded icon box. Returns true
+    /// when an image was drawn (the caller then skips the line icon / glyph fallback); false
+    /// when the app has no image or the extraction/load failed, so the tile falls back to the
+    /// line icon ("Kupo!") or the glyph — never an empty tile, never a crash.
+    /// </summary>
+    private bool DrawTileImage(ImDrawListPtr dl, HomeApp app, Vector2 iconPos, float iconSize)
+    {
+        if (string.IsNullOrEmpty(app.IconImage)) return false;
+        // Only the Kupo! tile opts into an image today; its file is the shared like-icon asset.
+        if (!string.Equals(app.IconImage, Security.AppTileIcon.KupoFileName, StringComparison.Ordinal)) return false;
+        var tex = KupoTileIcon()?.GetWrapOrDefault();
+        if (tex is null || tex.Width <= 0 || tex.Height <= 0) return false;
+        // Inset a hair so the moogle's outline does not kiss the rounded corners: the tile fill
+        // behind (app.IconColor, drawn before us) stays visible as the backing colour, which is
+        // the design's flat cartoon look.
+        var pad = iconSize * 0.08f;
+        var drawPos = iconPos + new Vector2(pad, pad);
+        var drawSize = new Vector2(iconSize - pad * 2f, iconSize - pad * 2f);
+        dl.AddImageRounded(tex.Handle, drawPos, drawPos + drawSize, Vector2.Zero, Vector2.One, 0xFFFFFFFFu, iconSize * 0.22f);
+        return true;
+    }
+
+    private ISharedImmediateTexture? _kupoTileIcon;
+    private bool _kupoTileIconTried;
+
+    /// <summary>The Kupo! home-tile image texture, extracted on first use (mirrors
+    /// KupoScreen.LikeIcon: same embedded asset, same config/icons/kupo.png destination, same
+    /// overwrite-when-stale rule). Cached after the first attempt; null on any failure so the
+    /// tile falls back to the glyph.</summary>
+    private ISharedImmediateTexture? KupoTileIcon()
+    {
+        if (_kupoTileIconTried) return _kupoTileIcon;
+        _kupoTileIconTried = true;
+        try
+        {
+            var configDir = Plugin.PluginInterface.ConfigDirectory.FullName;
+            var file = Security.AppTileIcon.FilePath(configDir);
+            var dir = Path.Combine(configDir, Security.AppTileIcon.IconsFolder);
+            long? fileLen = null;
+            try { fileLen = File.Exists(file) ? new FileInfo(file).Length : null; } catch { /* treat as missing */ }
+
+            using var embedded = typeof(TabletPanel).Assembly.GetManifestResourceStream(Security.AppTileIcon.KupoResource);
+            long? embLen = embedded?.Length;
+            bool? bytesEqual = null;
+            if (fileLen is > 0 && embLen is not null && fileLen.Value == embLen.Value)
+            {
+                using var fresh = typeof(TabletPanel).Assembly.GetManifestResourceStream(Security.AppTileIcon.KupoResource);
+                using var disk = File.OpenRead(file);
+                bytesEqual = Security.AppTileIcon.StreamsEqual(fresh, disk);
+            }
+            var needsExtract = embedded is null || Security.AppTileIcon.NeedsExtract(fileLen, embLen ?? 0, bytesEqual);
+            if (needsExtract)
+            {
+                if (embedded is null)
+                    return null;
+                Directory.CreateDirectory(dir);
+                using var stream = typeof(TabletPanel).Assembly.GetManifestResourceStream(Security.AppTileIcon.KupoResource);
+                if (stream is null) return null;
+                using var outStream = File.Create(file);
+                stream.CopyTo(outStream);
+            }
+            _kupoTileIcon = _textures.GetFromFile(file);
+            return _kupoTileIcon;
+        }
+        catch (Exception e)
+        {
+            _log.Debug(e, "[Tablet] could not load the Kupo tile icon");
+            return null;
         }
     }
 
@@ -1508,10 +1584,10 @@ public sealed class TabletPanel : IUiPanel
             migrated = true;
         }
 
-        HomeApp Tile(string id, string label, string glyph, Vector4 color, int defaultCol, int defaultRow)
+        HomeApp Tile(string id, string label, string glyph, Vector4 color, int defaultCol, int defaultRow, string? image = null)
         {
             var (col, row) = _config.ShapeTilePos(id);
-            return new HomeApp { Id = id, Label = label, Glyph = glyph, IconColor = color, DefaultCol = defaultCol, DefaultRow = defaultRow, Col = col, Row = row };
+            return new HomeApp { Id = id, Label = label, Glyph = glyph, IconImage = image, IconColor = color, DefaultCol = defaultCol, DefaultRow = defaultRow, Col = col, Row = row };
         }
 
         _apps = new List<HomeApp>
@@ -1519,7 +1595,7 @@ public sealed class TabletPanel : IUiPanel
             Tile("penumbra", "Penumbra", "P", AppTheme.Penumbra.Accent, -1, 0),
             Tile("settings", "Settings", "S", TabletChrome.Surface, 0, 0),
             Tile("aetherlens", "AetherLens", "A", AppTheme.AetherLens.Accent, 1, 0),
-            Tile("kupo", "Kupo!", "K", AppTheme.Penumbra.Accent, 2, 0),
+            Tile("kupo", "Kupo!", "K", AppTheme.Penumbra.Accent, 2, 0, Security.AppTileIcon.KupoFileName),
         };
         // The Messages tile is only laid out while the Messenger switch is on; toggling it back on
         // re-appends the tile at its configured cell (SetMessagingEnabled clears the cached list).
