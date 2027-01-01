@@ -217,12 +217,18 @@ internal sealed class MessagesScreen
         var chatPos = new Vector2(cardPos.X + listOuterW + gap, cardPos.Y);
         var chatSize = new Vector2(cardSize.X - listOuterW - gap, cardSize.Y);
 
-        // 1) List bubble.
+        // 1) List bubble. Outline only when a chat is open: with nothing selected the list and
+        // chat bubbles sit side by side and their facing edges read as two stray lines in the
+        // middle of the card (their other edges coincide with the app-card outline, which the
+        // shell now draws reliably). The balloon design puts the edges back on selection.
         var listRect = new Vector4(cardPos.X, cardPos.Y, listOuterW, cardSize.Y);
         var listMin = new Vector2(listRect.X, listRect.Y);
         var listMax = new Vector2(listRect.X + listRect.Z, listRect.Y + listRect.W);
-        dl.AddRect(listMin, listMax, TabletChrome.GuiColor(bubbleOutline.Hairline), cardRadius, ImDrawFlags.RoundCornersAll, 3f * scale);
-        dl.AddRect(listMin, listMax, TabletChrome.GuiColor(bubbleOutline.Stroke), cardRadius, ImDrawFlags.RoundCornersAll, 1.5f * scale);
+        if (_peer is not null)
+        {
+            dl.AddRect(listMin, listMax, TabletChrome.GuiColor(bubbleOutline.Hairline), cardRadius, ImDrawFlags.RoundCornersAll, 3f * scale);
+            dl.AddRect(listMin, listMax, TabletChrome.GuiColor(bubbleOutline.Stroke), cardRadius, ImDrawFlags.RoundCornersAll, 1.5f * scale);
+        }
         DrawConversationList(listMin + new Vector2(inset), new Vector2(listRect.Z - inset * 2f, listRect.W - inset * 2f), scale);
 
         // 2) Chat bubble with the speech-balloon edge.
@@ -249,9 +255,8 @@ internal sealed class MessagesScreen
 
         if (_peer is null)
         {
-            // Nothing selected: plain outline bubble with a hint.
-            dl.AddRect(chatPos, chatPos + chatSize, TabletChrome.GuiColor(bubbleOutline.Hairline), cardRadius, ImDrawFlags.RoundCornersAll, 3f * scale);
-            dl.AddRect(chatPos, chatPos + chatSize, TabletChrome.GuiColor(bubbleOutline.Stroke), cardRadius, ImDrawFlags.RoundCornersAll, 1.5f * scale);
+            // Nothing selected: NO inner chat bubble outline either — same two-stray-lines
+            // problem as the list bubble; the app-card outline already frames everything.
             ImGui.PushStyleColor(ImGuiCol.Text, TabletChrome.GuiColor(TabletChrome.Muted));
             ImGui.SetCursorScreenPos(new Vector2(chatPos.X + 12f * scale, chatPos.Y + 12f * scale));
             ImGui.TextUnformatted("Select a conversation or start a new one.");
