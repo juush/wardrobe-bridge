@@ -78,10 +78,40 @@ public static class ChatLinkScanner
         var i = 0;
         while (i < s.Length && found.Count < MaxLinksPerMessage)
         {
+            // A wardrobe:// deep link (the desktop app's Share output) hosts an inner
+            // marketplace URL: unwrap it FIRST so the percent-encoded inner text never runs
+            // through the http scanner (it would die on "https%3A" anyway). The chip is the
+            // inner link; Start points at the inner scheme inside the original text.
+            var w = s.IndexOf(WardrobeScheme, i, StringComparison.OrdinalIgnoreCase);
+            var wStart = WardrobeBoundaryOk(s, w) ? w : -1;
+            var nextHttp = NextHttpIndex(s, i);
+            if (wStart >= 0 && (nextHttp < 0 || wStart < nextHttp))
+            {
+                var tokEnd = wStart;
+                while (tokEnd < s.Length && !char.IsWhiteSpace(s[tokEnd]))
+                    tokEnd++;
+                var token = s.Substring(wStart, tokEnd - wStart);
+                var unwrapped = UnwrapWardrobeLink(token);
+                if (unwrapped is { } u)
+                {
+                    // Start points at the inner scheme inside the original text: the decoded
+                    // URL isn't literally present in the encoded token, so anchor on the
+                    // "http" that follows the url= marker (present in both encoded and plain
+                    // inner forms).
+                    var qIdx = s.IndexOf("url=", wStart, tokEnd - wStart, StringComparison.OrdinalIgnoreCase);
+                    var innerIdx = qIdx >= 0 && qIdx + 4 < tokEnd
+                        ? s.IndexOf("http", qIdx + 4, tokEnd - (qIdx + 4), StringComparison.OrdinalIgnoreCase)
+                        : -1;
+                    found.Add(new ChatLink(innerIdx < 0 ? wStart : innerIdx, u.Length, u.Url));
+                }
+                i = Math.Max(wStart + 1, tokEnd);
+                continue;
+            }
+
             // Manual scan for the next scheme candidate. Cut to the cheaper of the two: an
             // occurrence of either "http://" or "https://" beyond MaxUrlLength from here can't
             // produce a valid candidate, and a match with no scheme break is skipped.
-            var next = NextSchemeIndex(s, i);
+            var next = nextHttp;
             if (next < 0)
                 break;
             i = next;
@@ -90,6 +120,7 @@ public static class ChatLinkScanner
             while (end < s.Length && !char.IsWhiteSpace(s[end]) && s[end] != '\n' && s[end] != '\r')
                 end++;
             var raw = s.Substring(i, end - i);
+
             // Trim trailing sentence punctuation and unbalanced closing wrappers: "see
             // https://xivmodarchive.com/modid/1)." -> the link stops before ")"; balanced
             // parens inside the URL (a wiki-style path) survive.
@@ -109,11 +140,19 @@ public static class ChatLinkScanner
         return found;
     }
 
+    /// <summary>True when <paramref name="wIdx"/> is a valid wardrobe token start: at or after
+    /// 0 and the preceding char isn't letter/digit/underscore/dot (same boundary rule as http).
+    /// A negative index is always false.</summary>
+    private static bool WardrobeBoundaryOk(string s, int wIdx)
+        => wIdx >= 0 && (wIdx == 0 || !(char.IsLetterOrDigit(s[wIdx - 1]) || s[wIdx - 1] == '_' || s[wIdx - 1] == '.'));
+
     /// <summary>Index of the next "http://" or "https://" (case-insensitive) at or after
     /// <paramref name="from"/>, or -1. A candidate must start at a word boundary-ish position:
     /// the previous character must not be a letter/digit (so "xhttp://" inside another token
-    /// doesn't become a link; a bare scheme at the start or after space/punctuation does).</summary>
-    private static int NextSchemeIndex(string s, int from)
+    /// doesn't become a link; a bare scheme at the start or after space/punctuation does).
+    /// Wardrobe deep links are handled separately in <see cref="Extract"/> (their inner
+    /// percent-encoded URL never forms an http candidate).</summary>
+    private static int NextHttpIndex(string s, int from)
     {
         var i = from;
         while (i < s.Length)
@@ -132,6 +171,57 @@ public static class ChatLinkScanner
             i = h + 4;
         }
         return -1;
+    }
+
+    /// <summary>The wardrobe:// scheme token (case-insensitive scan target).</summary>
+    private const string WardrobeScheme = "wardrobe://open?";
+
+    /// <summary>
+    /// Unwraps a wardrobe://open?url=... token into its inner http(s) marketplace URL
+    /// (percent-decoding %3A %2F forms), or null. The inner URL must pass the same host rule
+    /// as any other chat link. Tolerant: percent-decoding is manual (Uri's %24→'$' style
+    /// decoding also decodes & and = into query separators — manual keeps the param intact).
+    /// </summary>
+    public static ChatLink? UnwrapWardrobeLink(string raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+            return null;
+        if (!raw.StartsWith(WardrobeScheme, StringComparison.OrdinalIgnoreCase))
+            return null;
+        var q = raw.IndexOf("url=", StringComparison.OrdinalIgnoreCase);
+        if (q < 0)
+            return null;
+        var enc = raw[(q + 4)..];
+        var decoded = PercentDecode(TrimTrailing(enc));
+        if (decoded.Length == 0 || decoded.Length > MaxUrlLength)
+            return null;
+        if (!Uri.TryCreate(decoded, UriKind.Absolute, out var uri)
+            || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps)
+            || !IsMarketplaceHost(uri.Host))
+            return null;
+        return new ChatLink(0, decoded.Length, decoded);
+    }
+
+    /// <summary>Percent-decodes %XX sequences (case-insensitive hex); other characters pass
+    /// through untouched. Treats '+' as a literal plus (query-space decoding would corrupt URLs
+    /// whose path legitimately contains '+').</summary>
+    private static string PercentDecode(string s)
+    {
+        if (s.IndexOf('%') < 0)
+            return s;
+        var sb = new System.Text.StringBuilder(s.Length);
+        for (var i = 0; i < s.Length; i++)
+        {
+            if (s[i] == '%' && i + 2 < s.Length
+                && Uri.IsHexDigit(s[i + 1]) && Uri.IsHexDigit(s[i + 2]))
+            {
+                sb.Append((char)(Uri.FromHex(s[i + 1]) * 16 + Uri.FromHex(s[i + 2])));
+                i += 2;
+            }
+            else
+                sb.Append(s[i]);
+        }
+        return sb.ToString();
     }
 
     /// <summary>

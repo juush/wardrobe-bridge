@@ -131,4 +131,60 @@ public class ChatLinkScannerTests
         var link = Assert.Single(ChatLinkScanner.Extract(text));
         Assert.Equal("https://unvaulted.lol/mod/9", text.Substring(link.Start, link.Length));
     }
+
+    // ---- wardrobe:// deep links (the desktop app's Share button output) ----
+
+    [Fact]
+    public void Wardrobe_link_yields_the_inner_marketplace_url()
+    {
+        // The exact share format: percent-encoded inner https URL.
+        var text = "wardrobe://open?url=https%3A%2F%2Fwww.xivmodarchive.com%2Fmodid%2F12345";
+        var link = Assert.Single(ChatLinkScanner.Extract(text));
+        Assert.Equal("https://www.xivmodarchive.com/modid/12345", link.Url);
+        // The chip label derives from the INNER url; the span points at the inner scheme.
+        Assert.Equal("https", text.Substring(link.Start, 5));
+    }
+
+    [Fact]
+    public void Wardrobe_link_mid_sentence_still_chips()
+    {
+        var text = "check this out wardrobe://open?url=https%3A%2F%2Fheliosphere.app%2Fmod%2Fcool!";
+        var link = Assert.Single(ChatLinkScanner.Extract(text));
+        Assert.Equal("https://heliosphere.app/mod/cool", link.Url);
+    }
+
+    [Fact]
+    public void Wardrobe_wrapper_around_a_foreign_url_is_not_a_link()
+    {
+        var text = "wardrobe://open?url=https%3A%2F%2Fevil.test%2Fsteal";
+        Assert.Empty(ChatLinkScanner.Extract(text));
+    }
+
+    [Fact]
+    public void Wardrobe_link_with_plain_inner_url_decodes_without_percent_encoding()
+    {
+        // Some clients leave the inner URL unencoded — still unwrappable.
+        var text = "wardrobe://open?url=https://unvaulted.lol/mod/7";
+        var link = Assert.Single(ChatLinkScanner.Extract(text));
+        Assert.Equal("https://unvaulted.lol/mod/7", link.Url);
+    }
+
+    [Fact]
+    public void Mixed_message_highest_http_first_then_wardrobe()
+    {
+        var text = "https://xivmodarchive.com/modid/1 and wardrobe://open?url=https%3A%2F%2Fwww.heliosphere.app%2Fmod%2F2";
+        var links = ChatLinkScanner.Extract(text);
+        Assert.Equal(2, links.Count);
+        Assert.Equal("https://xivmodarchive.com/modid/1", links[0].Url);
+        Assert.Equal("https://www.heliosphere.app/mod/2", links[1].Url);
+    }
+
+    [Fact]
+    public void UnwrapWardrobeLink_rejects_malformed_tokens()
+    {
+        Assert.Null(ChatLinkScanner.UnwrapWardrobeLink("wardrobe://open"));
+        Assert.Null(ChatLinkScanner.UnwrapWardrobeLink("wardrobe://close?url=https://xivmodarchive.com"));
+        Assert.Null(ChatLinkScanner.UnwrapWardrobeLink("wardrobe://open?foo=bar"));
+        Assert.Null(ChatLinkScanner.UnwrapWardrobeLink(""));
+    }
 }
