@@ -60,11 +60,14 @@ public class ChatFlowTests
         var o1 = Offsets(f, new[] { "tmp" }, new[] { 60f });
         var mid = Offsets(f, new[] { "tmp" }, new[] { 60f });
         Assert.True(mid[0] < o1[0], "should be easing up");
+        // Returned offsets are a pooled snapshot valid through the NEXT Step only; the
+        // first frame's array is refilled on the third Step, so hold the VALUE, not the array.
+        var first = o1[0];
 
         // …then the echo swaps the id with the same count: the offset must CONTINUE from
         // where it was (smaller than the first frame), not reset to the birth offset.
         var swapped = Offsets(f, new[] { "real" }, new[] { 60f });
-        Assert.True(swapped[0] < o1[0], $"echo swap must carry the slide: got {swapped[0]} vs first {o1[0]}");
+        Assert.True(swapped[0] < first, $"echo swap must carry the slide: got {swapped[0]} vs first {first}");
         var entries = f.Entries;
         Assert.Single(entries);
         Assert.Equal("real", entries[0].Id);

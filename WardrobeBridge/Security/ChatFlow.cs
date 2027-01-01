@@ -101,7 +101,10 @@ public sealed class ChatFlow
         // Reconcile the entry list with the visible ids: keep matching entries (preserving
         // their current position), carry the echo-swapped last one, create fresh entries for
         // genuinely new ids, drop the rest.
-        var fresh = new List<Entry>(take);
+        // Pooled buffer (cleared, capacity retained): a per-frame `new List<Entry>(take)`
+        // here allocated on every chat frame just to be filled and moved into _entries.
+        _fresh.Clear();
+        var fresh = _fresh;
         for (var i = 0; i < take; i++)
         {
             var id = ids[first + i];
@@ -133,12 +136,26 @@ public sealed class ChatFlow
 
         // Wholesale replacement (history reloaded, app reopened with different ids): none of
         // the old ids match, so snapping currents to targets avoids a pointless mass fly-in.
-        var wholesale = take > 0 && _entries.Count > 0 && fresh.All(e => e.Fresh) && carryLastFrom < 0;
+        var allFresh = true;
+        for (var i = 0; i < fresh.Count; i++)
+        {
+            if (fresh[i].Fresh) continue;
+            allFresh = false;
+            break;
+        }
+        var wholesale = take > 0 && _entries.Count > 0 && allFresh && carryLastFrom < 0;
         _entries.Clear();
         _entries.AddRange(fresh);
         // Any genuinely new element (incl. the very first draw of a conversation — the birth
         // pose is only wanted for arrivals into an ALREADY-VISIBLE chat, see BirthOnOpen) ?
-        var anyBorn = fresh.Any(e => e.Fresh);
+        var anyBorn = !allFresh && fresh.Count > 0 && carryLastFrom < 0;
+        if (!anyBorn)
+            for (var i = 0; i < fresh.Count; i++)
+            {
+                if (!fresh[i].Fresh) continue;
+                anyBorn = true;
+                break;
+            }
 
         // Settled targets: the stack anchors to the BOTTOM of the viewport (free space above
         // the first bubble), exactly like the layout it mirrors.
@@ -180,7 +197,17 @@ public sealed class ChatFlow
         // Exponential ease toward target: frame-rate independent, monotonic, no overshoot —
         // the "gently slides up" motion. Clamped dt keeps a hitch from teleporting elements.
         var k = 1f - MathF.Exp(-EaseRate * Math.Clamp(dt, 0f, MaxDt));
-        var offsets = new float[take];
+        // Double-buffered return (grown on demand): each Step fills the buffer NOT returned
+        // last frame, so a caller may still hold the previous frame's offsets for comparison
+        // while steady-state frames allocate nothing. Contract: the returned array is valid
+        // until the Step AFTER next; Length is always exactly take.
+        _offsetsFlip = !_offsetsFlip;
+        var offsets = _offsetsFlip ? _offsetsA : _offsetsB;
+        if (offsets.Length != take)
+        {
+            offsets = new float[take];
+            if (_offsetsFlip) _offsetsA = offsets; else _offsetsB = offsets;
+        }
         for (var i = 0; i < take; i++)
         {
             var e = _entries[i];
@@ -210,4 +237,15 @@ public sealed class ChatFlow
     /// <summary>TickCount64 of the last Step in which an element was born; the caller compares
     /// it to its own clock to detect "content changed this frame" without extra state.</summary>
     public long LastGrowStamp { get; private set; }
+
+    /// <summary>Reconcile scratch list (cleared each Step, capacity retained).</summary>
+    private readonly List<Entry> _fresh = new();
+
+    /// <summary>Returned-offset buffer, grown on demand so steady-state frames allocate nothing.
+    /// <summary>Double-buffered offset returns: Step N fills the buffer NOT returned at step
+    /// N-1, so the previous frame's offsets stay valid one extra Step (steady state is
+    /// allocation-free). Buffers are grown on demand; contents before a Step are meaningless.</summary>
+    private float[] _offsetsA = Array.Empty<float>();
+    private float[] _offsetsB = Array.Empty<float>();
+    private bool _offsetsFlip;
 }
