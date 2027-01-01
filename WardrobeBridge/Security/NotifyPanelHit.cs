@@ -69,4 +69,44 @@ public static class NotifyPanelHit
     /// normal click-through the app has always got from the strip around the notification bar).
     /// </summary>
     public static bool SwallowsClick(Target target) => target == Target.Panel;
+
+    /// <summary>
+    /// Where the notifications panel DOCKS: the full screen height at the screen's right edge,
+    /// ~1/4 of the screen width (at least 180 units), inset 6 units from the right edge — the
+    /// same numbers <see cref="StatusBar.DrawNotificationsPanel"/> eases the panel to. The shell
+    /// computes its "click outside the app window closes the app" test BEFORE the bar draws in
+    /// the frame, so this deterministic docked rect (not the animated mid-slide one) is the
+    /// stable safe zone it subtracts while the panel is open.
+    /// </summary>
+    public static (Vector2 Min, Vector2 Max) DockedRect(bool hasBounds, Vector2 boundsMin, Vector2 boundsMax,
+        float width, float scale)
+    {
+        var screenW = hasBounds ? boundsMax.X - boundsMin.X : width;
+        var panelW = MathF.Max(180f * scale, screenW * 0.25f);
+        var restMinX = boundsMax.X - panelW - 6f * scale;
+        return (new Vector2(restMinX, boundsMin.Y), new Vector2(boundsMax.X, boundsMax.Y));
+    }
+
+    /// <summary>
+    /// True when a point must NOT reach the shell's "click outside the app window closes the
+    /// app" rule, although it lies in the strip around the app card:
+    /// <list type="bullet">
+    /// <item>the notifications CHIP — always (the chip sits in the status bar above the card,
+    /// i.e. in the strip; clicking it toggles the panel and must never close the app);</item>
+    /// <item>the notifications panel's docked rect while the panel is OPEN
+    /// (<c>panelOpen</c>) — the panel spans the full screen height over the right edge, so it
+    /// covers part of the strip and part of the app card; a click on it dismisses the panel and
+    /// nothing else.</item>
+    /// </list>
+    /// Every other strip click keeps closing the app exactly as before; a closed panel leaves
+    /// the strip untouched. This is the user's rule: the notification corner is a safe zone
+    /// above the close trigger, the close rule itself is unchanged.
+    /// </summary>
+    public static bool IsSafeFromOutsideClose(bool panelOpen, Vector2 mouse,
+        Vector2 panelMin, Vector2 panelMax, Vector2 chipMin, Vector2 chipMax, bool hasChip)
+    {
+        if (hasChip && InRect(mouse, chipMin, chipMax))
+            return true;
+        return panelOpen && InRect(mouse, panelMin, panelMax);
+    }
 }

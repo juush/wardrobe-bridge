@@ -177,6 +177,18 @@ internal sealed class StatusBar
                 pillH, 14f * scale, 6f * scale);
             headerVisible = AppHeader.FittingCount(headerSlots, pos.X + width - 6f * scale);
         }
+        // Publish the FITTED prefix (the pills actually drawn/hittable this frame) for the
+        // shell's strip-close handler, which runs before the bar in the frame and must know a
+        // click is a header action's, not the strip's (a header click must never also CloseApp).
+        if (headerVisible > 0)
+        {
+            var visibleSlots = new AppHeader.Slot[headerVisible];
+            for (var i = 0; i < headerVisible; i++)
+                visibleSlots[i] = headerSlots[i];
+            LastHeaderSlots = visibleSlots;
+        }
+        else
+            LastHeaderSlots = Array.Empty<AppHeader.Slot>();
         // Draw the visible action pills (after the centre pill: the strip reads left to right).
         // Each is an own InvisibleButton whose click is fired by the routing block below.
         var headerHitId = (string?)null;
@@ -267,6 +279,18 @@ internal sealed class StatusBar
                 x -= cw + 6f * scale;
             }
         }
+        // Publish the chip's rect for the shell's outside-close safe zone (OutsideCloseSafe):
+        // the chip sits in the status bar ABOVE the app card — inside the shell's "click outside
+        // the app window closes the app" strip — so clicking the chip to OPEN the panel also
+        // fired CloseApp in that same frame (the user's persistent bug). The chip is always a
+        // safe zone: its click toggles the panel and nothing else.
+        NotificationsProvider.Instance.SetChipRect(chipMin, chipMax, haveChip);
+
+        // The panel's DOCKED (rest) rect is deterministic — publish it every frame so the
+        // shell's outside-close test can subtract the panel region without depending on the
+        // slide animation or on the previous frame's layout.
+        var docked = NotifyPanelHit.DockedRect(hasBounds, boundsMin, boundsMax, width, scale);
+        NotificationsProvider.Instance.SetDockedPanelRect(docked.Min, docked.Max);
 
         // Notifications panel: SLIDES OUT from the RIGHT EDGE of the device screen (replaces the
         // old speech bubble under the chip): eases its X from just off-screen to docked, spanning
@@ -410,14 +434,15 @@ internal sealed class StatusBar
         // screen's right edge. The X eases from just off the right edge to the docked position;
         // Y is fixed. House rule: no behaviour changes beyond the requested redesign — the same
         // notification rows render, same dismiss rules, same toggle.
-        var screenW = hasBounds ? boundsMax.X - boundsMin.X : width;
         var screenH = hasBounds ? boundsMax.Y - boundsMin.Y : 300f * scale;
-        var panelW = MathF.Max(180f * scale, screenW * 0.25f);
-        var restMinX = boundsMax.X - panelW - 6f * scale;
+        // The docked geometry comes from NotifyPanelHit.DockedRect (shared with the shell's
+        // outside-close safe zone: Security/NotifyPanelHit.cs -> IsSafeFromOutsideClose).
+        var docked = NotifyPanelHit.DockedRect(hasBounds, boundsMin, boundsMax, width, scale);
+        var restMinX = docked.Min.X;
         var offMinX = boundsMax.X + 2f;
         var minX = offMinX + (restMinX - offMinX) * eased;
-        var min = new Vector2(minX, boundsMin.Y);
-        var max = new Vector2(boundsMax.X, boundsMax.Y);
+        var min = new Vector2(minX, docked.Min.Y);
+        var max = docked.Max;
         _bubbleMin = min;
         _bubbleMax = max;
         // Also publish the rect to the provider so the shell's MouseOnPanel can test the panel
@@ -504,8 +529,26 @@ internal sealed class NotificationsProvider : IStatusProvider
     public bool MouseOnPanel(Vector2 mouse)
         => BubbleOpen && _panelSlidIn && _panelMin != default && NotifyPanelHit.InRect(mouse, _panelMin, _panelMax);
 
+    /// <summary>
+    /// True when a point must NOT reach the shell's "click outside the app window closes the
+    /// app" rule (Security/NotifyPanelHit.cs -> IsSafeFromOutsideClose): the notifications CHIP
+    /// (always — it sits in the status bar, above the app card) and the notifications panel's
+    /// DOCKED rect while the panel is open (BubbleOpen). The docked rect is deterministic
+    /// (full screen height, right edge, the panel's rest geometry), so the shell's close test
+    /// is correct even on the frames the panel is still sliding in and the animated rect is
+    /// off-screen/stale — no frame-order dependence. Every other strip click still closes the
+    /// app as before; with the panel closed nothing is excluded.
+    /// </summary>
+    public bool OutsideCloseSafe(Vector2 mouse)
+        => NotifyPanelHit.IsSafeFromOutsideClose(BubbleOpen, mouse, _dockedMin, _dockedMax,
+            _chipMin, _chipMax, _hasChip);
+
     private bool _panelSlidIn;
     private Vector2 _panelMin, _panelMax;
+    /// <summary>The panel's DOCKED rect and the notifications chip rect, published by
+    /// StatusBar.Draw each frame for <see cref="OutsideCloseSafe"/>.</summary>
+    private Vector2 _dockedMin, _dockedMax, _chipMin, _chipMax;
+    private bool _hasChip;
 
     /// <summary>The panel's on-screen flag and its laid-out rect, published by StatusBar.Draw so
     /// the shell's frame-accurate hit test needs neither the bar's internals nor a second frame
@@ -517,6 +560,21 @@ internal sealed class NotificationsProvider : IStatusProvider
     {
         _panelMin = min;
         _panelMax = max;
+    }
+
+    /// <summary>Publishes the panel's docked (rest) rect (<see cref="OutsideCloseSafe"/>).</summary>
+    public void SetDockedPanelRect(Vector2 min, Vector2 max)
+    {
+        _dockedMin = min;
+        _dockedMax = max;
+    }
+
+    /// <summary>Publishes the notifications chip's rect (<see cref="OutsideCloseSafe"/>).</summary>
+    public void SetChipRect(Vector2 min, Vector2 max, bool hasChip)
+    {
+        _chipMin = min;
+        _chipMax = max;
+        _hasChip = hasChip;
     }
 
     public void Set(IEnumerable<NotificationItem> items)

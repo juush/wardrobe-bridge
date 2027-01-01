@@ -667,9 +667,17 @@ public sealed class TabletPanel : IUiPanel
                     // handler to honour; the shell's handlers run before the bar's routing, so
                     // they read that flag one frame behind the click (ClickSwallowHeld), the same
                     // frame the shell's own CloseApp runs on.
+                    // SAFE ZONES (user rule): the status bar sits ABOVE the app card — inside
+                    // this very "outside the app window" strip — so a click on the notifications
+                    // CHIP opened the panel and fired CloseApp in the same frame; and while the
+                    // panel is open its docked rect (full screen height at the right edge) also
+                    // lies in the strip. OutsideCloseSafe (Security/NotifyPanelHit.cs ->
+                    // IsSafeFromOutsideClose) subtracts both from the close trigger, independent
+                    // of the one-frame-behind swallow flag relay. Every other strip click still
+                    // closes the app exactly as before; a closed panel excludes nothing.
                     if (!_closingApp && _appOpenT >= 1f
                         && !NotificationsProvider.Instance.ClickSwallowHeld
-                        && !NotificationsProvider.Instance.MouseOnPanel(ImGui.GetIO().MousePos)
+                        && !NotificationsProvider.Instance.OutsideCloseSafe(ImGui.GetIO().MousePos)
                         && !OnStatusHeaderAction(ImGui.GetIO().MousePos)
                         && ImGui.IsMouseClicked(ImGuiMouseButton.Left))
                     {
