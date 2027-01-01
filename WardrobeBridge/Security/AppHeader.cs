@@ -495,6 +495,10 @@ public static class HeaderClickRouting
         /// <summary>A notification row in the panel: swallowed like the panel, the row's own
         /// action fires (<see cref="ResolveRow"/> names the index), the panel stays open.</summary>
         Row,
+        /// <summary>The panel's device-shape pill tabs ([Tablet | Phone]): swallowed like the
+        /// panel, the clicked pill asks the shell to switch shape, the panel stays open.
+        /// Mirror of <see cref="WardrobeBridge.Security.NotifyPanelHit.Target.ShapeToggle"/>.</summary>
+        ShapeToggle,
         /// <summary>Anywhere else while the panel is open: dismisses the panel only.</summary>
         Outside,
         /// <summary>A header action (the bar's own): <see cref="ResolveAction"/> names it.</summary>
@@ -641,7 +645,7 @@ public static class HeaderClickRouting
     /// underneath reacts and the panel stays open.
     /// </summary>
     public static bool SwallowsClick(Target target)
-        => target is Target.Panel or Target.Toggle or Target.Avatar or Target.Row;
+        => target is Target.Panel or Target.Toggle or Target.Avatar or Target.Row or Target.ShapeToggle;
 
     /// <summary>True when the click dismisses the open panel: the panel itself only. The
     /// switch (Toggle) fires and keeps the panel open.</summary>

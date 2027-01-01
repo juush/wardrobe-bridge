@@ -149,6 +149,18 @@ public sealed class TabletPanel : IUiPanel
         // bar owns the click (Target.Row); the tablet routes it like any other open request
         // (opens the tablet, enters Messages, selects the conversation).
         _statusBar.ConversationRequested += OpenConversation;
+        // The notifications panel's [Tablet | Phone] pill tabs: the bar owns the click
+        // (Target.ShapeToggle) and asks for a shape; the shell persists it. Mapping a shape
+        // also mirrors the Settings page's rules (mini-device position is per-shape, the zoom
+        // endpoints recompute from the new layout on the next frame — no restart needed).
+        StatusBar.ShapeChanged += shape =>
+        {
+            var value = (DeviceShape)(int)shape;
+            if (_config.Shape == value)
+                return;
+            _config.Shape = value;
+            _config.Save(Plugin.PluginInterface);
+        };
         // Dynamic status bar pilot: the Messages app's header actions (Security/AppHeader.cs).
         // The provider is app-agnostic from the bar's point of view — it asks the registry by
         // the open app's id; this app's callbacks are the tablet's own methods.
@@ -786,6 +798,9 @@ public sealed class TabletPanel : IUiPanel
                 StatusBar.ReducedMotion = ReducedMotion;
                 // Compact shape (phone): the header strip is narrow -> icon-only actions.
                 StatusBar.IconsOnly = _config.Shape == DeviceShape.Phone;
+                // The notifications panel's shape tabs draw the live shape; the bar raises
+                // ShapeChanged on a pill click and the shell maps it onto the config + saves.
+                StatusBar.PanelShape = DeviceLayout.Of((int)_config.Shape);
                 var selectedPeer = _screen == Screen.Messages ? _messages.SelectedPeer : null;
                 StatusBar.AppHeaderState = new MessagesHeaderProvider.State
                 {

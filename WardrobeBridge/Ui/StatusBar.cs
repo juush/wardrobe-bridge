@@ -355,6 +355,7 @@ internal sealed class StatusBar
         // (a hidden panel must leave no stale toggle rect for the routing to pick up).
         _hasToggleRect = false;
         _hasAvatarRect = false;
+        _hasShapeToggleRect = false;
         _rowMins.Clear();
         _rowMaxs.Clear();
         NotificationsProvider.Instance.SetToggleRect(default, default, false);
@@ -394,6 +395,14 @@ internal sealed class StatusBar
             _hasAvatarRect, _avatarMin, _avatarMax,
             _rowMins, _rowMaxs);
 
+        // The shape tabs sit inside the panel like the toggle: test them explicitly after the
+        // composed resolution picked the panel (the routing has no shape-rect parameters; the
+        // tabs never overlap toggle/avatar/rows, so the only ambiguity is panel-vs-tabs).
+        if (clickTarget == HeaderClickRouting.Target.Panel
+            && _hasShapeToggleRect
+            && NotifyPanelShapeToggle.TabIndexAt(mousePos, _shapeRowMin, _shapeRowMax, _shapeLabelW[0], _shapeLabelW[1], _shapeRowScale) >= 0)
+            clickTarget = HeaderClickRouting.Target.ShapeToggle;
+
         // Swallow: a click on the OPEN panel belongs to the panel alone — it dismisses the panel
         // and must reach nothing underneath (no CloseApp, no app widget, no drag, no profile
         // card backdrop dismiss). The flag is re-latched on every left-click frame (the press
@@ -425,6 +434,13 @@ internal sealed class StatusBar
                 OpenOwnProfileCard(); // swallowed, panel stays open: the card opens over the tablet
             else if (clickTarget == HeaderClickRouting.Target.Row)
                 OpenRowConversation(_panelPressRow); // swallowed, panel stays open: DM rows jump to Messages
+            else if (clickTarget == HeaderClickRouting.Target.ShapeToggle)
+            {
+                // Swallowed, panel stays open: the clicked pill asks the shell to switch shape.
+                var tab = NotifyPanelShapeToggle.TabIndexAt(mousePos, _shapeRowMin, _shapeRowMax, _shapeLabelW[0], _shapeLabelW[1], _shapeRowScale);
+                if (tab >= 0)
+                    ShapeChanged?.Invoke(NotifyPanelShapeToggle.ShapeOf(tab));
+            }
             // Target.Chip: the chip's own InvisibleButton already toggled BubbleOpen above.
             // Target.Action: armed — fired below when the pill reports the click completes.
         }
@@ -512,6 +528,14 @@ internal sealed class StatusBar
     /// its OutsideCloseSafe/MouseOnPanel stay consistent, and fed into the click routing.</summary>
     private Vector2 _toggleMin, _toggleMax;
     private bool _hasToggleRect;
+    /// <summary>The device-shape pill tabs' row rect this frame (NotifyPanelShapeToggle).
+    /// False before the row is drawn; tested by the click routing as Target.ShapeToggle.</summary>
+    private bool _hasShapeToggleRect;
+    private Vector2 _shapeRowMin, _shapeRowMax;
+    /// <summary>This frame's measured tab label widths (Tablet, Phone) at draw scale.</summary>
+    private readonly float[] _shapeLabelW = new float[2];
+    /// <summary>The scale the shape row was laid out with (hit tests must match the draw).</summary>
+    private float _shapeRowScale = 1f;
     /// <summary>The panel's profile-picture bubble hit rect this frame (ProfileAvatarCache.
     /// BubbleRect) and whether it was laid out — the routing tests it after the switch so a
     /// click opens the user's own profile card instead of dismissing the panel.</summary>
@@ -567,6 +591,17 @@ internal sealed class StatusBar
     /// Draw / Security/NotifyPanelHit.cs -> Target.Toggle). The bar has no config of its own;
     /// the provider raises AlertsChanged and the shell persists it.</summary>
     private static void ToggleAlerts() => NotificationsProvider.Instance.ToggleAlerts();
+
+    /// <summary>The tablet's device shape as the notifications panel's pill tabs draw it
+    /// (Security/NotifyPanelShapeToggle): the shell publishes the live config shape every frame
+    /// (the same StatusBar.IconsOnly/Use24Hour convention — the bar holds no config) and the
+    /// tabs highlight it. Tablet by default.</summary>
+    public static DeviceShapeKind PanelShape { get; set; } = DeviceShapeKind.Tablet;
+
+    /// <summary>Raised when the user clicks a shape tab in the panel (with the requested pure
+    /// shape kind). The shell maps it onto Configuration.Shape and saves — the bar itself has
+    /// no config.</summary>
+    public static event Action<DeviceShapeKind>? ShapeChanged;
 
     /// <summary>
     /// The panel header's "Alerts" switch: a pill (track + knob) with the label beside it,
@@ -665,6 +700,37 @@ internal sealed class StatusBar
             hovered ? textCol : mutedCol, label);
         var rowTop = tMin.Y + 16f * scale + 10f * scale;
         y = rowTop;
+
+        // Device-shape pill tabs ([Tablet | Phone]) — their own header row under the Alerts
+        // switch (right-aligned, balancing the avatar above). Drawn as the same segmented-tab
+        // family as the desktop app: capsule per tab, accent fill on the active one. Click
+        // routing: Target.ShapeToggle (swallowed, panel stays open).
+        _hasShapeToggleRect = false;
+        _shapeLabelW[0] = ImGui.CalcTextSize(NotifyPanelShapeToggle.Tabs[0]).X;
+        _shapeLabelW[1] = ImGui.CalcTextSize(NotifyPanelShapeToggle.Tabs[1]).X;
+        var shapeRowSize = NotifyPanelShapeToggle.RowSize(_shapeLabelW[0], _shapeLabelW[1], scale);
+        var shapeRowMin = new Vector2(max.X - pad - shapeRowSize.X, rowTop);
+        var shapeRowMax = shapeRowMin + shapeRowSize;
+        _shapeRowMin = shapeRowMin;
+        _shapeRowMax = shapeRowMax;
+        _shapeRowScale = scale;
+        _hasShapeToggleRect = true;
+        var activeTab = NotifyPanelShapeToggle.TabIndex(PanelShape);
+        for (var i = 0; i < NotifyPanelShapeToggle.Tabs.Count; i++)
+        {
+            var (pMin, pMax) = NotifyPanelShapeToggle.TabRect(i, shapeRowMin, shapeRowMax, _shapeLabelW[0], _shapeLabelW[1], scale);
+            var isActive = i == activeTab;
+            var pillFill = isActive ? TabletChrome.Accent : TabletChrome.Track;
+            if (!isActive && ImGui.IsMouseHoveringRect(pMin, pMax))
+                pillFill = TabletChrome.RowHover;
+            var pA = (uint)(int)Math.Clamp(alpha * 255f, 0f, 255f) << 24;
+            uint PillCol(Vector4 c) => (ImGui.ColorConvertFloat4ToU32(c) & 0x00FFFFFFu) | pA;
+            dl.AddRectFilled(pMin, pMax, PillCol(pillFill), pMax.Y - pMin.Y);
+            var lw = ImGui.CalcTextSize(NotifyPanelShapeToggle.Tabs[i]).X;
+            dl.AddText(new Vector2(pMin.X + (pMax.X - pMin.X - lw) * 0.5f, pMin.Y + (pMax.Y - pMin.Y - ImGui.GetTextLineHeight()) * 0.5f),
+                PillCol(isActive ? TabletChrome.Text : TabletChrome.Muted), NotifyPanelShapeToggle.Tabs[i]);
+        }
+        y = shapeRowMax.Y + 8f * scale;
 
         // Rows spaced comfortably across the panel's full height (fixed 4-row capacity as before).
         // Each row's rect is recorded for the click routing: a DM row (Peer set) opens that

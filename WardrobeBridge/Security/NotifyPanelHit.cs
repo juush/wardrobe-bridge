@@ -36,6 +36,10 @@ public static class NotifyPanelHit
         /// dismiss it — the row's own action fires (e.g. a DM row opens the conversation).
         /// <see cref="RowIndex(Vector2, System.Collections.Generic.IReadOnlyList{System.Numerics.Vector2}, System.Collections.Generic.IReadOnlyList{System.Numerics.Vector2})"/> names the row.</summary>
         Row,
+        /// <summary>The panel's device-shape pill tabs ([Tablet | Phone], right-aligned in the
+        /// header): swallowed like the panel, does NOT dismiss it — the clicked pill switches
+        /// the tablet's shape (Security/NotifyPanelShapeToggle lays out and hit-tests them).</summary>
+        ShapeToggle,
         /// <summary>Anywhere else while the panel is open: dismisses the panel only.</summary>
         Outside,
     }
@@ -104,11 +108,30 @@ public static class NotifyPanelHit
         bool hasToggleRect, Vector2 toggleMin, Vector2 toggleMax,
         bool hasAvatarRect, Vector2 avatarMin, Vector2 avatarMax,
         IReadOnlyList<Vector2>? rowMins = null, IReadOnlyList<Vector2>? rowMaxs = null)
+        => Resolve(panelOpen, panelVisible, hasPanelRect, mouse, chipMin, chipMax, hasChip,
+            panelMin, panelMax, hasToggleRect, toggleMin, toggleMax,
+            hasAvatarRect, avatarMin, avatarMax, rowMins, rowMaxs,
+            hasShapeToggleRect: false, shapeToggleMin: default, shapeToggleMax: default);
+
+    /// <summary>
+    /// The same resolution WITH the device-shape pill tabs' rect(s): tested after the toggle
+    /// switch and before the avatar (the tabs row sits under the switch, right-aligned — it
+    /// never overlaps either). A click there is swallowed like the panel, does not dismiss it,
+    /// and the shell switches shape.
+    /// </summary>
+    public static Target Resolve(bool panelOpen, bool panelVisible, bool hasPanelRect,
+        Vector2 mouse, Vector2 chipMin, Vector2 chipMax, bool hasChip,
+        Vector2 panelMin, Vector2 panelMax,
+        bool hasToggleRect, Vector2 toggleMin, Vector2 toggleMax,
+        bool hasAvatarRect, Vector2 avatarMin, Vector2 avatarMax,
+        IReadOnlyList<Vector2>? rowMins, IReadOnlyList<Vector2>? rowMaxs,
+        bool hasShapeToggleRect, Vector2 shapeToggleMin, Vector2 shapeToggleMax)
     {
         var hasRows = rowMins is { Count: > 0 } && rowMaxs is { Count: > 0 };
         return ResolveCore(panelOpen, panelVisible, hasPanelRect, mouse, chipMin, chipMax, hasChip,
             panelMin, panelMax, hasToggleRect, toggleMin, toggleMax,
-            hasAvatarRect, avatarMin, avatarMax, hasRows, rowMins, rowMaxs);
+            hasAvatarRect, avatarMin, avatarMax, hasRows, rowMins, rowMaxs,
+            hasShapeToggleRect, shapeToggleMin, shapeToggleMax);
     }
 
     private static Target ResolveCore(bool panelOpen, bool panelVisible, bool hasPanelRect,
@@ -116,7 +139,8 @@ public static class NotifyPanelHit
         Vector2 panelMin, Vector2 panelMax,
         bool hasToggleRect, Vector2 toggleMin, Vector2 toggleMax,
         bool hasAvatarRect, Vector2 avatarMin, Vector2 avatarMax,
-        bool hasRows, IReadOnlyList<Vector2>? rowMins, IReadOnlyList<Vector2>? rowMaxs)
+        bool hasRows, IReadOnlyList<Vector2>? rowMins, IReadOnlyList<Vector2>? rowMaxs,
+        bool hasShapeToggleRect = false, Vector2 shapeToggleMin = default, Vector2 shapeToggleMax = default)
     {
         if (hasChip && InRect(mouse, chipMin, chipMax))
             return Target.Chip;
@@ -125,6 +149,8 @@ public static class NotifyPanelHit
         {
             if (hasToggleRect && InRect(mouse, toggleMin, toggleMax))
                 return Target.Toggle;
+            if (hasShapeToggleRect && InRect(mouse, shapeToggleMin, shapeToggleMax))
+                return Target.ShapeToggle;
             if (hasAvatarRect && InRect(mouse, avatarMin, avatarMax))
                 return Target.Avatar;
             if (hasRows && rowMins is not null && rowMaxs is not null
@@ -163,7 +189,7 @@ public static class NotifyPanelHit
     /// normal click-through the app has always got from the strip around the notification bar).
     /// </summary>
     public static bool SwallowsClick(Target target)
-        => target is Target.Panel or Target.Toggle or Target.Avatar or Target.Row;
+        => target is Target.Panel or Target.Toggle or Target.Avatar or Target.Row or Target.ShapeToggle;
 
     /// <summary>
     /// True when a click on the open panel must dismiss it: the panel itself (and nothing
