@@ -1313,18 +1313,19 @@ internal sealed class KupoScreen
             uint Fade(uint c) => ((uint)(int)Math.Clamp(((c >> 24) & 0xFFu) * enterAlpha, 0f, 255f) << 24) | (c & 0x00FFFFFFu);
             var dl = ImGui.GetWindowDrawList();
 
-            // Card surface uses the ProfileCard recipe exactly (drop shadow, then the theme's
-            // CardStyle branch — liquid 0.46 / glass 0.58 / otherwise opaque Surface) so every
-            // in-app modal sits at the profile card's opacity. Phone shape always gets the
-            // opaque branch: on the narrow layout the glass treatments read as washed-out over
-            // the app window and break the opaque-card rule the phone UI follows.
+            // Card surface uses the ProfileCard recipe (drop shadow, then the theme's
+            // CardStyle branch — liquid / glass / otherwise opaque Surface) so the in-app
+            // modal sits at the profile card's opacity. Translucent fills lifted toward
+            // readable for the modal: over a busy app window, the card-level alphas
+            // (liquid 0.46 / glass 0.58) wash out — the user-visible complaint
+            // "too transparent in tablet mode". Phone keeps the fully opaque branch.
             dl.AddRectFilled(mMin + new Vector2(0f, 6f * scale), mMax + new Vector2(0f, 6f * scale), Fade(ACol(new Vector4(0f, 0f, 0f, 1f), 0.47f)), radius);
             var theme = TabletChrome.Theme;
             var opaqueModal = TabletPanel.NarrowLayout;
             if (theme.IsLiquid && !opaqueModal)
             {
                 var surf = TabletChrome.Surface;
-                dl.AddRectFilled(mMin, mMax, Fade(ACol(surf, 0.46f)), radius);
+                dl.AddRectFilled(mMin, mMax, Fade(ACol(surf, 0.74f)), radius);
                 // Subtle dark inner bottom edge and brightened refracting border (no top-left highlight).
                 dl.AddRect(mMin + new Vector2(1f, 1f), mMax - new Vector2(1f, 1f), Fade(ACol(new Vector4(0f, 0f, 0f, 1f), 0.22f)), radius, ImDrawFlags.RoundCornersBottom, 1.5f * scale);
                 dl.AddRect(mMin, mMax, Fade(ACol(new Vector4(1f, 1f, 1f, 1f), 0.18f)), radius, ImDrawFlags.RoundCornersAll, 1f);
@@ -1332,7 +1333,7 @@ internal sealed class KupoScreen
             else if (theme.IsGlass && !opaqueModal)
             {
                 var surf = TabletChrome.Surface;
-                dl.AddRectFilled(mMin, mMax, Fade(ACol(surf, 0.58f)), radius);
+                dl.AddRectFilled(mMin, mMax, Fade(ACol(surf, 0.84f)), radius);
                 dl.AddRectFilledMultiColor(mMin, mMax,
                     Fade(ACol(new Vector4(1f, 1f, 1f, 1f), 0.12f)),
                     Fade(ACol(new Vector4(1f, 1f, 1f, 1f), 0.06f)),
