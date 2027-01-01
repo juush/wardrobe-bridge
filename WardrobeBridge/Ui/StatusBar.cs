@@ -63,6 +63,25 @@ internal sealed class StatusBar
     /// (lowercased). Empty/null falls back to "minimize" (the home screen).</summary>
     public static string? AppLabel { get; set; }
 
+    /// <summary>App id of the screen currently open in the tablet (""/null on the home
+    /// screen). The bar asks <see cref="AppHeaderRegistry"/> for this app's header actions and
+    /// draws them inline beside the app name.</summary>
+    public static string? AppId { get; set; }
+
+    /// <summary>True while the app window is animating (opening/closing): the header actions
+    /// are hidden then — they do not slide with the pill (reduced motion snaps, so they stay).</summary>
+    public static bool AppAnimating { get; set; }
+
+    /// <summary>The open app's state, handed to its <see cref="AppHeader.IAppHeaderProvider"/>
+    /// (the shell passes its own snapshot through).</summary>
+    public static object? AppHeaderState { get; set; }
+
+    /// <summary>The slots laid out by the last Draw (AppHeader.Slot, in the resolved action
+    /// order) — published for the shell's strip click handler, which runs BEFORE the bar in
+    /// the frame and must know a click is a header action's, not the strip's (a header click
+    /// must never also CloseApp). Empty when no actions were drawn.</summary>
+    public static IReadOnlyList<AppHeader.Slot> LastHeaderSlots { get; private set; } = Array.Empty<AppHeader.Slot>();
+
     public void Draw(Vector2 pos, float width, float scale, Vector2 boundsMin = default, Vector2 boundsMax = default)
     {
         // The panel's click-swallow flag (NotificationsProvider.ClicksSwallowedThisFrame) is set
@@ -123,6 +142,63 @@ internal sealed class StatusBar
                 CloseAppRequested?.Invoke();
             else
                 MinimizeRequested?.Invoke();
+        }
+
+        // App-header actions (Security/AppHeader.cs): the open app's actions, laid out IN LINE
+        // beside the centre pill — the app's name and its actions read as one strip. Each app
+        // registers an IAppHeaderProvider in AppHeaderRegistry; an app with none (or on the
+        // home screen) shows the name alone, exactly as before. The slots are published for
+        // the shell's strip-close handler (LastHeaderSlots) because that runs before the bar.
+        var actions = string.IsNullOrWhiteSpace(AppId)
+            ? AppHeader.NoActions
+            : AppHeaderRegistry.ActionsFor(AppId, new AppHeader.IAppHeaderState
+            {
+                AppId = AppId!,
+                Animating = AppAnimating,
+                State = AppHeaderState,
+            });
+        // Slots are only built while the strip is on screen: hidden while the app window
+        // animates (the pill does not slide with the app), and only the prefix that fits the
+        // bar is drawn/hit-tested (never an invisible tail stealing the app's clicks).
+        IReadOnlyList<AppHeader.Slot> headerSlots = Array.Empty<AppHeader.Slot>();
+        var headerVisible = 0;
+        if (actions.Count > 0 && !AppHeader.ActionsHidden(AppAnimating, false))
+        {
+            var textWidths = new float[actions.Count];
+            for (var i = 0; i < actions.Count; i++)
+                textWidths[i] = ImGui.CalcTextSize(actions[i].Text).X;
+            headerSlots = AppHeader.Layout(actions, textWidths, pos.Y, h, miniMax.X,
+                pillH, 14f * scale, 6f * scale);
+            headerVisible = AppHeader.FittingCount(headerSlots, pos.X + width - 6f * scale);
+        }
+        // Draw the visible action pills (after the centre pill: the strip reads left to right).
+        // Each is an own InvisibleButton whose click is fired by the routing block below.
+        var headerHitId = (string?)null;
+        for (var i = 0; i < headerVisible; i++)
+        {
+            var slot = headerSlots[i];
+            var action = slot.Action;
+            var w = slot.Width;
+            ImGui.SetCursorScreenPos(slot.Min);
+            if (ImGui.InvisibleButton("##status-header-" + action.Id, new Vector2(w, slot.Height)))
+                headerHitId = action.Id;
+            var hovered = ImGui.IsItemHovered();
+            if (!string.IsNullOrEmpty(action.Tooltip) && hovered)
+                ImGui.SetTooltip(action.Tooltip);
+
+            var fill = hovered ? TabletChrome.RowHover : TabletChrome.WithAlpha(TabletChrome.Surface, 0.72f);
+            dl.AddRectFilled(slot.Min, slot.Max, TabletChrome.GuiColor(fill), slot.Height * 0.5f);
+            var outline = action.Accent ? TabletChrome.Accent : TabletChrome.OutlineFor().Stroke;
+            dl.AddRect(slot.Min, slot.Max, TabletChrome.GuiColor(outline), slot.Height * 0.5f,
+                ImDrawFlags.RoundCornersAll, 1f * scale);
+            var text = action.Text;
+            if (!string.IsNullOrEmpty(text))
+            {
+                var actionTw = ImGui.CalcTextSize(text).X;
+                var textCol = action.Enabled ? (hovered ? TabletChrome.Text : TabletChrome.Body) : TabletChrome.Muted;
+                dl.AddText(new Vector2(slot.Min.X + (w - actionTw) * 0.5f, slot.Min.Y + (slot.Height - ImGui.GetTextLineHeight()) * 0.5f),
+                    TabletChrome.GuiColor(textCol), text);
+            }
         }
 
         // Right: chips from providers, laid out right-to-left.
@@ -199,20 +275,30 @@ internal sealed class StatusBar
             if (hasBounds) bubbleDl.PopClipRect();
         }
 
-        // Click routing for the panel (pure, tested: Security/NotifyPanelHit.cs). The panel is a
-        // foreground-draw-list overlay with NO ImGui window, so without an explicit hit test every
-        // click on it fell through to the tablet shell (its "outside the app window" strip called
-        // CloseApp) and to the app's widgets underneath. The decision is resolved here — the
-        // shell draws the app content BEFORE this bar — and broadcast on the provider, which the
-        // shell and the app/drawer handlers consult (ClickSwallowHeld / MouseOnPanel).
+        // Click routing: the notification panel's rules (pure, tested: Security/NotifyPanelHit.cs)
+        // COMPOSED with the header actions' (Security/AppHeader.cs -> HeaderClickRouting).
+        // The panel is a foreground-draw-list overlay with NO ImGui window, so without an
+        // explicit hit test every click on it fell through to the tablet shell (its "outside
+        // the app window" strip called CloseApp) and to the app's widgets underneath. The
+        // decision is resolved here — the shell draws the app content BEFORE this bar — and
+        // broadcast on the provider, which the shell and the app/drawer handlers consult
+        // (ClickSwallowHeld / MouseOnPanel).
+        //
+        // The composition (HeaderClickRouting.Resolve): a chip hit always toggles (it overlaps
+        // the panel header and the bar's right edge); an open, visible, laid-out panel swallows
+        // its rect; a click anywhere else while the panel is open dismisses the panel only —
+        // INCLUDING a click on a header action, which must dismiss the panel and NOT fire the
+        // action; otherwise a click on a visible header action belongs to the action (never
+        // swallowed, the bar's own); anything else is the app/shell's, exactly as before.
         var notify = NotificationsProvider.Instance;
         var mousePos = ImGui.GetIO().MousePos;
-        var clickTarget = NotifyPanelHit.Resolve(
+        var clickTarget = HeaderClickRouting.Resolve(
             panelOpen: notify.BubbleOpen,
             panelVisible: panelVisible,
             hasPanelRect: panelVisible, // the rect was only laid out by a visible panel
             mousePos, chipMin, chipMax, haveChip,
-            _bubbleMin, _bubbleMax);
+            _bubbleMin, _bubbleMax,
+            headerSlots, headerVisible);
 
         // Swallow: a click on the OPEN panel belongs to the panel alone — it dismisses the panel
         // and must reach nothing underneath (no CloseApp, no app widget, no drag, no profile
@@ -221,19 +307,45 @@ internal sealed class StatusBar
         // IsMouseClicked is what the shell's handlers check); a frame with no click clears it.
         if (ImGui.IsMouseClicked(ImGuiMouseButton.Left))
         {
-            notify.ClicksSwallowedThisFrame = NotifyPanelHit.SwallowsClick(clickTarget);
-            if (clickTarget == NotifyPanelHit.Target.Panel)
+            notify.ClicksSwallowedThisFrame = HeaderClickRouting.SwallowsClick(clickTarget);
+            if (clickTarget == HeaderClickRouting.Target.Panel)
                 notify.BubbleOpen = false; // swallowed + dismisses the panel
-            else if (clickTarget == NotifyPanelHit.Target.Outside)
+            else if (clickTarget == HeaderClickRouting.Target.Outside)
                 notify.BubbleOpen = false; // the panel's dismiss-on-outside-click, unchanged
+            else if (clickTarget == HeaderClickRouting.Target.Action && headerHitId is not null)
+            {
+                // The action the widget reported owns the click: fire it when enabled. The
+                // widget is the same rect the routing hit-tested, so a click on a disabled
+                // action is a no-op that still holds its zone (nothing falls through).
+                var action = FindHeaderAction(headerSlots, headerHitId);
+                if (action is { Enabled: true })
+                    action.Invoked?.Invoke();
+            }
             // Target.Chip: the chip's own InvisibleButton already toggled BubbleOpen above.
         }
-        else if (ImGui.IsMouseDown(ImGuiMouseButton.Left) && !NotifyPanelHit.SwallowsClick(clickTarget))
+        else if (ImGui.IsMouseDown(ImGuiMouseButton.Left) && !HeaderClickRouting.SwallowsClick(clickTarget))
         {
             // A held button that is not on the panel (the next reader is a handler later this
             // frame): never left claiming the swallow.
             notify.ClicksSwallowedThisFrame = false;
         }
+
+        // One-shot header requests: the app's provider may ask for an action to fire this frame
+        // (a keyboard shortcut or a click-through from the app's own chrome). Fired through the
+        // same routing as a click: only when no panel/outside dismiss owns the click and the
+        // action is enabled — a request while the panel is open must dismiss the panel, not fire.
+        var requested = AppHeaderRegistry.RequestedFor(AppId);
+        if (requested is { Enabled: true } && clickTarget is HeaderClickRouting.Target.Underneath or HeaderClickRouting.Target.Action)
+            requested.Invoked?.Invoke();
+    }
+
+    /// <summary>The action for a fired header widget id, or null (slots are in resolved order).</summary>
+    private static AppHeader.AppHeaderAction? FindHeaderAction(IReadOnlyList<AppHeader.Slot> slots, string id)
+    {
+        for (var i = 0; i < slots.Count; i++)
+            if (string.Equals(slots[i].Action.Id, id, StringComparison.Ordinal))
+                return slots[i].Action;
+        return null;
     }
 
     private float _bubbleT;

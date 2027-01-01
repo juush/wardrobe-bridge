@@ -84,6 +84,9 @@ public sealed class TabletPanel : IUiPanel
     private readonly Radio.RadioService? _radio;
     /// <summary>The conversations popped out into their own floating windows (one per peer).</summary>
     private readonly MessagePopout _popout = new();
+    /// <summary>The Messages app's status-bar header-action provider (the pilot); registered
+    /// with AppHeaderRegistry in the constructor.</summary>
+    private readonly MessagesHeaderProvider _messagesHeader;
 
     internal Configuration Config => _config;
     internal MessagesScreen Messages => _messages;
@@ -142,6 +145,18 @@ public sealed class TabletPanel : IUiPanel
         };
         // The status pill's "×" chip (shown only while an app is open) closes the app -> home.
         _statusBar.CloseAppRequested += CloseApp;
+        // Dynamic status bar pilot: the Messages app's header actions (Security/AppHeader.cs).
+        // The provider is app-agnostic from the bar's point of view — it asks the registry by
+        // the open app's id; this app's callbacks are the tablet's own methods.
+        _messagesHeader = new MessagesHeaderProvider(new MessagesHeaderProvider.Callbacks
+        {
+            Back = CloseApp,
+            NewMessage = () => _messages.OpenComposerOrNewChat(),
+            PopOut = () => { if (_messages.SelectedPeer is { } p) PopOut(p); },
+            PopIn = () => { if (_messages.SelectedPeer is { } p) PopIn(p); },
+            Close = CloseApp,
+        });
+        AppHeaderRegistry.Register(_messagesHeader);
         if (messenger is not null)
             messenger.IsPeerVisible = peer => _popout.IsVisible(peer, SelectedPeer);
         _profileCard = new ProfileCard(textures, log);
@@ -655,6 +670,7 @@ public sealed class TabletPanel : IUiPanel
                     if (!_closingApp && _appOpenT >= 1f
                         && !NotificationsProvider.Instance.ClickSwallowHeld
                         && !NotificationsProvider.Instance.MouseOnPanel(ImGui.GetIO().MousePos)
+                        && !OnStatusHeaderAction(ImGui.GetIO().MousePos)
                         && ImGui.IsMouseClicked(ImGuiMouseButton.Left))
                     {
                         var mouse = ImGui.GetIO().MousePos;
@@ -720,6 +736,27 @@ public sealed class TabletPanel : IUiPanel
                     : _screen == Screen.Messages ? "messages"
                     : _screen == Screen.Radio ? "radio"
                     : null;
+                // App-header actions (Security/AppHeader.cs): the open app's id selects its
+                // registered provider; while the app window is animating (opening/closing) the
+                // actions are hidden (the pill does not slide with them); the provider gets the
+                // app's live state (Messages pilot: selection / pop-out).
+                StatusBar.AppId =
+                    _screen == Screen.Folders || _screen == Screen.Mods || _screen == Screen.Detail ? "penumbra"
+                    : _screen == Screen.Settings ? "settings"
+                    : _screen == Screen.AetherLens ? "aetherlens"
+                    : _screen == Screen.Kupo ? "kupo"
+                    : _screen == Screen.Messages ? MessagingGate.AppId
+                    : _screen == Screen.Radio ? RadioGate.AppId
+                    : null;
+                StatusBar.AppAnimating = _closingApp || _appOpenT < 1f;
+                var selectedPeer = _screen == Screen.Messages ? _messages.SelectedPeer : null;
+                StatusBar.AppHeaderState = new MessagesHeaderProvider.State
+                {
+                    SelectedPeer = selectedPeer,
+                    PoppedOut = selectedPeer is not null && _popout.Shows(selectedPeer),
+                    CanMessage = _messenger is not null && _config.MessagingEnabled,
+                };
+                _messagesHeader.Current = (MessagesHeaderProvider.State)StatusBar.AppHeaderState;
                 // The status bar keeps its FIXED home at the screen's top-left inset — it must
                 // NOT ride on the app card's rect (contentPos is now the vertically centred
                 // card top; deriving the bar from it slid the clock down and the bundle looked
@@ -829,6 +866,31 @@ public sealed class TabletPanel : IUiPanel
         ResetColumns();
     }
 
+    /// <summary>
+    /// True when the point lies on a status-bar header action (the bar's published slot list,
+    /// Security/AppHeader.cs -> StatusBar.LastHeaderSlots). The bar draws LAST in the frame, so
+    /// the shell's own click handlers (which run before it) test the previous frame's slots —
+    /// the same one-frame-behind convention as NotificationsProvider.ClickSwallowHeld. Without
+    /// this a click on a header action pill would ALSO be a "click outside the app window"
+    /// strip click and close the app (a header click owns its pill, never the strip).
+    /// </summary>
+    private bool OnStatusHeaderAction(Vector2 mouse)
+    {
+        // Only while the bar's header strip is actually on screen (an app is open and the
+        // tablet is not minimised): a stale slot list from before a minimise must not guard
+        // the mini device's restore click.
+        if (_screen == Screen.Home || _config.TabletMinimized)
+            return false;
+        var slots = StatusBar.LastHeaderSlots;
+        for (var i = 0; i < slots.Count; i++)
+        {
+            var s = slots[i];
+            if (mouse.X >= s.Min.X && mouse.X <= s.Max.X && mouse.Y >= s.Min.Y && mouse.Y <= s.Max.Y)
+                return true;
+        }
+        return false;
+    }
+
     /// <summary>Dismisses the open app with the reverse of the open animation (it zooms back
     /// into its home tile) and then shows the home screen.</summary>
     private void CloseApp()
@@ -898,7 +960,7 @@ public sealed class TabletPanel : IUiPanel
             var hovered = mouse.X >= p.X && mouse.X <= p.X + w && mouse.Y >= p.Y && mouse.Y <= p.Y + h;
             var threshold = MiniDevice.DragThreshold * scale;
             if (ImGui.IsMouseClicked(ImGuiMouseButton.Left) && hovered && !NotificationsProvider.Instance.ClickSwallowHeld
-                && !NotificationsProvider.Instance.MouseOnPanel(mouse))
+                && !NotificationsProvider.Instance.MouseOnPanel(mouse) && !OnStatusHeaderAction(mouse))
             {
                 _miniPressActive = true;
                 _miniDragging = false;

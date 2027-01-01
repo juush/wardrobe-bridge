@@ -38,6 +38,19 @@ internal sealed class MessagesScreen
     /// shown again (after clicking its conversation row while it floats elsewhere).</summary>
     public Action<string>? PopInRequested { get; set; }
 
+    /// <summary>Opens the new-chat picker / focuses the composer — the status bar's "+" header
+    /// action (the pilot's contextual add). With a conversation open the composer takes the
+    /// caret; on the list-only view the friend picker toggles (same as the app's own "+" pill).</summary>
+    public void OpenComposerOrNewChat()
+    {
+        if (_peer is not null)
+        {
+            _refocusComposer = true;
+            return;
+        }
+        _showNewChat = !_showNewChat;
+    }
+
     /// <summary>Opens a conversation directly (popup click-through, new-chat creation).</summary>
     public void OpenConversation(string peer)
     {
