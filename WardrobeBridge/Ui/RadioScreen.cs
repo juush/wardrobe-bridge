@@ -52,7 +52,11 @@ internal sealed class RadioScreen
 
         var playT = RadioStateMachine.IsActive(_radio.State) ? 1f : 0f;
         // Short fade on the play pill's accent fill (reduced-motion: a fade only, no motion).
-        _playFillT += (playT - _playFillT) * MathF.Min(1f, ImGui.GetIO().DeltaTime / 0.18f);
+        // The global Reduced motion switch makes this a snap too: the fill is at its final
+        // colour the frame playback state changes.
+        _playFillT = WardrobeBridge.Security.ReducedMotionPolicy.Enabled
+            ? playT
+            : _playFillT + (playT - _playFillT) * MathF.Min(1f, ImGui.GetIO().DeltaTime / 0.18f);
 
         // ---- Station name + state line ----------------------------------------------------
         dl.AddText(new Vector2(x, y), Col(TextColor()), "Radio");

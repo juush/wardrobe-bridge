@@ -454,7 +454,11 @@ public sealed class TabletPanel : IUiPanel
         // tablet's bottom edge, attached below it.
         var target = _drawerDir is null ? 0f : 1f;
         var dt = ImGui.GetIO().DeltaTime;
-        _drawerT = Math.Clamp(_drawerT + Math.Sign(target - _drawerT) * Math.Min(dt * 8f, Math.Abs(target - _drawerT)), 0f, 1f);
+        // Reduced motion: the sheet is at its open/closed position in the same frame (a snap,
+        // no slide out from under the tablet's bottom edge).
+        _drawerT = ReducedMotion
+            ? target
+            : Math.Clamp(_drawerT + Math.Sign(target - _drawerT) * Math.Min(dt * 8f, Math.Abs(target - _drawerT)), 0f, 1f);
         if (_drawerT <= 0.001f && _drawerDir is null)
             _drawerClosingDir = null;
         var eased = 1f - (1f - _drawerT) * (1f - _drawerT); // ease-out
@@ -560,10 +564,13 @@ public sealed class TabletPanel : IUiPanel
             // uses its own. A custom theme pushed from the desktop app overrides all of them.
             // Advance the app-window animation (0 = at the tile, 1 = fully open). Closing runs the
             // open animation backwards, so an app shrinks back into its tile when dismissed.
+            // Reduced motion: the open/close zoom snaps — 0 -> 1 on the frame the app opens and
+            // 1 -> 0 on the frame it closes, so the card goes straight to its home tile / full
+            // rect with no eased intermediate (the closing hand-off still runs GoHome()).
             var dtApp = ImGui.GetIO().DeltaTime;
             if (_closingApp)
             {
-                _appOpenT = MathF.Max(0f, _appOpenT - dtApp / 0.28f);
+                _appOpenT = ReducedMotion ? 0f : MathF.Max(0f, _appOpenT - dtApp / 0.28f);
                 if (_appOpenT <= 0f)
                 {
                     _closingApp = false;
@@ -571,7 +578,7 @@ public sealed class TabletPanel : IUiPanel
                 }
             }
             else if (_screen != Screen.Home && _appOpenT < 1f)
-                _appOpenT = MathF.Min(1f, _appOpenT + dtApp / 0.28f);
+                _appOpenT = ReducedMotion ? 1f : MathF.Min(1f, _appOpenT + dtApp / 0.28f);
 
             var theme = AppTheme.Custom ?? (_screen == Screen.Folders || _screen == Screen.Mods || _screen == Screen.Detail
                 ? AppTheme.Penumbra

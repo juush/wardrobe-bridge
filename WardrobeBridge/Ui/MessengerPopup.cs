@@ -1,5 +1,6 @@
 using Dalamud.Bindings.ImGui;
 using System.Numerics;
+using WardrobeBridge.Security;
 
 namespace WardrobeBridge.Ui;
 
@@ -50,7 +51,12 @@ internal sealed class MessengerPopup
 
         // Lifecycle: zoom in → hold → zoom out. Re-showing resets the clock.
         if (!_closing && age > LifeSeconds) _closing = true;
-        var zoomT = _closing ? Math.Clamp((age - LifeSeconds) / ZoomSeconds, 0f, 1f) : Math.Clamp(age / ZoomSeconds, 0f, 1f);
+        // Reduced motion: no zoom — the bubble is full size the moment it appears (zoomT = 1,
+        // so e = 1, no scale ramp) and vanishes on the frame the hold ends (the close branch
+        // below disposes it, zoomT = 1). The hold still lasts LifeSeconds so it can be read.
+        var zoomT = ReducedMotionPolicy.Enabled
+            ? 1f
+            : (_closing ? Math.Clamp((age - LifeSeconds) / ZoomSeconds, 0f, 1f) : Math.Clamp(age / ZoomSeconds, 0f, 1f));
         if (_closing && zoomT >= 1f)
         {
             Active = false;

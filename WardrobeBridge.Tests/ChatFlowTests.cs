@@ -103,6 +103,30 @@ public class ChatFlowTests
     }
 
     [Fact]
+    public void Reduced_motion_snaps_arrivals_into_place_with_no_slide_or_fade()
+    {
+        // The global Settings "Reduced motion" preference: a new arrival is at its settled
+        // slot on the very first frame (offset exactly 0 — no birth slide from the composer
+        // line) and is not Fresh (no arrival fade ramp: the caller's alpha reads as opaque).
+        var f = new ChatFlow();
+        var ids = new[] { "a", "b" };
+        var heights = new[] { 60f, 60f };
+        var first = f.Step(ids, heights, 4f, 300f, 1f / 60f, reducedMotion: true);
+        Assert.Equal(0f, first[0], 3);
+        Assert.Equal(0f, first[1], 3);
+        Assert.All(f.Entries, e => Assert.False(e.Fresh));
+
+        // A later arrival into the open chat also lands exactly in place (the older element
+        // does not glide up to make room).
+        var second = f.Step(new[] { "a", "b", "c" }, new[] { 60f, 60f, 60f }, 4f, 300f, 1f / 60f, reducedMotion: true);
+        Assert.All(second, o => Assert.Equal(0f, o, 3));
+
+        // And the toggle is live per call: the same flow eases again when motion is allowed.
+        var eased = f.Step(new[] { "a", "b", "c", "d" }, new[] { 60f, 60f, 60f, 60f }, 4f, 300f, 1f / 60f, reducedMotion: false);
+        Assert.Contains(eased, o => MathF.Abs(o) > 0.5f);
+    }
+
+    [Fact]
     public void Frame_hitch_is_clamped_so_elements_cannot_teleport()
     {
         var f = new ChatFlow();

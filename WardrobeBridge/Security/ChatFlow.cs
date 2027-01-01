@@ -64,7 +64,12 @@ public sealed class ChatFlow
     /// <param name="viewportH">Chat viewport height (targets anchor to its bottom when the
     /// stack is shorter than it — the bottom-anchor rule).</param>
     /// <param name="dt">Frame delta in seconds (clamped to <see cref="MaxDt"/>).</param>
-    public float[] Step(IReadOnlyList<string> ids, IReadOnlyList<float> heights, float itemSpacing, float viewportH, float dt)
+    /// <param name="reducedMotion">The global Settings "Reduced motion" preference
+    /// (Security/ReducedMotionPolicy.Enabled). True: every element is at its settled slot the
+    /// same frame — new arrivals appear in place with no birth slide and no fade ramp (the
+    /// older messages do not glide up to make room), and the caller's alphas read as opaque
+    /// because Fresh is cleared on the arrival frame.</param>
+    public float[] Step(IReadOnlyList<string> ids, IReadOnlyList<float> heights, float itemSpacing, float viewportH, float dt, bool reducedMotion = false)
     {
         var n = Math.Min(ids.Count, heights.Count);
         var take = Math.Min(n, MaxMessages);
@@ -172,11 +177,12 @@ public sealed class ChatFlow
         // it below the fold (clipped); that is still the correct birth point.
         var stackBottom = y - itemSpacing;
 
-        if (wholesale)
+        if (wholesale || reducedMotion)
             foreach (var e in _entries)
             {
                 e.Current = e.Target;
                 e.Fresh = false; // snapped, not slid: no arrival fade
+                e.BirthDrop = 0f;
             }
         else
         {

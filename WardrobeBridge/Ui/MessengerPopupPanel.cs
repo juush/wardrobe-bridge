@@ -105,7 +105,12 @@ internal sealed class MessengerPopupPanel : IUiPanel
         var age = (float)(now - _bornAt);
         if (!_closing && age > HoldSeconds) _closing = true;
 
-        var zoomT = (float)(_closing ? Math.Clamp((age - HoldSeconds) / ZoomSeconds, 0f, 1f) : Math.Clamp(age / ZoomSeconds, 0f, 1f));
+        // Reduced motion: no zoom — the bubble is full size the moment it appears (zoomT = 1,
+        // so e = 1, no scale ramp) and vanishes on the frame the hold ends (the close branch
+        // below disposes it, zoomT = 1). The hold still lasts HoldSeconds so it can be read.
+        var zoomT = ReducedMotionPolicy.Enabled
+            ? 1f
+            : (float)(_closing ? Math.Clamp((age - HoldSeconds) / ZoomSeconds, 0f, 1f) : Math.Clamp(age / ZoomSeconds, 0f, 1f));
         if (_closing && zoomT >= 1f)
         {
             _active = false;

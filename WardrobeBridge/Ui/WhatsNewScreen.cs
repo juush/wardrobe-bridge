@@ -183,9 +183,12 @@ internal sealed class WhatsNewScreen : IUiPanel
             var max = min + size;
             var radius = TabletChrome.Radius * scale;
             // Simple ~150 ms fade-in (reduced motion: at most a plain alpha ramp, no movement).
+            // The global Settings "Reduced motion" preference snaps the card in at full alpha.
             if (_shownAt < 0.0)
                 _shownAt = ImGui.GetTime();
-            var alpha = Math.Clamp((float)(ImGui.GetTime() - _shownAt) / FadeSeconds, 0f, 1f);
+            var alpha = Security.ReducedMotionPolicy.Enabled
+                ? 1f
+                : Math.Clamp((float)(ImGui.GetTime() - _shownAt) / FadeSeconds, 0f, 1f);
             // Every colour this card paints goes through here: theme token × caller alpha × the
             // card's fade. No literal colours (house rule), no global theme mutation.
             uint Fade(Vector4 c, float fade, float mul = 1f)

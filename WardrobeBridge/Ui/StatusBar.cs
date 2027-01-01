@@ -333,7 +333,11 @@ internal sealed class StatusBar
         // so it paints above child-window content; clipped to the device screen bounds.
         var target = NotificationsProvider.Instance.BubbleOpen ? 1f : 0f;
         var dt = ImGui.GetIO().DeltaTime;
-        if (_bubbleT < target) _bubbleT = Math.Min(target, _bubbleT + dt / 0.38f);
+        // Reduced motion: the panel is docked (or gone) in the same frame — a snap, never a slide
+        // in from the right edge; its alpha curve lands on 1 with it.
+        if (ReducedMotion)
+            _bubbleT = target;
+        else if (_bubbleT < target) _bubbleT = Math.Min(target, _bubbleT + dt / 0.38f);
         else if (_bubbleT > target) _bubbleT = Math.Max(target, _bubbleT - dt / 0.38f);
         var panelVisible = _bubbleT > 0.001f && haveChip;
         // Export the visibility for the shell's frame-accurate geometry hit test (MouseOnPanel).

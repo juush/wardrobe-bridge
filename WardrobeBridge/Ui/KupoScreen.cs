@@ -317,13 +317,13 @@ internal sealed class KupoScreen
     private static uint Col(Vector4 c) => TabletChrome.GuiColor(c);
     private static uint ACol(Vector4 c, float alpha) => TabletChrome.GuiColor(TabletChrome.WithAlpha(c, alpha));
 
-    /// <summary>Advances a 0..1 timer toward its target, linear in time (the caller applies t²).</summary>
+    /// <summary>Advances a 0..1 timer toward its target, linear in time (the caller applies t²).
+    /// Honours the global "Reduced motion" preference (Security/ReducedMotionPolicy.Enabled):
+    /// when it is on the timer lands ON its target the same frame — a snap, never a slide —
+    /// so every eased transition in Kupo (underline, tab lift, compose bar, hover wash, FAB
+    /// press, send pill, modal entrance) snaps together.</summary>
     private static float Approach(float t, float target, float dt, float duration)
-    {
-        if (t < target) return MathF.Min(target, t + dt / duration);
-        if (t > target) return MathF.Max(target, t - dt / duration);
-        return t;
-    }
+        => ReducedMotionPolicy.Step(t, target, dt, duration, ReducedMotionPolicy.Enabled);
 
     /// <summary>The animation family's easing: t² on the way in (the only curve in this app).</summary>
     private static float EaseIn(float t)
@@ -862,10 +862,11 @@ internal sealed class KupoScreen
 
             // Expand animation for the just-posted post: its height grows from 0 so the older
             // posts below glide down to make room (slow, t²). Clip the row to its animated height.
+            // Reduced motion: the row is at its full height immediately (no glide, no clip ramp).
             var animT = 1f;
             if (post.Id == _glideId)
             {
-                _glideT = MathF.Min(1f, _glideT + dt / SlowSeconds);
+                _glideT = ReducedMotionPolicy.Step(_glideT, 1f, dt, SlowSeconds, ReducedMotionPolicy.Enabled);
                 animT = EaseIn(_glideT);
                 if (_glideT >= 1f) _glideId = null;
             }
