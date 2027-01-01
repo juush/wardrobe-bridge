@@ -234,15 +234,17 @@ internal static class TabletChrome
             // Static status bar: the app window shares the home branch's TOP offset so the bar's
             // top edge never moves between home and app-open. HORIZONTAL keeps the wider 12px
             // inset for screen-corner clearance, plus APP_WINDOW_MARGIN — the user wants a
-            // visibly smaller card so its themed outline never hugs the screen edges. The bar
-            // anchors to the screen rect, so this does not shift the clock/notifications.
-            // The bottom keeps a fixed 27px wallpaper gap.
-            // Phone-only: the phone screen is narrower, so the app card gets a slightly wider
-            // margin (3px less per side than the tablet) — the tablet keeps 10f. Phone bottom
-            // stays at 10: only the SIDES widen 3px per the request; the card's height is kept.
+            // visibly smaller card so its themed outline never hugs the screen edges.
+            // VERTICAL CENTRING: the card used to hang from just under the status bar with a
+            // fixed 37px bottom gap (top-heavy). It now sits EXACTLY centred on the screen —
+            // the gap above the card equals the gap below it — while keeping the same card
+            // size, so app layouts don't reflow. The card height is unchanged (available space
+            // under the status bar minus the old 27+10 bottom allowances).
             float appMarginX = TabletPanel.NarrowLayout ? 7f : 10f;
-            contentPos = screenMin + new System.Numerics.Vector2(12f + appMarginX, topInset + contentInset.Y);
-            contentSize = new System.Numerics.Vector2(screenSize.X - 24f - 2f * appMarginX, screenSize.Y - topInset - contentInset.Y - 27f - 10f);
+            var cardH = System.MathF.Max(50f, screenSize.Y - topInset - contentInset.Y - 27f - 10f);
+            var topGap = System.MathF.Max(0f, (screenSize.Y - cardH) * 0.5f);
+            contentPos = screenMin + new System.Numerics.Vector2(12f + appMarginX, topGap);
+            contentSize = new System.Numerics.Vector2(screenSize.X - 24f - 2f * appMarginX, cardH);
         }
         else
         {
