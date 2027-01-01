@@ -56,8 +56,15 @@ internal sealed class StatusBar
 
     public static float Height(float scale) => 30f * scale;
 
-    /// <summary>24-hour clock when true (default), 12-hour with AM/PM when false.</summary>
-    public static bool Use24Hour { get; set; } = true;
+    /// <summary>24-hour clock when true (default), 12-hour with AM/PM when false. Mirrors the
+    /// Settings toggle (<c>Configuration.TabletClock24Hour</c>) which TabletPanel publishes
+    /// every frame; the bar's own clock and every app's clock time read through the shared
+    /// <see cref="Security.ClockFormat"/> helper so the rule has a single source.</summary>
+    public static bool Use24Hour
+    {
+        get => Security.ClockFormat.Use24Hour;
+        set => Security.ClockFormat.Use24Hour = value;
+    }
 
     /// <summary>Name of the app currently open in the tablet, drawn in the centre pill
     /// (lowercased). Empty/null falls back to "minimize" (the home screen).</summary>
@@ -127,7 +134,7 @@ internal sealed class StatusBar
 
         // Left: time pill.
         var now = DateTime.Now;
-        var time = Security.MiniDevice.FormatClock(now, Use24Hour);
+        var time = Security.ClockFormat.FormatTime(now, Use24Hour);
         // Pills/chips scale: 25px tall (was 20) per user request — the bar's Height is 30*scale,
         // so the pills keep a 2.5px band of bar padding top and bottom.
         var pillH = 25f * scale;

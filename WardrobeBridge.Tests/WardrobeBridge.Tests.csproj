@@ -80,6 +80,8 @@
     <Compile Include="../WardrobeBridge/Security/TabletFontPolicy.cs" Link="TabletFontPolicy.cs" />
     <!-- Messages pilot header provider: pure action-list decisions (in-app back, pop-out glyph). Pure. -->
     <Compile Include="../WardrobeBridge/Ui/MessagesHeaderProvider.cs" Link="MessagesHeaderProvider.cs" />
+    <!-- Clock time formatting: single 12/24-hour rule shared by the bar, mini device and apps. Pure. -->
+    <Compile Include="../WardrobeBridge/Security/ClockFormat.cs" Link="ClockFormat.cs" />
   </ItemGroup>
 
 </Project>

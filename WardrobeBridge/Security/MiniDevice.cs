@@ -72,7 +72,9 @@ public static class MiniDevice
     }
 
     /// <summary>The clock readout for the mini screen, matching the status bar's format
-    /// ("H:mm" 24-hour, "h:mm tt" 12-hour).</summary>
+    /// ("H:mm" 24-hour, "h:mm tt" 12-hour). Delegates to the shared
+    /// <see cref="ClockFormat.FormatTime(System.DateTime, bool)"/> so every clock surface
+    /// follows the same rule.</summary>
     public static string FormatClock(System.DateTime now, bool use24Hour)
-        => use24Hour ? now.ToString("H:mm") : now.ToString("h:mm tt");
+        => ClockFormat.FormatTime(now, use24Hour);
 }
