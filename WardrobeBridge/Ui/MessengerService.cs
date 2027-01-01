@@ -28,7 +28,7 @@ internal sealed class MessengerService
     private readonly Func<bool> _messagingEnabled;
     private readonly ConversationStore _store;
     private readonly ChunkAssembler _assembler = new();
-    private readonly Dictionary<string, Conversation> _conversations = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Conversation> _conversations = new(StringComparer.OrdinalIgnoreCase);
     private readonly object _gate = new();
     private readonly object _saveGate = new();
 
@@ -208,7 +208,7 @@ internal sealed class MessengerService
             conv.Messages.Add(message);
             _store.Trim(conv);
             if (!outgoing && !system
-                && !string.Equals(ActivePeer, peer, StringComparison.Ordinal)
+                && !string.Equals(ActivePeer, peer, StringComparison.OrdinalIgnoreCase)
                 && IsPeerVisible?.Invoke(peer) != true)
                 conv.Unread++;
         }

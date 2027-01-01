@@ -876,7 +876,7 @@ internal sealed class MessagesScreen
             // slid away from clicks. Everything after this point must land the cursor back HERE.
             var cursorAfterRow = ImGui.GetCursorScreenPos();
             var hovered = ImGui.IsItemHovered();
-            var isActive = string.Equals(_peer, c.Peer, StringComparison.Ordinal);
+            var isActive = string.Equals(_peer, c.Peer, StringComparison.OrdinalIgnoreCase);
             var isPopped = IsPoppedOut?.Invoke(c.Peer) == true;
             // Selected rows take the accent wash; popped-out ones (never selected at the same
             // time — popping deselects) get a neutral fill so the two states read distinctly.
@@ -950,7 +950,7 @@ internal sealed class MessagesScreen
                     // Just remove the row from the list — history stays on disk and comes back
                     // when the user opens a chat with this peer again. If the hidden chat is the
                     // one open in the tablet, close that too so nothing dangles off-list.
-                    if (_peer == c.Peer)
+                    if (string.Equals(_peer, c.Peer, StringComparison.OrdinalIgnoreCase))
                         _peer = null;
                     _messenger!.Remove(c.Peer);
                 }

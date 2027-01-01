@@ -389,3 +389,45 @@ public class MessengerCodecTests
         Assert.Null(store.Load("Big@World"));
     }
 }
+
+// ---- case-insensitive conversation identity ---------------------------------------------
+
+public class MessengerCaseForkTests
+{
+    [Fact]
+    public void Store_filename_is_case_insensitive_so_disk_never_forks_a_conversation()
+    {
+        // Regression guard for the duplicate "Coy Fae" rows: the in-memory dictionary was
+        // ordinal and a lowercased sync key forked a second conversation. Disk was ALWAYS
+        // case-insensitive (FNV over the lowercased key) — this pins that property, and the
+        // in-memory fix (OrdinalIgnoreCase dictionary in MessengerService, an UI file that
+        // cannot link here) is verified by the plugin build.
+        Assert.Equal(ConversationStore.FileNameFor("Coy Fae@Coeurl"),
+                     ConversationStore.FileNameFor("coy fae@coeurl"));
+        Assert.Equal(ConversationStore.FileNameFor("MIXED@World"),
+                     ConversationStore.FileNameFor("mixed@world"));
+        // Different peers still map to different files.
+        Assert.NotEqual(ConversationStore.FileNameFor("Coy Fae@Coeurl"),
+                        ConversationStore.FileNameFor("Coy Fae@Gilgamesh"));
+    }
+
+    [Fact]
+    public void History_saved_under_one_casing_loads_under_another()
+    {
+        var d = Path.Combine(Path.GetTempPath(), "wb-msgcasefork-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            Directory.CreateDirectory(d);
+            var store = new ConversationStore(d);
+            var conv = new Conversation { Peer = "Coy Fae@Coeurl", Name = "Coy Fae" };
+            conv.Messages.Add(new ChatMessage { Id = "1", Body = "kept?" });
+            store.Save(conv);
+
+            var reloaded = store.Load("COY FAE@COEURL");
+            Assert.NotNull(reloaded);
+            Assert.Single(reloaded!.Messages);
+            Assert.Equal("kept?", reloaded.Messages[0].Body);
+        }
+        finally { Directory.Delete(d, true); }
+    }
+}
