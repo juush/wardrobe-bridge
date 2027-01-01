@@ -174,8 +174,9 @@ public class LinkChipTests
     [Fact]
     public void CardHeight_matches_the_draw_geometry()
     {
-        // pad + thumb row + row gap + button row (line + 0.6 pad) + pad, all scaled.
-        var expected = (8f + 6f) * 2f + MathF.Max(40f * 2f, 20f) + 0.6f * 8f * 2f + 20f + 8f * 2f;
+        // pad + title line + row gap + image row + row gap + button row (line + 0.6 pad) + pad
+        // = (2.6 pad + 2 gap)*scale + 2 lines + thumb, all scaled — the title sits on top now.
+        var expected = (2.6f * 8f + 2f * 6f) * 2f + 2f * 20f + 40f * 2f;
         Assert.Equal(expected, LinkChip.CardHeight(40f * 2f, 20f, 2f));
     }
 }

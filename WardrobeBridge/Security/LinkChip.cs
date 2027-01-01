@@ -67,12 +67,12 @@ public static class LinkChip
     /// queued for the app).</summary>
     public const string DownloadQueuedLabel = "Queued";
 
-    /// <summary>The embed card's total height for a thumbnail edge of <paramref name="thumb"/>
-    /// and a text line of <paramref name="lineH"/>: top pad + thumb row + row gap + button row
-    /// (text line + 0.6·pad) + bottom pad — the same arithmetic the draw uses, so the slot
-    /// measure and the drawn card agree.</summary>
+    /// <summary>The embed card's total height for an image row of <paramref name="thumb"/>
+    /// and a text line of <paramref name="lineH"/>: top pad + title line + row gap + image row
+    /// + row gap + button row (text line + 0.6·pad) + bottom pad — the same arithmetic the
+    /// draw uses, so the slot measure and the drawn card agree.</summary>
     public static float CardHeight(float thumb, float lineH, float scale)
-        => (CardPad + CardRowGap) * scale + MathF.Max(thumb, lineH) + 0.6f * CardPad * scale + lineH + CardPad * scale;
+        => (2.6f * CardPad + 2f * CardRowGap) * scale + 2f * lineH + thumb;
 
     /// <summary>The card's width inside <paramref name="bubbleMaxW"/>: the design width capped
     /// by the column (scaled).</summary>

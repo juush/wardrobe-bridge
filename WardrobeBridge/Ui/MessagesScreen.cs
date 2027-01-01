@@ -1583,26 +1583,33 @@ internal sealed class MessagesScreen
         dl.AddRectFilled(rMin, rMax, FadeCol(TabletChrome.GuiColor(bg), alpha), 8f * scale);
         dl.AddRect(rMin, rMax, FadeCol(TabletChrome.GuiColor(TabletChrome.WithAlpha(TabletChrome.Track, 1f)), alpha), 8f * scale);
 
-        // Thumbnail: contain-fit at the image's TRUE aspect ratio (a portrait screenshot
-        // letterboxes inside the square slot instead of stretching; a landscape one pillar-
-        // boxes). The slot stays square — slot measure parity depends on constant geometry —
-        // and the texture centers inside it. RemoteImages returns null until decoded:
-        // placeholder panel. Clicking it opens the fullscreen image preview (a TOP-LEVEL
-        // window — child-window draw lists are clip-rect'd to the app card and z-ordered
-        // under later chrome, which is why the preview used to peek out behind the window).
+        // Layout: TITLE line on top (the mod's name, full width, ellipsized), then the image
+        // (contain-fit at its true aspect ratio inside a constant-height row — width varies,
+        // height doesn't, so slot measure parity holds), then the Download button. Clicking
+        // the image opens the fullscreen preview (a TOP-LEVEL window — child-window draw
+        // lists are clip-rect'd to the app card and z-ordered under later chrome).
+        var lineH = ImGui.GetTextLineHeight();
         var cardH = rMax.Y - rMin.Y;
-        var thumbMin = new Vector2(rMin.X + cardPad, rMin.Y + cardPad);
+        var titleMin = new Vector2(rMin.X + cardPad, rMin.Y + cardPad);
+        var titleW = MathF.Max(0f, rMax.X - cardPad - titleMin.X);
+        var name = FitLabel(v.Label, titleW);
+        dl.AddText(titleMin, FadeCol(TabletChrome.GuiColor(dim ? TabletChrome.Muted : TabletChrome.Text), alpha), name);
+
+        var rowMin = new Vector2(rMin.X + cardPad, titleMin.Y + lineH + cardRowGap);
+        var rowH = cardH - cardPad * 2f - 2f * lineH - 2f * cardRowGap - 0.6f * cardPad;
         var tex = v.ImageUrl is { Length: > 0 } ? _cardImages.Get(v.ImageUrl) : null;
-        var size = cardH - cardPad * 2f - ImGui.GetFrameHeight() * 0.24f; // thumb shares the top row with the name
+        var size = MathF.Max(rowH, 0f);
         if (tex is not null && tex.Width > 0 && tex.Height > 0)
         {
-            var fit = MathF.Min(size / tex.Width, size / tex.Height);
+            // Contain-fit: fill the row's WIDTH (it is the full card interior), letterbox
+            // vertically inside the constant rowH.
+            var fit = MathF.Min((rMax.X - cardPad - rowMin.X) / tex.Width, rowH / tex.Height);
             var draw = new Vector2(tex.Width * fit, tex.Height * fit);
-            var imgMin = thumbMin + (new Vector2(size, size) - draw) * 0.5f;
+            var imgMin = rowMin + new Vector2((rMax.X - cardPad - rowMin.X - draw.X) * 0.5f, (rowH - draw.Y) * 0.5f);
             dl.AddImage(tex.Handle, imgMin, imgMin + draw);
-            // Preview button covers the whole square slot (the click target, not the ink).
-            ImGui.SetCursorScreenPos(thumbMin);
-            if (ImGui.InvisibleButton($"{MessageIdForId(v)}-{v.Index}##preview", new Vector2(size, size)))
+            // Preview button covers the whole image row (the click target, not the ink).
+            ImGui.SetCursorScreenPos(rowMin);
+            if (ImGui.InvisibleButton($"{MessageIdForId(v)}-{v.Index}##preview", new Vector2(rMax.X - cardPad - rowMin.X, size)))
             {
                 _previewImage = v.ImageUrl;
                 _previewCaption = v.Label;
@@ -1610,22 +1617,13 @@ internal sealed class MessagesScreen
         }
         else
         {
-            dl.AddRectFilled(thumbMin, thumbMin + new Vector2(size, size),
+            dl.AddRectFilled(rowMin, rowMin + new Vector2(rMax.X - cardPad - rowMin.X, size),
                 FadeCol(TabletChrome.GuiColor(TabletChrome.WithAlpha(TabletChrome.Muted, 0.25f)), alpha), 6f * scale);
         }
 
-        // Name (right of the thumb, top row), vertically centred on the thumb, ellipsized.
-        // Guaranteed inside the card: FitLabel ellipsizes, and the width is clamped to the
-        // card's right padding edge minus the row's own left offset.
-        var nameX = thumbMin.X + size + cardRowGap;
-        var nameW = MathF.Max(0f, rMax.X - cardPad - nameX);
-        var name = FitLabel(v.Label, nameW);
-        dl.AddText(new Vector2(nameX, thumbMin.Y + (size - ImGui.GetTextLineHeight()) * 0.5f),
-            FadeCol(TabletChrome.GuiColor(dim ? TabletChrome.Muted : TabletChrome.Text), alpha), name);
-
         // "Download with Wardrobe" button across the card's lower row.
-        var btnH = (rMax.Y - cardPad) - (thumbMin.Y + size + cardRowGap);
-        var btnMin = new Vector2(rMin.X + cardPad, thumbMin.Y + size + cardRowGap);
+        var btnH = (rMax.Y - cardPad) - (rowMin.Y + size + cardRowGap);
+        var btnMin = new Vector2(rMin.X + cardPad, rowMin.Y + size + cardRowGap);
         var btnMax = new Vector2(rMax.X - cardPad, btnMin.Y + MathF.Max(btnH, ImGui.GetTextLineHeight() + cardPad * 0.6f));
         var btnLabel = _queuedDownloads.Contains(v.Link.Url) ? LinkChip.DownloadQueuedLabel : LinkChip.DownloadLabel;
         ImGui.SetCursorScreenPos(btnMin);
@@ -1647,29 +1645,17 @@ internal sealed class MessagesScreen
             _slotEpoch.Clear();
         }
 
-        // Card body (upper region above the button) opens the page like a text chip does. The
-        // thumbnail has its own preview button ON TOP of this (submitted later in the same
-        // frame? no — earlier: the thumb button was submitted before, so the body button would
-        // steal its clicks). Submitted AFTER the thumb button, an overlapping InvisibleButton
-        // captures clicks in the overlap; so the body button is split around the thumb instead.
-        var bodyTop = rMin.Y;
-        var bodyBottom = thumbMin.Y + size + cardRowGap;
-        var thumbRight = thumbMin.X + size;
-        // Left slice (padding strip, usually zero-width) and right slice of the top row.
-        ImGui.SetCursorScreenPos(new Vector2(rMin.X, bodyTop));
-        if (rMin.X < thumbMin.X)
-            ImGui.InvisibleButton($"{MessageIdForId(v)}-{v.Index}##bodyL", new Vector2(thumbMin.X - rMin.X, bodyBottom - bodyTop));
-        ImGui.SetCursorScreenPos(new Vector2(thumbRight, bodyTop));
-        if (nameW > 0f)
+        // The title row is the open-page target (the natural affordance now that the name sits
+        // on top): clicking it queues the URL like a text chip does. The image has its own
+        // preview button, the button its own — the three rows never overlap.
+        ImGui.SetCursorScreenPos(titleMin);
+        if (titleW > 0f && ImGui.InvisibleButton($"{MessageIdForId(v)}-{v.Index}##title", new Vector2(titleW, lineH + cardRowGap * 0.4f)))
         {
-            if (ImGui.InvisibleButton($"{MessageIdForId(v)}-{v.Index}##bodyR", new Vector2(nameW, bodyBottom - bodyTop)))
+            PendingLinks.Enqueue(v.Link.Url);
+            if (_queuedLinks.Add(v.Link.Url))
             {
-                PendingLinks.Enqueue(v.Link.Url);
-                if (_queuedLinks.Add(v.Link.Url))
-                {
-                    _slotCache.Clear();
-                    _slotEpoch.Clear();
-                }
+                _slotCache.Clear();
+                _slotEpoch.Clear();
             }
         }
         ImGui.SetCursorScreenPos(rMax);
