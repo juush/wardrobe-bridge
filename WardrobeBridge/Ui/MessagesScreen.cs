@@ -54,6 +54,16 @@ internal sealed class MessagesScreen
             _friendPickerJustOpened = true;
     }
 
+    /// <summary>The paired conversation's header "Sync" pill toggles this menu (the block
+    /// rows + Unpair from <see cref="SyncMenu.ItemsFor"/>). Closing the conversation or the
+    /// picker closes it too.</summary>
+    public void ToggleSyncMenu()
+    {
+        _syncMenuOpen = !_syncMenuOpen;
+        if (_syncMenuOpen)
+            _showNewChat = false;
+    }
+
     /// <summary>
     /// The Messages app's IN-APP back (the status bar's "&lt;" header action): closes the open
     /// conversation and returns to the conversation list. On the list there is nothing to go
@@ -108,6 +118,7 @@ internal sealed class MessagesScreen
         _peer = null;
         _selectedRowCenterY = null;
         _showNewChat = false;
+        _syncMenuOpen = false;
         _emojiPickerOpen = false;
         return was;
     }
@@ -131,6 +142,9 @@ internal sealed class MessagesScreen
     private string _newPeer = string.Empty;
     private string _friendFilter = string.Empty;
     private bool _showNewChat;
+    /// <summary>The per-peer sync menu (block animations/sounds/everything, unpair) — open
+    /// only while a PAIRED conversation is on screen and its header "Sync" pill was clicked.</summary>
+    private bool _syncMenuOpen;
     /// <summary>One-frame latch: the picker was just opened, so its first draw forces a fresh
     /// friend-list read and does not treat the opening click as an outside click.</summary>
     private bool _friendPickerJustOpened;
@@ -533,6 +547,136 @@ internal sealed class MessagesScreen
         TabletChrome.RestoreStyleDepth(baseColors, baseVars, "MessagesScreen.FriendDropdown");
     }
 
+    /// <summary>
+    /// The per-peer sync menu for a PAIRED conversation: the block rows (animations / sounds /
+    /// everything) and Unpair, from <see cref="SyncMenu.ItemsFor"/>. Same overlay discipline
+    /// as the friend dropdown — its own transparent child host created after ##msgs-list so it
+    /// paints over the rows and owns the mouse — anchored top-right under the header "Sync"
+    /// pill. Outside-click or right-click closes; a click on a status-bar pill reaches the bar
+    /// (so the Sync pill itself can toggle the menu). Row clicks route through
+    /// <see cref="SyncMenu.AfterClick"/> into <see cref="MessengerService.Sync"/>; Unpair
+    /// revokes via a sync.cancel envelope.
+    /// </summary>
+    private void DrawSyncMenu(Vector2 pillP, float width, float listTop, float scale)
+    {
+        var peer = _peer!;
+        var state = _messenger!.Sync.StateOf(peer);
+        var blocks = _messenger!.Sync.BlocksFor(peer);
+        var rows = SyncMenu.ItemsFor(state, blocks);
+        if (rows is null)
+        {
+            _syncMenuOpen = false; // unpaired mid-open: nothing to show
+            return;
+        }
+        var pad = 8f * scale;
+        var rowH = ImGui.GetFrameHeight();
+        var panelW = MathF.Min(width - 4f * scale, 220f * scale);
+        var pillW = ImGui.GetFrameHeight() * PillShrink(scale) + 8f * scale;
+        var listLeft = pillP.X - width + pillW + 2f * scale;
+        var panelX = MathF.Max(pillP.X + pillW - panelW, listLeft);
+        var panelMin = new Vector2(panelX, listTop);
+        var headerH = ImGui.GetTextLineHeight() + 6f * scale;
+        var panelH = pad + headerH + rows.Count * (rowH + 2f * scale) + pad;
+        var panelMax = panelMin + new Vector2(panelW, panelH);
+
+        // Outside/right click closes (status-bar pill clicks are the bar's).
+        var mouse = ImGui.GetMousePos();
+        var insidePanel = mouse.X >= panelMin.X && mouse.X <= panelMax.X && mouse.Y >= panelMin.Y && mouse.Y <= panelMax.Y;
+        if (!insidePanel && !StatusBar.IsOnHeaderAction(mouse) && ImGui.IsMouseClicked(ImGuiMouseButton.Left))
+        {
+            _syncMenuOpen = false;
+            return;
+        }
+        if (ImGui.IsMouseClicked(ImGuiMouseButton.Right))
+        {
+            _syncMenuOpen = false;
+            return;
+        }
+
+        // Own transparent child host: paints above the list child and receives hover there.
+        var hostMargin = 2f * scale;
+        var hostMin = panelMin - new Vector2(hostMargin);
+        var hostMax = panelMax + new Vector2(hostMargin);
+        var hostFlags = ImGuiWindowFlags.NoBackground | ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse
+            | ImGuiWindowFlags.NoNav | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoSavedSettings;
+        var (baseColors, baseVars) = TabletChrome.StyleDepth();
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, Vector2.Zero);
+        var hostBegan = false;
+        try
+        {
+            ImGui.SetCursorScreenPos(hostMin);
+            hostBegan = true;
+            ImGui.BeginChild("##msgs-sync-host", hostMax - hostMin, false, hostFlags);
+            var dl = ImGui.GetWindowDrawList();
+
+            // Panel glass: the same outlined-solid recipe as the friend dropdown.
+            var outline = TabletChrome.OutlineFor();
+            dl.AddRectFilled(panelMin, panelMax, TabletChrome.GuiColor(TabletChrome.Surface), 10f * scale);
+            dl.AddRect(panelMin, panelMax, TabletChrome.GuiColor(TabletChrome.WithAlpha(outline.Stroke, 0.40f)), 10f * scale, ImDrawFlags.RoundCornersAll, 3f * scale);
+            dl.AddRect(panelMin, panelMax, TabletChrome.GuiColor(outline.Stroke), 10f * scale, ImDrawFlags.RoundCornersAll, 1.5f * scale);
+
+            // Header: "Block from them:".
+            ImGui.SetCursorScreenPos(new Vector2(panelMin.X + pad, panelMin.Y + pad));
+            ImGui.PushStyleColor(ImGuiCol.Text, TabletChrome.GuiColor(TabletChrome.Muted));
+            ImGui.TextUnformatted(SyncMenu.Title);
+            ImGui.PopStyleColor();
+
+            // Rows: checkbox squares + labels; dangerous row styled via the outline stroke.
+            var rowW = panelW - pad * 2f;
+            for (var i = 0; i < rows.Count; i++)
+            {
+                var r = rows[i];
+                var rp = new Vector2(panelMin.X + pad, panelMin.Y + pad + headerH + i * (rowH + 2f * scale));
+                ImGui.SetCursorScreenPos(rp);
+                ImGui.PushID("syncrow" + r.Id);
+                var hit = ImGui.InvisibleButton("##syncrow", new Vector2(rowW, rowH));
+                var hovered = ImGui.IsItemHovered();
+                dl.AddRectFilled(rp, rp + new Vector2(rowW, rowH),
+                    TabletChrome.GuiColor(hovered && !r.Disabled ? TabletChrome.RowHover : TabletChrome.WithAlpha(TabletChrome.Surface, 0f)), 6f * scale);
+                // Checkbox: track square + accent tick when checked; mute the whole row when
+                // disabled (the Everything state owns the flags).
+                var box = 10f * scale;
+                var boxMin = new Vector2(rp.X + 6f * scale, rp.Y + (rowH - box) * 0.5f);
+                var boxMax = boxMin + new Vector2(box, box);
+                var ink = r.Disabled ? TabletChrome.Muted : TabletChrome.Text;
+                dl.AddRect(boxMin, boxMax, TabletChrome.GuiColor(TabletChrome.WithAlpha(ink, 0.6f)), 3f * scale, ImDrawFlags.RoundCornersAll, 1.4f * scale);
+                if (r.Checked)
+                {
+                    dl.AddLine(new Vector2(boxMin.X + 2f * scale, boxMin.Y + box * 0.55f),
+                        new Vector2(boxMin.X + box * 0.38f, boxMax.Y - 2f * scale), TabletChrome.GuiColor(TabletChrome.Accent), 1.6f * scale);
+                    dl.AddLine(new Vector2(boxMin.X + box * 0.38f, boxMax.Y - 2f * scale),
+                        new Vector2(boxMax.X - 2f * scale, boxMin.Y + box * 0.22f), TabletChrome.GuiColor(TabletChrome.Accent), 1.6f * scale);
+                }
+                var lineH = ImGui.GetTextLineHeight();
+                dl.AddText(new Vector2(rp.X + box + 10f * scale, rp.Y + (rowH - lineH) * 0.5f),
+                    TabletChrome.GuiColor(r.Disabled ? TabletChrome.Muted : TabletChrome.Text), r.Label);
+                if (hit && !r.Disabled)
+                {
+                    if (r.Id == SyncMenu.IdUnpair)
+                    {
+                        var reply = _messenger!.Sync.LocalAction(peer, SyncPairs.Event.Revoke, approve: false);
+                        if (reply is not null)
+                            _messenger!.SendEnvelope(peer, reply);
+                        _syncMenuOpen = false;
+                    }
+                    else
+                    {
+                        var newBlocks = SyncMenu.AfterClick(blocks, r.Id);
+                        _messenger!.Sync.SetBlocks(peer, newBlocks);
+                    }
+                }
+                ImGui.PopID();
+            }
+        }
+        finally
+        {
+            if (hostBegan)
+                ImGui.EndChild();
+            ImGui.PopStyleVar();
+        }
+        TabletChrome.RestoreStyleDepth(baseColors, baseVars, "MessagesScreen.SyncMenu");
+    }
+
     /// <summary>The friend dropdown's contents: panel glass, filter box, friend rows and the manual
     /// "Name@World" row. Must be called inside the "##msgs-friend-host" child window so the panel,
     /// its widgets and its draw list all render above the conversation rows.</summary>
@@ -870,6 +1014,13 @@ internal sealed class MessagesScreen
         // submitted after the rows, so clicks stay with the panel.
         if (_showNewChat)
             DrawFriendDropdown(pillP, size.X, listY, scale);
+
+        // Sync menu (block rows + Unpair): same overlay discipline, anchored top-right under
+        // the status bar's "Sync" pill.
+        if (_syncMenuOpen && _peer is not null && SyncPrompt.OpensMenu(_messenger!.Sync.StateOf(_peer)))
+            DrawSyncMenu(pillP, size.X, listY, scale);
+        else
+            _syncMenuOpen = false;
     }
 
     /// <summary>Scale factor for the phone chat's header pills (back + pop out) and the text

@@ -172,6 +172,23 @@ public sealed class TabletPanel : IUiPanel
             NewMessage = () => _messages.ToggleFriendPicker(),
             PopOut = () => { if (_messages.SelectedPeer is { } p) PopOut(p); },
             PopIn = () => { if (_messages.SelectedPeer is { } p) PopIn(p); },
+            // Sync pills (pair-state affordance): the pill click routes the consent action
+            // through the inbox and the messenger's encoded path. Approve=true is implicit in
+            // the pill id (the provider passes it as the decision bit).
+            SyncState = peer => _messenger?.Sync.StateOf(peer) ?? SyncPairs.PairState.None,
+            SyncPill = (pillId, approve) =>
+            {
+                if (_messenger is null || _messages.SelectedPeer is not { } peer)
+                    return;
+                if (SyncPrompt.OpensMenu(_messenger.Sync.StateOf(peer)))
+                    return; // the paired pill opens the screen's block menu, not a transition
+                var evt = SyncPrompt.ClickEvent(_messenger.Sync.StateOf(peer), pillId);
+                if (evt is null)
+                    return;
+                var reply = _messenger.Sync.LocalAction(peer, evt.Value, approve);
+                if (reply is not null)
+                    _messenger.SendEnvelope(peer, reply);
+            },
         });
         AppHeaderRegistry.Register(_messagesHeader);
         if (messenger is not null)
