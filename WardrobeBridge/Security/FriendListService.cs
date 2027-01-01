@@ -17,7 +17,10 @@ namespace WardrobeBridge.Security;
 /// </summary>
 public sealed class FriendListService
 {
-    public const int CacheSeconds = 60;
+    /// <summary>Cache window for the friend list read (~10 minutes): reads happen while the
+    /// Messages screen draws (cheap, in-process array reads on the draw thread), so by the time
+    /// the picker opens the cache is nearly always fresh and no per-open game-API hit happens.</summary>
+    public const int CacheSeconds = 600;
 
     /// <summary>One cached friend: lowercase 'Name@World' key, display name, online flag.</summary>
     public sealed record FriendEntry(string Key, string Name, string World, bool Online);

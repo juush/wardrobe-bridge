@@ -143,6 +143,10 @@ internal sealed class MessagesScreen
     public void Draw(Vector2 contentPos, Vector2 contentSize, float scale)
     {
         PumpGifDownloads();
+        // Keep the friend cache warm while the Messages screen is open: Get() refreshes at most
+        // once per FriendListService.CacheSeconds, so the picker always opens on near-fresh data
+        // instead of forcing a game read at open time.
+        _ = _friends.Get();
         if (_messenger is null)
         {
             DrawEmptyShell(contentPos, contentSize, scale, "Messenger is unavailable.");
@@ -335,7 +339,7 @@ internal sealed class MessagesScreen
     private void DrawFriendDropdownBody(Vector2 panelMin, Vector2 panelMax, float panelW, float panelH, float pad, float rowH,
         bool justOpened, float scale, ImDrawListPtr dl)
     {
-        var friends = FriendListService.Filter(justOpened ? _friends.Refresh() : _friends.Get(), _friendFilter);
+        var friends = FriendListService.Filter(_friends.Get(), _friendFilter);
         var manualRow = FriendListService.LooksLikeNameAtWorld(_friendFilter);
         var headerLineH = ImGui.GetTextLineHeight();
         var frameH = ImGui.GetFrameHeight();
