@@ -17,6 +17,8 @@
     <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2" />
     <!-- The WebP decoder itself uses ImageSharp; the tests drive it directly. -->
     <PackageReference Include="SixLabors.ImageSharp" Version="3.1.12" />
+    <!-- The radio frame reader drives NLayer's managed MP3 decoder (same package as the plugin). -->
+    <PackageReference Include="NLayer.NAudioSupport" Version="2.0.0" />
   </ItemGroup>
 
   <!-- Test the pure helpers without pulling in Dalamud / the plugin SDK. -->
@@ -51,6 +53,9 @@
     <!-- Radio pure logic: station constants, status parser, state machine, gates. -->
     <Compile Include="../WardrobeBridge/Security/RadioCore.cs" Link="RadioCore.cs" />
     <Compile Include="../WardrobeBridge/Security/RadioGate.cs" Link="RadioGate.cs" />
+    <!-- Radio stream lease + MP3 frame reader / PCM stream: no Dalamud (NLayer only). -->
+    <Compile Include="../WardrobeBridge/Security/RadioStreamLease.cs" Link="RadioStreamLease.cs" />
+    <Compile Include="../WardrobeBridge/Radio/RadioFrames.cs" Link="RadioFrames.cs" />
     <Compile Include="../WardrobeBridge/Security/MiniDevice.cs" Link="MiniDevice.cs" />
     <!-- Tablet remote images: WebP decode (ImageSharp) for post pictures and avatars. Pure. -->
     <Compile Include="../WardrobeBridge/Security/WebpDecoder.cs" Link="WebpDecoder.cs" />
