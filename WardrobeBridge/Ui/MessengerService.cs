@@ -35,6 +35,14 @@ internal sealed class MessengerService
     /// <summary>Outgoing wire chunks waiting to be typed into the chat box, in order.</summary>
     private readonly Queue<(string Peer, string Wire)> _outbox = new();
 
+    /// <summary>Sync-handshake inbox: pair rows + consent transitions, persisted under the
+    /// plugin config dir. Inbound sync envelopes dispatch here; local UI decisions enter
+    /// through <see cref="SendEnvelope"/> after <see cref="SyncInbox.LocalAction"/>.</summary>
+    private readonly SyncInbox _sync;
+
+    /// <summary>The sync-pair inbox (UI binds request/approve/block controls to it).</summary>
+    public SyncInbox Sync => _sync;
+
     /// <summary>Earliest time the next command may be sent (pacing for the game's tell throttle).</summary>
     private DateTime _nextSendAllowed = DateTime.MinValue;
 
@@ -60,6 +68,7 @@ internal sealed class MessengerService
         var root = Path.Combine(Plugin.PluginInterface.ConfigDirectory.FullName, "messages");
         _store = new ConversationStore(root);
         try { _store.Init(root); } catch (Exception e) { _log.Warning(e, "Atelier: could not create messaging directory"); }
+        _sync = new SyncInbox(Path.Combine(Plugin.PluginInterface.ConfigDirectory.FullName, "sync"));
         LoadAllIntoMemory();
 
         Plugin.ChatGui.ChatMessage += OnChatMessage;
@@ -229,8 +238,8 @@ internal sealed class MessengerService
 
         // Encoding is TODO (user-pinned backlog): when BOTH sides run the plugin, wire-encoding
         // messages would be worth restoring — it obfuscates the content from other chat readers
-        // (security) and carries emoji/length beyond one plain tell. Until a capability probe
-        // ("does the peer have Atelier?") exists, everything is sent plain.
+        // (security) and carries emoji/length beyond one plain tell. The sync handshake IS the
+        // capability probe: both sides speak envelopes once paired, but chat stays plain.
         var chunks = PlainChunks(glyphs);
         if (chunks.Count == 0)
             return false;
@@ -240,6 +249,31 @@ internal sealed class MessengerService
                 _outbox.Enqueue((peer, c));
         }
         AddMessage(peer, displayName, outgoing: true, body: glyphs);
+        return true;
+    }
+
+    /// <summary>
+    /// Sends ONE sync envelope to a peer over the ENCODED tell path (marker chunks): the
+    /// counterpart of plain <see cref="Send"/> for structured Wardrobe-to-Wardrobe signals.
+    /// Envelopes never appear in the conversation transcript — they are protocol, not chat —
+    /// but the reply-side handling may add a system line ("sync request from …") so the user
+    /// sees what happened. False when messaging is off, the player is not logged in, or the
+    /// envelope does not fit the codec's budget (it must; SyncEnvelope caps it far below).
+    /// </summary>
+    public bool SendEnvelope(string peer, string envelope)
+    {
+        if (!_messagingEnabled())
+            return false;
+        if (Plugin.Objects.LocalPlayer is null)
+            return false;
+        var chunks = MessageCodec.Encode(envelope);
+        if (chunks.Count == 0)
+            return false;
+        lock (_gate)
+        {
+            foreach (var c in chunks)
+                _outbox.Enqueue((peer, c.Wire));
+        }
         return true;
     }
 
@@ -348,7 +382,17 @@ internal sealed class MessengerService
                 // Marker packet: feed the assembler; only a complete message becomes a chat line.
                 var decoded = _assembler.Feed(peer, text);
                 if (decoded is not null)
-                    AddMessage(peer, name, outgoing, decoded);
+                {
+                    // Structured sync signals ride inside encoded tells. A parse-behind-envelope
+                    // goes to the handshake service, NOT the transcript; everything else falls
+                    // through as an ordinary (encoded) message. Outgoing envelopes are echoed
+                    // back by the game, but our own tell was already processed at send time, so
+                    // the echo hits the outgoing guard above and never reaches here.
+                    if (SyncEnvelope.TryParse(decoded, out var kind, out _))
+                        HandleSyncEnvelope(peer, name, outgoing, kind);
+                    else
+                        AddMessage(peer, name, outgoing, decoded);
+                }
                 return;
             }
 
@@ -358,6 +402,40 @@ internal sealed class MessengerService
         catch (Exception e)
         {
             _log.Warning(e, "Atelier: messenger chat hook failed");
+        }
+    }
+
+    /// <summary>
+    /// One parsed sync envelope arrived (inbound or our own outgoing echo — the outgoing echo
+    /// cannot happen because the send-side guard skips encoded outgoing lines before this).
+    /// Runs the pair-state transition, sends the machine's reply via the encoded path, and
+    /// surfaces only the human-meaningful moments as system lines in the conversation: an
+    /// incoming request, an approval pairing us, a denial and a revoke. Silent for stale or
+    /// hostile replays (the inbox decides).
+    /// </summary>
+    private void HandleSyncEnvelope(string peer, string name, bool outgoing, string kind)
+    {
+        // Outgoing echoes were already excluded upstream; treat everything here as inbound.
+        if (outgoing)
+            return;
+        var reply = _sync.OnEnvelope(peer, kind);
+        if (reply is not null)
+            SendEnvelope(peer, reply);
+        switch (kind)
+        {
+            case SyncEnvelope.KindSyncRequest:
+                AddMessage(peer, name, outgoing: false,
+                    body: "sent a sync request (answer it in the Messages header)", system: true);
+                break;
+            case SyncEnvelope.KindSyncApprove when _sync.StateOf(peer) == SyncPairs.PairState.Paired:
+                AddMessage(peer, name, outgoing: false, body: "approved the sync — you are paired", system: true);
+                break;
+            case SyncEnvelope.KindSyncDeny when _sync.StateOf(peer) == SyncPairs.PairState.None:
+                AddMessage(peer, name, outgoing: false, body: "declined the sync request", system: true);
+                break;
+            case SyncEnvelope.KindSyncCancel when _sync.StateOf(peer) == SyncPairs.PairState.None:
+                AddMessage(peer, name, outgoing: false, body: "revoked the sync pair", system: true);
+                break;
         }
     }
 
