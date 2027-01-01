@@ -74,20 +74,30 @@ internal sealed class MessagesScreen
         _messenger?.GetOrCreate(peer);
         _messenger?.MarkRead(peer);
         if (_messenger is not null) _messenger.ActivePeer = peer;
-        RequestBottomPin(peer);
+        RequestBottomPin(new BottomPinKey(ChatSurface.Tablet, peer));
     }
 
-    /// <summary>Arms a few frames of unconditional bottom pinning for <paramref name="peer"/>:
-    /// covers freshly (re)created chat children whose first SetScrollY may not stick (app
-    /// re-open, conversation switch, popout).</summary>
-    private void RequestBottomPin(string peer)
-    {
-        _forceBottomPeer = peer;
-        _forceBottomFrames = 4;
-    }
+    /// <summary>Which view of a conversation is being drawn. The tablet chat and a popped-out
+    /// float are two separate ImGui children over the SAME conversation and message store, so
+    /// their scroll state, their bottom-follow latch and their fresh-open pin must be separate
+    /// too (a shared latch made the float's pin overwrite the tablet's scroll each frame and
+    /// locked the float's wheel). Pure key, compared by value.</summary>
+    private enum ChatSurface { Tablet, Float }
 
-    private string? _forceBottomPeer;
-    private int _forceBottomFrames;
+    private readonly record struct BottomPinKey(ChatSurface Surface, string Peer);
+
+    /// <summary>Remaining forced-bottom frames per surface+peer: covers freshly (re)created chat
+    /// children whose first SetScrollY may not stick (app re-open, conversation switch,
+    /// popout). Consumed one per frame by DrawChatView, independent for each surface.</summary>
+    private readonly Dictionary<BottomPinKey, int> _forceBottomViews = new();
+
+    /// <summary>Arms the fresh-open pin for this surface+peer: a few frames of bottom pinning so
+    /// a newly created chat child settles at the newest message.</summary>
+    private void RequestBottomPin(BottomPinKey key) => _forceBottomViews[key] = Security.BottomPin.ArmFrames;
+
+    /// <summary>True when the surface+peer has an armed fresh-open pin (so its child must be
+    /// treated as freshly created even on a redraw).</summary>
+    private bool HasPin(BottomPinKey key) => _forceBottomViews.TryGetValue(key, out var f) && f > 0;
 
     /// <summary>Clears the selection so the in-tablet chat isn't shown twice while the same
     /// conversation floats in its own window. Returns the peer that was deselected, or null.</summary>
@@ -107,10 +117,12 @@ internal sealed class MessagesScreen
     public void DrawDetached(Vector2 pos, Vector2 size, float scale, string peer)
     {
         // Popout window: freshly created child every open. Arm only when the pin target
-        // changes — this draws every frame, so unconditional arming would pin forever.
-        if (_forceBottomPeer != peer)
-            RequestBottomPin(peer);
-        DrawChatView(pos, size, scale, peer);
+        // changes — this draws every frame, so unconditional arming would pin forever. The pin
+        // is now per SURFACE (tablet / float): the float's pin must never touch the tablet chat.
+        var key = new BottomPinKey(ChatSurface.Float, peer);
+        if (!_forceBottomViews.ContainsKey(key))
+            RequestBottomPin(key);
+        DrawChatView(pos, size, scale, peer, ChatSurface.Float);
     }
 
     private string _draft = string.Empty;
@@ -129,9 +141,14 @@ internal sealed class MessagesScreen
     /// accumulated dt) keeps the speed right even when the tablet chat and a popped-out window
     /// draw the same conversation.</summary>
     /// <summary>Per-conversation chat flow: per-message eased slide state (see ChatFlow) plus
-    /// the bottom-lock latch. The flow keys per peer; the latch lives beside it.</summary>
+    /// the bottom-lock latch. The flow keys per peer; the latch lives beside it, PER SURFACE
+    /// (tablet vs float) because the two draw the same conversation in separate scroll
+    /// children — a shared latch let one surface's pin overwrite the other's scroll.</summary>
     private readonly Dictionary<string, ChatFlow> _chatFlow = new();
-    private readonly Dictionary<string, bool> _stickLatch = new();
+    private readonly Dictionary<BottomPinKey, bool> _stickLatch = new();
+    /// <summary>The newest visible message id each surface+peer showed last frame: a CHANGED id
+    /// is a genuine arrival (re-arm the pin); the same id never re-arms.</summary>
+    private readonly Dictionary<BottomPinKey, string?> _lastSeenNewest = new();
 
     // Per-frame reuse for the chat flow's id/height vectors (grown on demand, never shrunk).
     private string[] _flowIds = Array.Empty<string>();
@@ -683,7 +700,7 @@ internal sealed class MessagesScreen
                     _peer = c.Peer;
                     _messenger!.MarkRead(c.Peer);
                     _messenger!.ActivePeer = c.Peer;
-                    RequestBottomPin(c.Peer);
+                    RequestBottomPin(new BottomPinKey(ChatSurface.Tablet, c.Peer));
                 }
             }
             ImGui.PopID();
@@ -875,7 +892,7 @@ internal sealed class MessagesScreen
 
         // No in-card "Pop out" pill: the status bar's header strip carries it now (the strip
         // only shows pop out/pop in while a conversation is open).
-        DrawChatView(pos, size, scale, peer, reserveHeader: showTitleRow);
+        DrawChatView(pos, size, scale, peer, ChatSurface.Tablet, reserveHeader: showTitleRow);
     }
 
     /// <summary>
@@ -884,7 +901,7 @@ internal sealed class MessagesScreen
     /// Used by the in-tablet chat and by the popped-out floating window so both look and behave
     /// the same. The caller draws its own frame/header around it.
     /// </summary>
-    private void DrawChatView(Vector2 pos, Vector2 size, float scale, string peer, bool reserveHeader = true)
+    private void DrawChatView(Vector2 pos, Vector2 size, float scale, string peer, ChatSurface surface, bool reserveHeader = true)
     {
         var conv = _messenger!.Get(peer);
         var dl = ImGui.GetWindowDrawList();
@@ -914,14 +931,26 @@ internal sealed class MessagesScreen
         // NoScrollbar (user directive): the chat history shows no rail/thumb; wheel scrolling and
         // the bottom-pin logic (which reads GetScrollY / GetScrollMaxY) are unaffected by the
         // hidden bar.
-        ImGui.BeginChild("##msgs-chat", new Vector2(size.X, messagesH), false, ImGuiWindowFlags.NoScrollbar);
+        // One chat child per SURFACE: the tablet chat and a float can show the same peer at the
+        // same time (a float over the tablet Messages app is unusual but possible), and ImGui
+        // children are id-scoped per window — keeping the ids distinct makes the intent explicit
+        // and guarantees the two surfaces never share scroll state.
+        ImGui.BeginChild(surface == ChatSurface.Float ? "##msgs-chat-float" : "##msgs-chat", new Vector2(size.X, messagesH), false, ImGuiWindowFlags.NoScrollbar);
         // Snapshot: the chat hook may append on the framework thread while we draw.
         var list = conv?.Messages.ToArray() ?? Array.Empty<ChatMessage>();
 
         // Chat flow: per-message eased slide state lives in ChatFlow (see below); here we only
-        // keep the bottom-lock latch per peer.
-        var stuck = _stickLatch.GetValueOrDefault(peer, true);
-        var forced = _forceBottomPeer == peer && _forceBottomFrames > 0;
+        // keep the bottom-lock latch per surface+peer. The latch and the fresh-open pin are
+        // SEPARATE per surface (tablet vs popped-out float): the two draw the same conversation
+        // in different children with different scroll state, and a shared latch/pin made one
+        // surface's pin overwrite the other's scroll every frame (the float's wheel was dead).
+        var key = new BottomPinKey(surface, peer);
+        var latch = _stickLatch.GetValueOrDefault(key, true);
+        // This frame's vertical wheel input: the pin may never fight a wheel-up
+        // (Security/BottomPin.cs holds the rules; pure and tested).
+        var wheel = ImGui.GetIO().MouseWheel;
+        var armed = HasPin(key) ? _forceBottomViews[key] : 0;
+        var pinned = Security.BottomPin.StickThisFrame(armed, latch, wheel);
         var chatDl = ImGui.GetWindowDrawList();
         var bubbleMaxW = size.X * 0.72f;
 
@@ -949,6 +978,24 @@ internal sealed class MessagesScreen
         // ItemSize adds ItemSpacing.Y before the next item); the trailing spacing after the
         // last Dummy does not count toward visible stack height.
         var stackFlowH = visCount > 0 ? heights.Sum() + itemSp * (visCount - 1) : 0f;
+
+        // ARRIVAL re-arm: a genuinely NEW message id re-arms the pin (and with it the follow)
+        // for this surface only. Keyed on the newest visible id so a steady-state redraw — the
+        // frame after frame of the same conversation — never re-arms, and the user's scroll is
+        // never fought (Security/BottomPin.ShouldArmOnArrival, pure/tested).
+        var newestId = visCount > 0 ? ids[visCount - 1] : null;
+        var seenKey = new BottomPinKey(surface, peer);
+        var lastSeen = _lastSeenNewest.GetValueOrDefault(seenKey);
+        if (Security.BottomPin.ShouldArmOnArrival(lastSeen, newestId))
+        {
+            _lastSeenNewest[seenKey] = newestId;
+            // First draw of a conversation (lastSeen null) is a fresh open: arm. A changed id is
+            // an arrival: arm. Either way the pin is a few frames, then the latch governs.
+            if (newestId is not null)
+                RequestBottomPin(key);
+            armed = HasPin(key) ? _forceBottomViews[key] : 0;
+            pinned = Security.BottomPin.StickThisFrame(armed, latch, wheel);
+        }
 
         // BOTTOM ANCHOR (top gap, not bottom): a scroll region lays content out from the TOP.
         // To make the stack sit flush on the composer, the free space must go ABOVE the first
@@ -979,17 +1026,24 @@ internal sealed class MessagesScreen
         // applied scroll is still against the PREVIOUS content size, so GetScrollY reads low
         // and a naive check would clear the latch — leaving the new message half below the
         // fold. The flow gives us the settled signal: non-zero max offset = mid-motion.
+        // The wheel rule lives in Security/BottomPin (pure, tested): a wheel-up always unlocks
+        // and outranks the pin, and a frame the user is scrolling never re-measures the latch.
+        // A wheel-up consumes any armed fresh-open pin: the user's scroll must never be
+        // overwritten on the next frame either (the pin exists only to settle a brand-new child,
+        // and the user has already shown they are scrolling history).
+        if (Security.BottomPin.WheelUp(wheel) && armed > 0)
+        {
+            _forceBottomViews.Remove(key);
+            armed = 0;
+            pinned = false;
+        }
         var maxOff = offsets.Length > 0 ? offsets.Max(MathF.Abs) : 0f;
         var grewThisFrame = flow.LastGrowStamp == Environment.TickCount64;
-        if (forced)
-            stuck = true;
-        else if (maxOff > 0.5f || grewThisFrame)
-        {
-            // Mid-motion or just grew: HOLD the latch as-is (trust it until settled).
-        }
-        else
-            stuck = ImGui.GetScrollY() >= ImGui.GetScrollMaxY() - 2f * scale;
-        _stickLatch[peer] = stuck;
+        var settled = maxOff <= 0.5f && !grewThisFrame;
+        var mayMeasure = Security.BottomPin.MeasureLatch(pinned, settled, wheel);
+        var nearBottom = mayMeasure && Security.BottomPin.NearBottom(ImGui.GetScrollY(), ImGui.GetScrollMaxY(), scale);
+        latch = Security.BottomPin.NextLatch(latch, mayMeasure, nearBottom, wheel);
+        _stickLatch[key] = latch;
 
         // Diagnostics ([anim]: gated at runtime by WARDROBE_DEBUG_ANIM=1, always compiled in):
         // proves whether arrivals fire, what the flow is doing, and how long easing takes.
@@ -1031,11 +1085,11 @@ internal sealed class MessagesScreen
         // target derived from the stale max can land one frame behind a content change.
         // Writing (stackFlowH + composerLift) - messagesH is the exact bottom-of-content
         // target for every frame; when the stack is shorter than the viewport it clamps to 0.
-        if (stuck)
+        if (pinned)
         {
             ImGui.SetScrollY(MathF.Max(0f, stackFlowH + composerLift - messagesH));
-            if (forced)
-                _forceBottomFrames--;
+            if (armed > 0)
+                _forceBottomViews[key] = armed - 1;
         }
         ImGui.EndChild();
         ImGui.PopStyleVar();

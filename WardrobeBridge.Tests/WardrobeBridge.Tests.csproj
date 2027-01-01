@@ -91,6 +91,9 @@
     <!-- Friend picker cache policy + friend filtering: TTL, empty-read retry, online-first order. Pure. -->
     <Compile Include="../WardrobeBridge/Security/FriendListCache.cs" Link="FriendListCache.cs" />
     <Compile Include="../WardrobeBridge/Security/MessengerTranscript.cs" Link="MessengerTranscript.cs" />
+    <!-- Chat bottom-follow rules: wheel-up outranks the pin, the latch re-measures only on
+         settled idle frames, and a pin re-arms only on a genuinely new message id. Pure. -->
+    <Compile Include="../WardrobeBridge/Security/BottomPin.cs" Link="BottomPin.cs" />
   </ItemGroup>
 
 </Project>
