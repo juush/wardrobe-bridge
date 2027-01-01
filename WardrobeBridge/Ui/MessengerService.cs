@@ -101,6 +101,21 @@ internal sealed class MessengerService
             return _conversations.TryGetValue(peer, out var c) ? c : null;
     }
 
+    /// <summary>Removes a conversation from memory AND deletes its persisted file (the list's
+    /// hover close button). False when the peer had no conversation. The popout must already be
+    /// closed for this peer (the UI closes it before calling) — a floating chat is a live view,
+    /// not storage.</summary>
+    public bool Remove(string peer)
+    {
+        lock (_gate)
+        {
+            if (!_conversations.Remove(peer))
+                return false;
+            try { _store.Delete(peer); } catch (Exception e) { _log.Warning(e, "Atelier: could not delete conversation file"); }
+            return true;
+        }
+    }
+
     /// <summary>Gets or creates the conversation for a peer key ("Name@World").</summary>
     public Conversation GetOrCreate(string peer, string? displayName = null)
     {

@@ -770,9 +770,39 @@ internal sealed class MessagesScreen
             else
             {
                 var last = c.Messages.Count == 0 ? "" : c.Messages[^1].Body;
-                if (last.Length > 30) last = last[..30] + "…";
+                if (last.Length > 20) last = last[..20] + "…";
                 last = last.Replace('\n', ' ');
                 rowDl.AddText(new Vector2(textX, p.Y + 28f * scale), TabletChrome.GuiColor(TabletChrome.Muted), last);
+            }
+
+            // Hover close button, bottom-left of the row (hover-only): removes the conversation
+            // from the list AND its persisted file. InvisibleButton keeps the row's own click
+            // target clean; the ✕ ink is muted and brightens on hover.
+            if (hovered)
+            {
+                var closeD = 16f * scale;
+                var cMin = new Vector2(p.X + 8f * scale, p.Y + rowH - closeD - 6f * scale);
+                ImGui.SetCursorScreenPos(cMin);
+                ImGui.PushID("##close");
+                if (ImGui.InvisibleButton("##convclose", new Vector2(closeD, closeD)))
+                {
+                    // Popping out a conversation being closed would leave a dangling floating
+                    // window; close-in first via the existing pop-in path when needed.
+                    if (IsPoppedOut?.Invoke(c.Peer) == true)
+                        PopInRequested?.Invoke(c.Peer);
+                    if (_peer == c.Peer)
+                        _peer = null;
+                    _messenger!.Remove(c.Peer);
+                }
+                var closeHover = ImGui.IsItemHovered();
+                var cx = cMin.X + closeD * 0.5f;
+                var cy = cMin.Y + closeD * 0.5f;
+                var arm = 4.5f * scale;
+                var ink = closeHover ? TabletChrome.Text : TabletChrome.Muted;
+                var col = TabletChrome.GuiColor(ink);
+                rowDl.AddLine(new Vector2(cx - arm, cy - arm), new Vector2(cx + arm, cy + arm), col, 1.4f * scale);
+                rowDl.AddLine(new Vector2(cx - arm, cy + arm), new Vector2(cx + arm, cy - arm), col, 1.4f * scale);
+                ImGui.PopID();
             }
 
             // Right rail: unread count only. The per-conversation clock stamp (last message's
