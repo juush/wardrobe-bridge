@@ -71,7 +71,9 @@ internal sealed class StatusBar
         // Left: time pill.
         var now = DateTime.Now;
         var time = Security.MiniDevice.FormatClock(now, Use24Hour);
-        var pillH = 20f * scale;
+        // Pills/chips scale: 25px tall (was 20) per user request — the bar's Height is 30*scale,
+        // so the pills keep a 2.5px band of bar padding top and bottom.
+        var pillH = 25f * scale;
         var pillPad = 10f * scale;
         var tw = ImGui.CalcTextSize(time).X;
         var pillW = tw + pillPad * 2f;
@@ -91,7 +93,7 @@ internal sealed class StatusBar
         var hasApp = !string.IsNullOrWhiteSpace(AppLabel);
         var miniLabel = hasApp ? AppLabel!.ToLowerInvariant() : "minimize";
         var miniTw = ImGui.CalcTextSize(miniLabel).X;
-        var miniH = 20f * scale;
+        var miniH = 25f * scale;
         var miniW = miniTw + 14f * scale;
         var miniMin = new Vector2(pos.X + (width - miniW) * 0.5f, pos.Y + (h - miniH) * 0.5f);
         var miniMax = miniMin + new Vector2(miniW, miniH);
@@ -125,7 +127,7 @@ internal sealed class StatusBar
         }
 
         var x = pos.X + width - 6f * scale;
-        var chipH = 20f * scale;
+        var chipH = 25f * scale;
         Vector2 chipMin = default, chipMax = default;
         var haveChip = false;
         if (items.Count > 0)
