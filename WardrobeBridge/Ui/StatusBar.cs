@@ -338,6 +338,10 @@ internal sealed class StatusBar
         var panelVisible = _bubbleT > 0.001f && haveChip;
         // Export the visibility for the shell's frame-accurate geometry hit test (MouseOnPanel).
         NotificationsProvider.Instance.SetPanelSlidIn(panelVisible);
+        // The switch rect is only valid while the panel is laid out this frame: clear it first
+        // (a hidden panel must leave no stale toggle rect for the routing to pick up).
+        _hasToggleRect = false;
+        NotificationsProvider.Instance.SetToggleRect(default, default, false);
         if (panelVisible)
         {
             var bubbleDl = ImGui.GetForegroundDrawList();
@@ -369,7 +373,8 @@ internal sealed class StatusBar
             hasPanelRect: panelVisible, // the rect was only laid out by a visible panel
             mousePos, chipMin, chipMax, haveChip,
             _bubbleMin, _bubbleMax,
-            headerSlots, headerVisible);
+            headerSlots, headerVisible,
+            _hasToggleRect, _toggleMin, _toggleMax);
 
         // Swallow: a click on the OPEN panel belongs to the panel alone — it dismisses the panel
         // and must reach nothing underneath (no CloseApp, no app widget, no drag, no profile
@@ -395,6 +400,8 @@ internal sealed class StatusBar
                 notify.BubbleOpen = false; // swallowed + dismisses the panel
             else if (clickTarget == HeaderClickRouting.Target.Outside)
                 notify.BubbleOpen = false; // the panel's dismiss-on-outside-click, unchanged
+            else if (clickTarget == HeaderClickRouting.Target.Toggle)
+                ToggleAlerts(); // swallowed like the panel, but the switch flips and the panel stays open
             // Target.Chip: the chip's own InvisibleButton already toggled BubbleOpen above.
             // Target.Action: armed — fired below when the pill reports the click completes.
         }
@@ -476,11 +483,47 @@ internal sealed class StatusBar
 
     private float _bubbleT;
     private Vector2 _bubbleMin, _bubbleMax;
+    /// <summary>The panel's "Alerts" switch hit rect this frame (NotifyPanelHit.ToggleRect), and
+    /// whether it was actually laid out (the panel is on screen). Published to the provider so
+    /// its OutsideCloseSafe/MouseOnPanel stay consistent, and fed into the click routing.</summary>
+    private Vector2 _toggleMin, _toggleMax;
+    private bool _hasToggleRect;
 
     /// <summary>True when the point lies on the panel (kept name; also used by the shell).</summary>
     private bool InBubble(Vector2 p)
     {
         return p.X >= _bubbleMin.X && p.X <= _bubbleMax.X && p.Y >= _bubbleMin.Y && p.Y <= _bubbleMax.Y;
+    }
+
+    /// <summary>Flips the panel's "Alerts" switch (the switch click handler — see the routing in
+    /// Draw / Security/NotifyPanelHit.cs -> Target.Toggle). The bar has no config of its own;
+    /// the provider raises AlertsChanged and the shell persists it.</summary>
+    private static void ToggleAlerts() => NotificationsProvider.Instance.ToggleAlerts();
+
+    /// <summary>
+    /// The panel header's "Alerts" switch: a pill (track + knob) with the label beside it,
+    /// themes from TabletChrome tokens only (accent when on, track when off). Draws on the
+    /// panel's own draw list; the click is handled by the bar's routing (the panel has no
+    /// ImGui window), so this only paints from the provider's AlertsEnabled state + hover.
+    /// </summary>
+    private static void DrawAlertsSwitch(ImDrawListPtr dl, NotificationsProvider notify, Vector2 pillMin,
+        float scale, float alpha, bool hovered)
+    {
+        var h = 16f * scale;
+        var w = h * 1.75f;
+        var max = pillMin + new Vector2(w, h);
+        var A = (uint)(int)Math.Clamp(alpha * 255f, 0f, 255f) << 24;
+        uint Col(Vector4 c) => (ImGui.ColorConvertFloat4ToU32(c) & 0x00FFFFFFu) | A;
+        var on = notify.AlertsEnabled;
+        var track = on ? TabletChrome.Accent : TabletChrome.Track;
+        if (hovered)
+            track = on
+                ? new Vector4(MathF.Min(1f, track.X * 1.15f), MathF.Min(1f, track.Y * 1.15f), MathF.Min(1f, track.Z * 1.15f), 1f)
+                : TabletChrome.RowHover;
+        dl.AddRectFilled(pillMin, max, Col(track), h * 0.5f);
+        var knobR = h * 0.5f - 2f * scale;
+        var knobX = on ? max.X - knobR - 2f * scale : pillMin.X + knobR + 2f * scale;
+        dl.AddCircleFilled(new Vector2(knobX, pillMin.Y + h * 0.5f), knobR, Col(TabletChrome.Text));
     }
 
     private void DrawNotificationsPanel(ImDrawListPtr dl, Vector2 chipMin, Vector2 chipMax, float width, float scale, float t, Vector2 boundsMin, Vector2 boundsMax, bool hasBounds)
@@ -518,13 +561,38 @@ internal sealed class StatusBar
         dl.AddRectFilled(min, max, bodyCol, 14f * scale, ImDrawFlags.RoundCornersLeft);
         dl.AddRect(min, max, Col(ImGui.ColorConvertFloat4ToU32(TabletChrome.OutlineFor().Stroke)), 14f * scale, ImDrawFlags.RoundCornersLeft, 1.5f * scale);
 
-        // Header: small title so the panel reads as a menu, then the notification rows.
+        // Header: title on the left, the signed-in user's picture top-right, then the "Alerts"
+        // switch row and the notification rows underneath.
         var textCol = Col(ImGui.ColorConvertFloat4ToU32(TabletChrome.Text));
         var mutedCol = Col(ImGui.ColorConvertFloat4ToU32(TabletChrome.Muted));
         var pad = 12f * scale;
         var y = min.Y + 10f * scale;
         dl.AddText(new Vector2(min.X + pad, y), mutedCol, "Notifications");
-        y += ImGui.GetTextLineHeight() + 8f * scale;
+
+        // Profile-picture bubble: a circle-clipped textured disc at the panel's top-right (the
+        // signed-in user's own picture, cached on disk by Ui/ProfileAvatar), falling back to a
+        // neutral initial disc from theme tokens while it loads / when unavailable.
+        var (avMin, avMax) = ProfileAvatarCache.BubbleRect(min, max, scale);
+        DrawProfileBubble(dl, avMin, avMax, scale, alpha);
+
+        // "Alerts" switch row directly under the title. Its pill + label rect is published for
+        // the click routing (Target.Toggle) — the panel is a draw-list overlay, so the bar owns
+        // the click; the row is only painted here.
+        var switchY = y + ImGui.GetTextLineHeight() + 8f * scale;
+        var label = NotifyAlerts.Label;
+        var labelW = ImGui.CalcTextSize(label).X;
+        var (tMin, tMax) = NotifyPanelHit.ToggleRect(min, switchY, scale, pad, labelW);
+        _toggleMin = tMin;
+        _toggleMax = tMax;
+        _hasToggleRect = true;
+        NotificationsProvider.Instance.SetToggleRect(tMin, tMax, true);
+        var hovered = ImGui.IsMouseHoveringRect(tMin, tMax);
+        DrawAlertsSwitch(dl, NotificationsProvider.Instance, tMin, scale, alpha, hovered);
+        var switchLh = ImGui.GetTextLineHeight();
+        dl.AddText(new Vector2(tMin.X + 16f * scale * 1.75f + 8f * scale, switchY + (16f * scale - switchLh) * 0.5f),
+            hovered ? textCol : mutedCol, label);
+        var rowTop = tMin.Y + 16f * scale + 10f * scale;
+        y = rowTop;
 
         // Rows spaced comfortably across the panel's full height (fixed 4-row capacity as before).
         var rowH = MathF.Max(30f * scale, (max.Y - y - 10f * scale) / 4f);
@@ -541,6 +609,44 @@ internal sealed class StatusBar
             dl.AddText(new Vector2(min.X + pad, y + 14f * scale), mutedCol, n.Text);
             y += rowH;
         }
+    }
+
+    /// <summary>
+    /// Draws the profile-picture bubble: a circular, cover-cropped textured image when
+    /// <see cref="ProfileAvatar.Texture"/> has the user's picture, otherwise a Track disc with
+    /// the display name's initial (theme tokens only). The avatar bytes are cached in the plugin
+    /// config folder; the worker is pumped here so the upload happens on the framework thread.
+    /// </summary>
+    private static void DrawProfileBubble(ImDrawListPtr dl, Vector2 avMin, Vector2 avMax, float scale, float alpha)
+    {
+        var d = avMax.X - avMin.X;
+        var centre = (avMin + avMax) * 0.5f;
+        var A = (uint)(int)Math.Clamp(alpha * 255f, 0f, 255f) << 24;
+        uint Col(uint rgb) => (rgb & 0x00FFFFFFu) | A;
+
+        ProfileAvatar.Pump();
+        ProfileAvatar.EnsureLoaded();
+        var tex = ProfileAvatar.Texture;
+        if (tex is not null && tex.Width > 0 && tex.Height > 0)
+        {
+            // Cover-fit crop to a square so the circle is always filled.
+            var aspect = (float)tex.Width / tex.Height;
+            var u0 = 0f; var u1 = 1f; var v0 = 0f; var v1 = 1f;
+            if (aspect > 1f) { u0 = (1f - 1f / aspect) * 0.5f; u1 = 1f - u0; }
+            else if (aspect < 1f) { v0 = (1f - aspect) * 0.5f; v1 = 1f - v0; }
+            dl.AddImageRounded(tex.Handle, avMin, avMax, new Vector2(u0, v0), new Vector2(u1, v1),
+                (0x00FFFFFFu | A), d * 0.5f);
+        }
+        else
+        {
+            var disc = Col(ImGui.ColorConvertFloat4ToU32(TabletChrome.Track));
+            dl.AddCircleFilled(centre, d * 0.5f, disc);
+            var initial = ProfileAvatarCache.Initial(ProfileAvatar.DisplayName);
+            var iw = ImGui.CalcTextSize(initial).X;
+            var lh = ImGui.GetTextLineHeight();
+            dl.AddText(centre - new Vector2(iw * 0.5f, lh * 0.5f), Col(ImGui.ColorConvertFloat4ToU32(TabletChrome.Text)), initial);
+        }
+        dl.AddCircle(centre, d * 0.5f, Col(ImGui.ColorConvertFloat4ToU32(TabletChrome.OutlineFor().Hairline)), 0, 1f * scale);
     }
 }
 
@@ -601,10 +707,24 @@ internal sealed class NotificationsProvider : IStatusProvider
     /// </summary>
     public bool OutsideCloseSafe(Vector2 mouse)
         => NotifyPanelHit.IsSafeFromOutsideClose(BubbleOpen, mouse, _dockedMin, _dockedMax,
-            _chipMin, _chipMax, _hasChip);
+            _chipMin, _chipMax, _hasChip, _hasToggle, _toggleMin, _toggleMax);
 
     private bool _panelSlidIn;
     private Vector2 _panelMin, _panelMax;
+    /// <summary>The panel's "Alerts" switch rect, published by StatusBar each frame it is laid
+    /// out (the provider hands it to OutsideCloseSafe so a switch click is never a close-strip
+    /// click). Cleared when the panel is off screen.</summary>
+    private Vector2 _toggleMin, _toggleMax;
+    private bool _hasToggle;
+
+    /// <summary>Publishes this frame's "Alerts" switch rect (or clears it with hasToggle=false
+    /// when the panel is not on screen).</summary>
+    public void SetToggleRect(Vector2 min, Vector2 max, bool hasToggle)
+    {
+        _toggleMin = min;
+        _toggleMax = max;
+        _hasToggle = hasToggle;
+    }
     /// <summary>The panel's DOCKED rect and the notifications chip rect, published by
     /// StatusBar.Draw each frame for <see cref="OutsideCloseSafe"/>.</summary>
     private Vector2 _dockedMin, _dockedMax, _chipMin, _chipMax;
@@ -675,16 +795,28 @@ internal sealed class NotificationsProvider : IStatusProvider
     /// — oldest first, ahead of anything newer — when alerts are switched back on.</summary>
     private readonly List<NotificationItem> _parked = new();
 
+    /// <summary>Raised after the panel's "Alerts" switch flips (the panel's own click path),
+    /// with the new value. The shell (TabletPanel) writes it to
+    /// <c>Configuration.NotificationsEnabled</c> and saves — the bar itself has no config.</summary>
+    public event Action<bool>? AlertsChanged;
+
     /// <summary>Applies a switch flip: turning alerts back on reveals the parked items.</summary>
     public void SetAlertsEnabled(bool enabled)
     {
+        var changed = AlertsEnabled != enabled;
         AlertsEnabled = enabled;
-        if (!enabled || _parked.Count == 0) return;
-        var revived = _parked.ToArray();
-        _parked.Clear();
-        for (var i = revived.Length - 1; i >= 0; i--)
-            Add(revived[i]);
+        if (enabled && _parked.Count > 0)
+        {
+            var revived = _parked.ToArray();
+            _parked.Clear();
+            for (var i = revived.Length - 1; i >= 0; i--)
+                Add(revived[i]);
+        }
+        if (changed) AlertsChanged?.Invoke(enabled);
     }
+
+    /// <summary>Flips the panel's "Alerts" switch (the switch click handler).</summary>
+    public void ToggleAlerts() => SetAlertsEnabled(!AlertsEnabled);
 
     public IEnumerable<StatusItem> GetItems()
     {

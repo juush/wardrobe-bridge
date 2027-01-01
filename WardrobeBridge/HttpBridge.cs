@@ -480,6 +480,10 @@ public sealed class HttpBridge : IDisposable
                     fields.Add(($"kupo_feed.{tab}", "avatar_url", item["avatar_url"]?.ToString()));
             }
         }
+        // The signed-in user's own picture: the /notify "user" object carries the avatar URL the
+        // notification panel's header bubble shows (Ui/ProfileAvatar).
+        if (json[ProfileAvatarCache.NotifyKey] is JObject userObj)
+            fields.Add((ProfileAvatarCache.NotifyKey, "avatar_url", userObj["avatar_url"]?.ToString()));
         var bad = UrlValidator.FirstInvalidNotifyUrl(Array.Empty<string>(), fields);
         if (bad is not null)
             return bad;
@@ -526,6 +530,15 @@ public sealed class HttpBridge : IDisposable
             }
             Ui.NotificationsProvider.Instance.Set(list);
             LogRing.Info($"Notify: notifications={list.Count}");
+        }
+        // The signed-in user's own profile: only the picture bubble's inputs (the display
+        // name + avatar URL the app already has for the account) — no new collection.
+        if (json[ProfileAvatarCache.NotifyKey] is JObject userObj)
+        {
+            var avatarUrl = userObj["avatar_url"]?.ToString() ?? "";
+            var displayName = userObj["display_name"]?.ToString() ?? "";
+            Ui.ProfileAvatar.Set(avatarUrl, displayName);
+            LogRing.Info($"Notify: user avatar={(avatarUrl.Length > 0 ? "set" : "none")}");
         }
         if (json["tablet_font"] is JObject fontObj)
         {
