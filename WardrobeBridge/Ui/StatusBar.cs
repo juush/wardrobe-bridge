@@ -732,16 +732,19 @@ internal sealed class StatusBar
         }
         y = shapeRowMax.Y + 8f * scale;
 
-        // Uniform rows: every row is the same fixed height (actor line + 2 wrapped text lines,
-        // NotifyRows.RowHeight) and rows stack from the top — a long notification wraps onto
-        // the next line (clamped with an ellipsis) instead of stretching the row or spilling
-        // out of the panel. Each row's rect is recorded for the click routing: a DM row (Peer
-        // set) opens that conversation in the tablet's Messages app; rows without a peer are
-        // inert.
+        // Uniform pill rows: every notification is a rounded card of the SAME fixed height
+        // (actor line + 2 wrapped text lines, NotifyRows.RowHeight) stacked from the top — a
+        // long notification wraps onto the next line (clamped with an ellipsis) instead of
+        // stretching the row or spilling out of the panel. The pill background separates each
+        // notification visually; the hover wash brightens it (all rows, since the click routing
+        // treats DM rows specially). Each row's rect is recorded for the click routing: a DM
+        // row (Peer set) opens that conversation in the tablet's Messages app; rows without a
+        // peer are inert.
         var textLh = ImGui.GetTextLineHeight();
         var rowH = NotifyRows.RowHeight(textLh, scale);
         var rowGap = NotifyRows.RowGap(scale);
-        var textWidth = (max.X - min.X) - pad * 2f;
+        var pillPad = 8f * scale;                       // inset between the panel edge and the pill
+        var textWidth = (max.X - min.X) - pad * 2f - pillPad * 2f;
         var shown = Math.Min(4, items.Length);
         _rowMins.Clear();
         _rowMaxs.Clear();
@@ -750,23 +753,26 @@ internal sealed class StatusBar
             dl.AddText(new Vector2(min.X + pad, y), mutedCol, "No notifications");
             return;
         }
+        var pillFill = Col(ImGui.ColorConvertFloat4ToU32(TabletChrome.Track));
+        var pillHover = Col(ImGui.ColorConvertFloat4ToU32(TabletChrome.RowHover));
+        var pillStroke = Col(ImGui.ColorConvertFloat4ToU32(TabletChrome.OutlineFor().Hairline));
         for (var i = 0; i < shown; i++)
         {
             var n = items[i];
-            var rowMin = new Vector2(min.X, y);
-            var rowMax = new Vector2(max.X, y + rowH);
+            var rowMin = new Vector2(min.X + pillPad, y);
+            var rowMax = new Vector2(max.X - pillPad, y + rowH);
             _rowMins.Add(rowMin);
             _rowMaxs.Add(rowMax);
-            if (n.Peer is { } peer && ImGui.IsMouseHoveringRect(rowMin, rowMax))
-            {
-                dl.AddRectFilled(rowMin, rowMax, Col(ImGui.ColorConvertFloat4ToU32(TabletChrome.RowHover)), 6f * scale, ImDrawFlags.RoundCornersAll);
-            }
+            var hovered = ImGui.IsMouseHoveringRect(rowMin, rowMax);
+            dl.AddRectFilled(rowMin, rowMax, hovered ? pillHover : pillFill, 8f * scale, ImDrawFlags.RoundCornersAll);
+            dl.AddRect(rowMin, rowMax, pillStroke, 8f * scale, ImDrawFlags.RoundCornersAll, 1f * scale);
+            var textX = rowMin.X + pillPad;
             // The actor line is a single line, clamped with an ellipsis when too long.
             var actor = NotifyRows.WrapClamped(n.Actor, textWidth, w => ImGui.CalcTextSize(w).X, 1);
-            dl.AddText(new Vector2(min.X + pad, y + 5f * scale), textCol, actor);
+            dl.AddText(new Vector2(textX, y + 5f * scale), textCol, actor);
             // The body wraps to at most two lines and clamps with an ellipsis.
             var body = NotifyRows.WrapClamped(n.Text, textWidth, w => ImGui.CalcTextSize(w).X, NotifyRows.MaxTextLines);
-            dl.AddText(new Vector2(min.X + pad, y + 5f * scale + textLh + 1f * scale), mutedCol, body);
+            dl.AddText(new Vector2(textX, y + 5f * scale + textLh + 1f * scale), mutedCol, body);
             y += rowH + rowGap;
         }
     }
