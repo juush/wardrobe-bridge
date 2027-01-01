@@ -150,7 +150,9 @@ public sealed class TabletPanel : IUiPanel
         // the open app's id; this app's callbacks are the tablet's own methods.
         _messagesHeader = new MessagesHeaderProvider(new MessagesHeaderProvider.Callbacks
         {
-            Back = CloseApp,
+            // IN-APP back (user directive): closes the open conversation / returns to the
+            // conversation list. NOT CloseApp — the app stays open.
+            Back = () => _messages.CloseConversationOrBack(),
             NewMessage = () => _messages.OpenComposerOrNewChat(),
             PopOut = () => { if (_messages.SelectedPeer is { } p) PopOut(p); },
             PopIn = () => { if (_messages.SelectedPeer is { } p) PopIn(p); },
@@ -757,6 +759,8 @@ public sealed class TabletPanel : IUiPanel
                     : null;
                 StatusBar.AppAnimating = _closingApp || _appOpenT < 1f;
                 StatusBar.ReducedMotion = ReducedMotion;
+                // Compact shape (phone): the header strip is narrow -> icon-only actions.
+                StatusBar.IconsOnly = _config.Shape == DeviceShape.Phone;
                 var selectedPeer = _screen == Screen.Messages ? _messages.SelectedPeer : null;
                 StatusBar.AppHeaderState = new MessagesHeaderProvider.State
                 {

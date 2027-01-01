@@ -82,6 +82,11 @@ internal sealed class StatusBar
     /// hide behind (<see cref="AppHeader.ActionsHidden"/>).</summary>
     public static bool ReducedMotion { get; set; }
 
+    /// <summary>True when the shell is in a compact shape (the phone device shape): the app's
+    /// header actions should render icon-only (a glyph, no word label) because the strip is
+    /// narrow. Fed from TabletPanel (NarrowLayout) into the provider state.</summary>
+    public static bool IconsOnly { get; set; }
+
     /// <summary>The slots laid out by the last Draw (AppHeader.Slot, in the resolved action
     /// order) — published for the shell's strip click handler, which runs BEFORE the bar in
     /// the frame and must know a click is a header action's, not the strip's (a header click
@@ -162,6 +167,7 @@ internal sealed class StatusBar
                 AppId = AppId!,
                 Animating = AppAnimating,
                 State = AppHeaderState,
+                IconsOnly = IconsOnly,
             });
         // Slots are only built while the strip is on screen: hidden while the app window
         // animates (the pill does not slide with the app), and only the prefix that fits the

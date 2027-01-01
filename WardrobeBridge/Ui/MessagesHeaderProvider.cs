@@ -4,8 +4,9 @@ namespace WardrobeBridge.Ui;
 
 /// <summary>
 /// The Messages app's header-action provider (the pilot of the dynamic status bar): the app's
-/// contextual actions appear IN LINE beside the app name in the top bar — back (to home), "+"
-/// (new message / focus the composer), pop-out toggle and close.
+/// contextual actions appear IN LINE beside the app name in the top bar — back (in-app: close
+/// the open conversation / return to the list), "+" (new message / focus the composer) and the
+/// pop-out toggle.
 ///
 /// Pure decision logic lives here (no ImGui): given the app's state snapshot the provider
 /// returns the same resolved, ordered action list the bar paints; the callbacks are wired in
@@ -17,8 +18,8 @@ internal sealed class MessagesHeaderProvider : AppHeader.IAppHeaderProvider
     public string AppId => MessagingGate.AppId;
 
     /// <summary>The app's state the bar passes through each frame (built by the tablet):
-    /// whether the app is animating (actions hidden), and the app's live state (conversation
-    /// selected, popped out, messenger available).</summary>
+    /// whether the app is animating (actions hidden), the app's live state (conversation
+    /// selected, popped out, messenger available) and the shell's compact-shape hint.</summary>
     public sealed class State
     {
         /// <summary>The peer whose chat is open in the tablet, or null (list-only view).</summary>
@@ -32,7 +33,8 @@ internal sealed class MessagesHeaderProvider : AppHeader.IAppHeaderProvider
     /// <summary>The tablet's callbacks for the pilot actions (wired once at construction).</summary>
     public sealed class Callbacks
     {
-        /// <summary>Back to the home screen / close the app.</summary>
+        /// <summary>IN-APP back: close the open conversation / return to the conversation
+        /// list. Never the shell's CloseApp — the app stays open.</summary>
         public Action? Back { get; init; }
         /// <summary>"+" — open the new-message picker, or focus the composer when a chat is open.</summary>
         public Action? NewMessage { get; init; }
@@ -59,12 +61,23 @@ internal sealed class MessagesHeaderProvider : AppHeader.IAppHeaderProvider
     /// conversation floats the same slot reads "Pop in" (accent, active) and pops back in.
     /// There is no close pill in the strip: the app still closes via the strip's outside-click
     /// and the centre pill.
+    ///
+    /// Semantics (user directive): "&lt;" is IN-APP back — with a conversation open it closes
+    /// that conversation (returns to the list); on the list it is unavailable, so it is
+    /// DISABLED (muted, layout stable: the slot keeps its place and the click is a no-op)
+    /// rather than hidden. The tooltip follows the state.
+    ///
+    /// Compact shape (user directive): when the shell passes IconsOnly (the phone shape) the
+    /// pop-out toggle is a caret glyph with no label — "^" to pop out (up out of the tablet) and
+    /// "v" to pop back in; tablet keeps the "Pop out"/"Pop in" words. Tooltips keep the words.
     /// </summary>
     public IReadOnlyList<AppHeader.AppHeaderAction>? GetActionList(AppHeader.IAppHeaderState state)
     {
         var st = state.State as State ?? Current;
         var selected = st.SelectedPeer;
         var popped = st.PoppedOut;
+        // Shape comes from the SHELL (IAppHeaderState.IconsOnly), never the app's own state.
+        var iconsOnly = state.IconsOnly;
 
         var actions = new List<AppHeader.AppHeaderAction>
         {
@@ -74,7 +87,11 @@ internal sealed class MessagesHeaderProvider : AppHeader.IAppHeaderProvider
                 Glyph = "<",
                 Kind = AppHeader.ActionKind.Primary,
                 Order = 10,
-                Tooltip = "Back to home",
+                // In-app back: with a conversation open it closes it (back to the list); on
+                // the list there is nothing to go back to, so the pill is disabled (muted,
+                // stable layout) and its click is a no-op.
+                Enabled = selected is not null,
+                Tooltip = selected is not null ? "Close conversation" : "Back to conversations",
                 Invoked = _callbacks.Back,
             },
             new()
@@ -96,7 +113,8 @@ internal sealed class MessagesHeaderProvider : AppHeader.IAppHeaderProvider
                 ? new AppHeader.AppHeaderAction
                 {
                     Id = "pop-in",
-                    Glyph = "Pop in",
+                    Glyph = iconsOnly ? "v" : "",
+                    Label = iconsOnly ? null : "Pop in",
                     Kind = AppHeader.ActionKind.Toggle,
                     Order = 30,
                     Tone = AppHeader.ActionTone.Emphasised,
@@ -106,7 +124,8 @@ internal sealed class MessagesHeaderProvider : AppHeader.IAppHeaderProvider
                 : new AppHeader.AppHeaderAction
                 {
                     Id = "pop-out",
-                    Glyph = "Pop out",
+                    Glyph = iconsOnly ? "^" : "",
+                    Label = iconsOnly ? null : "Pop out",
                     Kind = AppHeader.ActionKind.Toggle,
                     Order = 30,
                     Tooltip = "Open the chat in its own window",

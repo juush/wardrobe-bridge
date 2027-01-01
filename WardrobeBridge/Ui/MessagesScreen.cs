@@ -51,6 +51,20 @@ internal sealed class MessagesScreen
         _showNewChat = !_showNewChat;
     }
 
+    /// <summary>
+    /// The Messages app's IN-APP back (the status bar's "&lt;" header action): closes the open
+    /// conversation and returns to the conversation list. On the list there is nothing to go
+    /// back to, so it does nothing. Never closes the app — the shell's CloseApp is not
+    /// involved. Returns true when it actually navigated (a conversation was closed).
+    /// </summary>
+    public bool CloseConversationOrBack()
+    {
+        if (_peer is null)
+            return false;
+        Deselect();
+        return true;
+    }
+
     /// <summary>Opens a conversation directly (popup click-through, new-chat creation).</summary>
     public void OpenConversation(string peer)
     {

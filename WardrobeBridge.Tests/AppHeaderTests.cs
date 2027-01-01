@@ -129,6 +129,53 @@ public class AppHeaderTests
     }
 
     [Fact]
+    public void The_shell_state_carries_the_compact_shape_hint_as_a_plain_flag_defaulting_off()
+    {
+        // The provider never learns the device shape directly: the shell passes a plain
+        // IconsOnly flag on the per-frame state (phone shape -> icon-only pills), and it
+        // defaults to false so a shell that does not set it keeps the labelled tablet strip.
+        Assert.False(new AppHeader.IAppHeaderState { AppId = "messages" }.IconsOnly);
+        Assert.True(new AppHeader.IAppHeaderState { AppId = "messages", IconsOnly = true }.IconsOnly);
+        // Additive: the flag does not change the opaque per-app state or the animating flag.
+        var st = State("messages", animating: true, state: "opaque");
+        Assert.False(st.IconsOnly);
+        Assert.True(st.Animating);
+        Assert.Equal("opaque", st.State);
+    }
+
+    [Fact]
+    public void An_icon_only_action_pill_is_a_glyph_with_no_word_label()
+    {
+        // The phone shape's pop-out toggle: a caret glyph alone (no label) -> the pill is the
+        // minimum square (pillH wide), not the ~76-wide "Pop out" word pill.
+        var glyphOnly = A("pop-out", 30, glyph: "^", kind: AppHeader.ActionKind.Toggle);
+        Assert.Equal("^", glyphOnly.Text);
+        Assert.Null(glyphOnly.Label);
+        var slots = SlotsFor(AppHeader.Resolve(new[] { A(AppHeader.BackId, 10, glyph: "<"), A("new-message", 20, glyph: "+"), glyphOnly }));
+        var pop = slots.Single(s => s.Action.Id == "pop-out");
+        // Icon-only: the min pill (max(pillH, pad*2) — no label growth), NOT the word pill.
+        Assert.Equal(MathF.Max(PillH, PillPad * 2f), pop.Width, 3);
+        Assert.True(pop.Width < PillPad * 2f + 20f);
+        // A labelled word pill still grows past the minimum.
+        var word = A("pop-out", 30, label: "Pop out", kind: AppHeader.ActionKind.Toggle);
+        var wordSlots = SlotsFor(AppHeader.Resolve(new[] { word }), new[] { 48f });
+        Assert.Equal(48f + PillPad * 2f, wordSlots[0].Width, 3);
+    }
+
+    [Fact]
+    public void Back_and_close_are_distinct_ids_with_distinct_meanings()
+    {
+        // "back" is IN-APP back (left side, the app's own navigation); "close" is close-app.
+        // Both reserved constants exist and are not the same string; only back nominates the
+        // left side by default.
+        Assert.NotEqual(AppHeader.BackId, AppHeader.CloseId);
+        Assert.True(AppHeader.IsLeftSide("back"));
+        Assert.False(AppHeader.IsLeftSide("close"));
+        Assert.Equal("back", AppHeader.BackId);
+        Assert.Equal("close", AppHeader.CloseId);
+    }
+
+    [Fact]
     public void The_kind_enum_covers_the_slots_the_shell_reserves()
     {
         // back/primary, the options/menu slot, a state toggle, close — all four exist and the

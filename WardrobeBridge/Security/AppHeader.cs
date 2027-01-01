@@ -17,14 +17,19 @@ namespace WardrobeBridge.Security;
 /// </summary>
 public static class AppHeader
 {
-    /// <summary>The <see cref="AppHeaderAction.Id"/> the shell treats as "back to home".</summary>
+    /// <summary>The <see cref="AppHeaderAction.Id"/> the shell treats as the app's BACK action:
+    /// the left-side pill that means IN-APP back (close the open screen/conversation, return to
+    /// the app's selection) — NOT "close the app"/back-to-home (<see cref="CloseId"/> is that,
+    /// and the shell closes an app from the centre pill / strip outside-click). The id only
+    /// nominates the left slot; the provider's Invoked callback is the app's own navigation.</summary>
     public const string BackId = "back";
 
     /// <summary>The <see cref="AppHeaderAction.Id"/> the shell treats as the app's options/menu
     /// slot (a later migration); reserved so the shell can size it consistently.</summary>
     public const string OptionsId = "options";
 
-    /// <summary>The <see cref="AppHeaderAction.Id"/> the shell treats as "close the app".</summary>
+    /// <summary>The <see cref="AppHeaderAction.Id"/> the shell treats as "close the app"
+    /// (back to home). Distinct from <see cref="BackId"/>, which is IN-APP back.</summary>
     public const string CloseId = "close";
 
     /// <summary>
@@ -158,6 +163,11 @@ public static class AppHeader
         /// through; the provider reads it. Opaque here on purpose — one contract for every
         /// app.</summary>
         public object? State { get; init; }
+        /// <summary>True when the shell is in a COMPACT shape (the phone device shape): the
+        /// strip is narrow, so a provider should render icon-only pills (a glyph, no word label)
+        /// — the tooltip keeps the words. The shell sets this from the active shape; the
+        /// provider decides which of its actions it applies to.</summary>
+        public bool IconsOnly { get; init; }
     }
 
     /// <summary>
