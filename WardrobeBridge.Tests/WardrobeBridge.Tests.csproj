@@ -58,6 +58,8 @@
     <Compile Include="../WardrobeBridge/Security/ImageCrop.cs" Link="ImageCrop.cs" />
     <!-- Chat per-message flow animation: eased slide + echo-carry + eviction. Pure. -->
     <Compile Include="../WardrobeBridge/Security/ChatFlow.cs" Link="ChatFlow.cs" />
+    <!-- Home-feed tie-stable ordering: (createdAt desc, id desc) total key. Pure. -->
+    <Compile Include="../WardrobeBridge/Security/FeedOrder.cs" Link="FeedOrder.cs" />
   </ItemGroup>
 
 </Project>

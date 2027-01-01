@@ -43,7 +43,10 @@ internal static class AetherLensFeed
 
     public static void Set(IEnumerable<AetherLensPost> posts)
     {
-        lock (Gate) _posts = posts.ToArray();
+        // Tie-stable order (createdAt desc, id desc): the app sorts by created_at alone, so an
+        // equal-timestamp tie can arrive in a different order every poll and the cards would
+        // visibly trade places. See Security/FeedOrder.cs.
+        lock (Gate) _posts = FeedOrder.Ordered(posts, p => p.Id, p => p.CreatedAt);
     }
 
     public static void Clear()

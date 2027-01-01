@@ -40,11 +40,13 @@ internal static class KupoFeed
 
     public static void Set(KupoPost[] following, KupoPost[] community, KupoPost[] trending)
     {
+        // Tie-stable order (createdAt desc, id desc) per tab: see Security/FeedOrder.cs — the
+        // app's created_at-only sort lets equal-timestamp posts trade places between polls.
         lock (Gate)
         {
-            _following = following;
-            _community = community;
-            _trending = trending;
+            _following = FeedOrder.Ordered(following, p => p.Id, p => p.CreatedAt);
+            _community = FeedOrder.Ordered(community, p => p.Id, p => p.CreatedAt);
+            _trending = FeedOrder.Ordered(trending, p => p.Id, p => p.CreatedAt);
         }
     }
 
