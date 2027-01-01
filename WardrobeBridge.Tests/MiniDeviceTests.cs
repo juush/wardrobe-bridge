@@ -62,6 +62,50 @@ public class MiniDeviceTests
     }
 
     [Fact]
+    public void Tablet_mini_is_landscape_and_derived_from_the_same_fraction_as_the_phone_mini()
+    {
+        // The mini tablet keeps the same scale-down fraction the mini phone applies to the
+        // phone body (72/342 wide, 124/612 tall), so both minis read as the same class of object.
+        var tablet = MiniDevice.Size(DeviceShapeKind.Tablet);
+        Assert.True(tablet.X > tablet.Y, "tablet mini must be landscape");
+        Assert.InRange(tablet.X / DeviceLayout.TabletBase.X, 0.18f, 0.25f);
+        Assert.InRange(tablet.Y / DeviceLayout.TabletBase.Y, 0.18f, 0.25f);
+        // Close to the phone mini's fractions so the two shapes feel consistent.
+        Assert.InRange(tablet.X / DeviceLayout.TabletBase.X / (MiniDevice.Width / DeviceLayout.PhoneBase.X), 0.9f, 1.1f);
+        Assert.InRange(tablet.Y / DeviceLayout.TabletBase.Y / (MiniDevice.Height / DeviceLayout.PhoneBase.Y), 0.9f, 1.1f);
+    }
+
+    [Fact]
+    public void Mini_geometry_resolves_per_shape()
+    {
+        // Phone mini unchanged: portrait 72×124 with the legacy constants.
+        Assert.Equal(new Vector2(MiniDevice.Width, MiniDevice.Height), MiniDevice.Size(DeviceShapeKind.Phone));
+        Assert.Equal(MiniDevice.Radius, MiniDevice.RadiusFor(DeviceShapeKind.Phone), 3);
+        Assert.Equal(MiniDevice.Bezel, MiniDevice.BezelFor(DeviceShapeKind.Phone), 3);
+        Assert.Equal(MiniDevice.ScreenRadius, MiniDevice.ScreenRadiusFor(DeviceShapeKind.Phone), 3);
+        // Tablet mini: landscape body, own radius, shared 3-unit bezel.
+        var tablet = MiniDevice.Size(DeviceShapeKind.Tablet);
+        Assert.True(tablet.X > tablet.Y);
+        Assert.Equal(9f, MiniDevice.RadiusFor(DeviceShapeKind.Tablet), 3);
+        Assert.Equal(MiniDevice.Bezel, MiniDevice.BezelFor(DeviceShapeKind.Tablet), 3);
+        Assert.Equal(MiniDevice.RadiusFor(DeviceShapeKind.Tablet) - MiniDevice.Bezel, MiniDevice.ScreenRadiusFor(DeviceShapeKind.Tablet), 3);
+    }
+
+    [Fact]
+    public void Screen_radius_fits_inside_the_body_radius_per_shape()
+    {
+        foreach (var shape in new[] { DeviceShapeKind.Tablet, DeviceShapeKind.Phone })
+        {
+            Assert.True(MiniDevice.ScreenRadiusFor(shape) > 0f);
+            Assert.True(MiniDevice.ScreenRadiusFor(shape) < MiniDevice.RadiusFor(shape));
+            var body = MiniDevice.Size(shape);
+            var screen = MiniDevice.ScreenSize(shape);
+            Assert.Equal(body.X - MiniDevice.BezelFor(shape) * 2f, screen.X, 3);
+            Assert.Equal(body.Y - MiniDevice.BezelFor(shape) * 2f, screen.Y, 3);
+        }
+    }
+
+    [Fact]
     public void Clock_matches_the_status_bar_12_24_hour_formats()
     {
         var now = new System.DateTime(2026, 12, 31, 13, 45, 0);

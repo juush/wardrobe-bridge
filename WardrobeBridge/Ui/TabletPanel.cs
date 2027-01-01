@@ -218,9 +218,11 @@ public sealed class TabletPanel : IUiPanel
         return DeviceLayout.BaseSize(shape, TabletBaseSize);
     }
 
-    /// <summary>The mini device's body size (matches DrawMinimizedBar's `MiniDevice.Width/Height`
-    /// × scale), so a grow out of the minimised state starts exactly from the mini's rect.</summary>
-    private static Vector2 MiniSize(float scale) => new(MiniDevice.Width * scale, MiniDevice.Height * scale);
+    /// <summary>The mini device's body size for the ACTIVE device shape (matches
+    /// DrawMinimizedBar's body size × scale), so a grow out of the minimised state starts
+    /// exactly from the mini's rect.</summary>
+    private Vector2 MiniSize(float scale) =>
+        MiniDevice.Size(DeviceLayout.Of((int)_config.Shape)) * scale;
 
     /// <summary>The mini device's screen rect: where DrawMinimizedBar put (or would put) the
     /// mini body. Same anchor rule as DrawMinimizedBar: the saved TabletMiniX/Y when set, else
@@ -808,14 +810,18 @@ public sealed class TabletPanel : IUiPanel
         CloseDrawer();
     }
 
-    /// <summary>The collapsed tablet: a miniature phone-shaped device (bezel, wallpaper screen,
-    /// centred clock). A clean click anywhere on it restores the tablet; dragging moves it.</summary>
+    /// <summary>The collapsed tablet: a miniature DEVICE in the active shape (bezel, wallpaper
+    /// screen, centred clock) — a portrait mini-phone for the phone, a landscape mini-tablet for
+    /// the tablet. A clean click anywhere on it restores the tablet; dragging moves it.</summary>
     private void DrawMinimizedBar(float scale)
     {
-        var bodySize = new Vector2(MiniDevice.Width * scale, MiniDevice.Height * scale);
+        var miniShape = DeviceLayout.Of((int)_config.Shape);
+        var bodySize = MiniDevice.Size(miniShape) * scale;
         var w = bodySize.X;
         var h = bodySize.Y;
-        var radius = MiniDevice.Radius * scale;
+        var radius = MiniDevice.RadiusFor(miniShape) * scale;
+        var bezel = MiniDevice.BezelFor(miniShape) * scale;
+        var screenRadius = MiniDevice.ScreenRadiusFor(miniShape) * scale;
         EnsureWallpaper();
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, Vector2.Zero);
         ImGui.PushStyleVar(ImGuiStyleVar.WindowRounding, radius);
@@ -838,8 +844,6 @@ public sealed class TabletPanel : IUiPanel
         {
             var dl = ImGui.GetWindowDrawList();
             var p = ImGui.GetWindowPos();
-            var bezel = MiniDevice.Bezel * scale;
-            var screenRadius = MiniDevice.ScreenRadius * scale;
 
             // Device body: bezel ring, then the screen inset by the bezel.
             dl.AddRectFilled(p, p + bodySize, ImGui.ColorConvertFloat4ToU32(TabletChrome.BezelColor), radius, ImDrawFlags.RoundCornersAll);
