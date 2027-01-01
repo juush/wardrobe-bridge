@@ -109,16 +109,54 @@ public class AppIconTests
     public void Poof_has_petal_segments_not_just_a_ball()
     {
         var strokes = AppIcon.Kupo.Strokes;
-        // The petal segments are the beziers that converge on the poof's bottom point; they must
-        // sit above the head's crown and below the poof's centre.
-        var petals = strokes.Where(s => s.Kind == AppIconStrokeKind.Bezier).Take(3).ToArray();
-        Assert.Equal(3, petals.Length);
+        // The poof's petals are the beziers that converge on the periwinkle point at the ball's
+        // lower-centre; they sit inside the ball (above the head's crown) and fan left/right.
+        var poof = strokes[0];
+        Assert.Equal(AppIconStrokeKind.Circle, poof.Kind);
+        var petals = strokes
+            .Where(s => s.Kind == AppIconStrokeKind.Bezier && s.Bounds().Max.Y < poof.Bounds().Max.Y + 0.01f)
+            .ToArray();
+        Assert.Equal(4, petals.Length);
         foreach (var p in petals)
         {
-            var (min, max) = p.Bounds();
-            var mid = (min + max) * 0.5f;
-            Assert.InRange(mid.X, 0.42f, 0.58f);
-            Assert.InRange(mid.Y, 0.20f, 0.28f);
+            // Every petal ends at the shared convergence point (the last control point).
+            var end = p.Points[^1];
+            Assert.InRange(end.X, 0.49f, 0.51f);
+            Assert.InRange(end.Y, 0.21f, 0.23f);
+            // Petal control points stay above the head's crown so the poof never touches it.
+            Assert.True(p.Bounds().Max.Y < 0.26f, "petal dips toward the head");
+        }
+        // The fan is symmetric left/right.
+        Assert.True(petals.Any(p => p.Points[0].X < 0.47f));
+        Assert.True(petals.Any(p => p.Points[0].X > 0.53f));
+    }
+
+    [Fact]
+    public void Ears_are_closed_leaves_rooted_on_the_head_rim()
+    {
+        var strokes = AppIcon.Kupo.Strokes;
+        var head = strokes
+            .Where(s => s.Kind == AppIconStrokeKind.Circle && s.Radius > 0.15f)
+            .OrderByDescending(s => s.Radius)
+            .First();
+        var (hc, hr) = (head.Points[0], head.Radius);
+        // Ear strokes: the four beziers in the upper outer boxes (x < 0.4 or x > 0.6).
+        var ears = strokes
+            .Where(s => s.Kind == AppIconStrokeKind.Bezier
+                && s.Bounds().Max.Y < 0.50f
+                && (s.Bounds().Max.X < 0.40f || s.Bounds().Min.X > 0.60f))
+            .ToArray();
+        Assert.Equal(4, ears.Length);
+        foreach (var e in ears)
+        {
+            // Each ear half runs from the head's rim to the ear tip (either direction): one
+            // endpoint is the root on the rim, the other the tip well clear of the head.
+            var d0 = Vector2.Distance(e.Points[0], hc);
+            var d1 = Vector2.Distance(e.Points[^1], hc);
+            var rootDist = MathF.Min(d0, d1);
+            var tipDist = MathF.Max(d0, d1);
+            Assert.InRange(rootDist, hr - 0.01f, hr + 0.04f); // rooted on the head's rim
+            Assert.True(tipDist > hr + 0.05f, "ear tip must clear the head");
         }
     }
 
