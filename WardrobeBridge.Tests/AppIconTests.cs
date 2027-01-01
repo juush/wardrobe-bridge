@@ -41,6 +41,43 @@ public class AppIconTests
 
     private static readonly Vector4 Accent = new(0.545f, 0.361f, 0.965f, 1f); // Penumbra accent
 
+    // ---- helpers: the head is the segmented circle (centre 0.5, 0.60, r 0.30) --------------
+    private static (Vector2 Centre, float Radius) HeadCircle()
+        => (new Vector2(0.5f, 0.6f), 0.30f);
+
+    /// <summary>The head arcs: the cubic beziers whose midpoint lies on the head circle.</summary>
+    private static AppIconStroke[] HeadArcs()
+    {
+        var (hc, hr) = HeadCircle();
+        return AppIcon.Kupo.Strokes
+            .Where(s => s.Kind == AppIconStrokeKind.Bezier
+                && s.PointCount == 4
+                && MathF.Abs(Vector2.Distance(BezierMidpoint(s), hc) - hr) < 0.02f)
+            .ToArray();
+    }
+
+    private static Vector2 BezierMidpoint(AppIconStroke s)
+    {
+        var p0 = s.Points[0];
+        var p1 = s.Points[1];
+        var p2 = s.Points[2];
+        var p3 = s.Points[3];
+        return (p0 + p1 * 3f + p2 * 3f + p3) * 0.125f;
+    }
+
+    private static (Vector2 Min, Vector2 Max) HeadBounds()
+    {
+        var min = new Vector2(float.MaxValue);
+        var max = new Vector2(float.MinValue);
+        foreach (var a in HeadArcs())
+        {
+            var (m, x) = a.Bounds();
+            min = Vector2.Min(min, m);
+            max = Vector2.Max(max, x);
+        }
+        return (min, max);
+    }
+
     [Fact]
     public void Kupo_icon_exists_and_the_switch_agrees()
     {
@@ -84,93 +121,168 @@ public class AppIconTests
     }
 
     [Fact]
-    public void Poof_is_above_the_head_and_the_head_fits()
+    public void Poof_is_a_filled_dot_at_top_right_of_centre()
     {
-        // The poof (first circle) must sit above the head circle (its crown above the head's top
-        // edge) so the trademarked silhouette reads at small sizes.
         var strokes = AppIcon.Kupo.Strokes;
         var poof = strokes[0];
-        Assert.Equal(AppIconStrokeKind.Circle, poof.Kind);
-        var (poofMin, poofMax) = poof.Bounds();
-        // The head is the only large circle after the poof: find it by radius rather than a
-        // brittle index (the poof's petal segments sit between them in draw order).
-        var head = strokes
-            .Where(s => s.Kind == AppIconStrokeKind.Circle && s.Radius > 0.15f)
-            .OrderByDescending(s => s.Radius)
-            .First();
-        Assert.NotEqual(poof.Radius, head.Radius);
-        var (headMin, headMax) = head.Bounds();
-        Assert.True(poofMax.Y < headMax.Y, "poof should sit above the head");
-        Assert.True(poofMin.Y < headMin.Y, "poof must reach above the head's crown");
-        Assert.True(headMax.Y <= 1f && headMin.Y >= 0f, "head must sit inside the unit box");
+        Assert.Equal(AppIconStrokeKind.Dot, poof.Kind); // filled, not a stroked ring
+        Assert.True(poof.Radius > 0.05f, "poof should be a visible ball");
+        var c = poof.Points[0];
+        Assert.InRange(c.X, 0.50f, 0.62f); // top-right of centre
+        Assert.InRange(c.Y, 0.05f, 0.25f);
+        // The ball and its stem must sit above the head's crown.
+        var (headMin, _) = HeadBounds();
+        Assert.True(poof.Bounds().Max.Y < headMin.Y, "poof must sit above the head");
     }
 
     [Fact]
-    public void Poof_has_petal_segments_not_just_a_ball()
+    public void Poof_has_a_bent_antenna_stem_to_the_head_rim()
     {
         var strokes = AppIcon.Kupo.Strokes;
-        // The poof's petals are the beziers that converge on the periwinkle point at the ball's
-        // lower-centre; they sit inside the ball (above the head's crown) and fan left/right.
         var poof = strokes[0];
-        Assert.Equal(AppIconStrokeKind.Circle, poof.Kind);
-        var petals = strokes
-            .Where(s => s.Kind == AppIconStrokeKind.Bezier && s.Bounds().Max.Y < poof.Bounds().Max.Y + 0.01f)
-            .ToArray();
-        Assert.Equal(4, petals.Length);
-        foreach (var p in petals)
+        var stem = strokes[1];
+        Assert.Equal(AppIconStrokeKind.QuadBezier, stem.Kind);
+        var (headMin, _) = HeadBounds();
+        // The stem starts at the ball's edge, ends on the head's rim (the crown region), and
+        // bows sideways (a bent stem, not a straight drop).
+        Assert.InRange(Vector2.Distance(stem.Points[0], poof.Points[0]), poof.Radius - 0.02f, poof.Radius + 0.02f);
+        Assert.InRange(stem.Points[^1].Y, headMin.Y - 0.02f, headMin.Y + 0.02f);
+        Assert.True(MathF.Abs(stem.Points[1].X - stem.Points[0].X) > 0.02f, "stem should bend sideways");
+    }
+
+    [Fact]
+    public void Head_is_segmented_into_multiple_arcs_with_gaps()
+    {
+        var arcs = HeadArcs();
+        Assert.True(arcs.Length >= 4, $"head must be segmented: {arcs.Length} arcs");
+        // Every arc is a cubic bezier of the head circle (centre, radius) — check its midpoint
+        // lies on the circle and count the gaps between consecutive arc endpoints.
+        var (hc, hr) = HeadCircle();
+        foreach (var a in arcs)
         {
-            // Every petal ends at the shared convergence point (the last control point).
-            var end = p.Points[^1];
-            Assert.InRange(end.X, 0.49f, 0.51f);
-            Assert.InRange(end.Y, 0.21f, 0.23f);
-            // Petal control points stay above the head's crown so the poof never touches it.
-            Assert.True(p.Bounds().Max.Y < 0.26f, "petal dips toward the head");
+            var mid = BezierMidpoint(a);
+            Assert.InRange(Vector2.Distance(mid, hc), hr - 0.02f, hr + 0.02f);
         }
-        // The fan is symmetric left/right.
-        Assert.True(petals.Any(p => p.Points[0].X < 0.47f));
-        Assert.True(petals.Any(p => p.Points[0].X > 0.53f));
+        // Gaps: the distance between one arc's end and the next arc's start around the circle
+        // (an angular sweep gap of ~0.02-0.05 rad per break).
+        var gaps = 0;
+        for (var i = 0; i < arcs.Length; i++)
+        {
+            var end = arcs[i].Points[^1];
+            var next = arcs[(i + 1) % arcs.Length].Points[0];
+            if (Vector2.Distance(end, next) > 0.01f)
+                gaps++;
+        }
+        Assert.True(gaps >= 3, $"head should show visible gaps: {gaps}");
     }
 
     [Fact]
-    public void Ears_are_closed_leaves_rooted_on_the_head_rim()
+    public void Head_outline_uses_deliberate_gaps_not_one_continuous_circle()
+    {
+        // No single stroke in the definition may be the whole head: the largest head arc's
+        // angular sweep must be well under 360 degrees.
+        var (hc, _) = HeadCircle();
+        foreach (var a in HeadArcs())
+        {
+            var start = a.Points[0] - hc;
+            var end = a.Points[^1] - hc;
+            var sweep = MathF.Abs(MathF.Atan2(start.X * end.Y - start.Y * end.X, Vector2.Dot(start, end)));
+            Assert.True(sweep < 2.0f, $"arc sweep {sweep:F2} rad — too close to a full circle");
+        }
+    }
+
+    [Fact]
+    public void Happy_closed_eyes_are_downward_opening_arcs()
     {
         var strokes = AppIcon.Kupo.Strokes;
-        var head = strokes
-            .Where(s => s.Kind == AppIconStrokeKind.Circle && s.Radius > 0.15f)
-            .OrderByDescending(s => s.Radius)
-            .First();
-        var (hc, hr) = (head.Points[0], head.Radius);
-        // Ear strokes: the four beziers in the upper outer boxes (x < 0.4 or x > 0.6).
+        // The eyes are the two quadratics in the eye band (y ~0.48..0.57), symmetric about 0.5.
+        var eyes = strokes
+            .Where(s => s.Kind == AppIconStrokeKind.QuadBezier
+                && s.Bounds().Min.Y > 0.40f && s.Bounds().Max.Y < 0.60f)
+            .ToArray();
+        Assert.Equal(2, eyes.Length);
+        foreach (var e in eyes)
+        {
+            // Downward-opening (∩): the control point sits ABOVE the endpoints (smaller y).
+            Assert.True(e.Points[1].Y < e.Points[0].Y, "eye should open downward (∩)");
+            Assert.True(e.Points[1].Y < e.Points[^1].Y, "eye should open downward (∩)");
+            // A closed happy eye: a curve, not a dot.
+            Assert.Equal(3, e.PointCount);
+        }
+        // One eye each side of centre.
+        Assert.Contains(eyes, e => e.Points[0].X < 0.5f);
+        Assert.Contains(eyes, e => e.Points[0].X > 0.5f);
+    }
+
+    [Fact]
+    public void Ears_are_open_triangles_rooted_on_the_head_rim_with_tips_clear()
+    {
+        var strokes = AppIcon.Kupo.Strokes;
+        var (hc, hr) = HeadCircle();
+        // Ears are the 4 straight Line strokes in the upper outer boxes.
         var ears = strokes
-            .Where(s => s.Kind == AppIconStrokeKind.Bezier
+            .Where(s => s.Kind == AppIconStrokeKind.Line
                 && s.Bounds().Max.Y < 0.50f
-                && (s.Bounds().Max.X < 0.40f || s.Bounds().Min.X > 0.60f))
+                && (s.Bounds().Max.X < 0.50f || s.Bounds().Min.X > 0.50f))
             .ToArray();
         Assert.Equal(4, ears.Length);
         foreach (var e in ears)
         {
-            // Each ear half runs from the head's rim to the ear tip (either direction): one
-            // endpoint is the root on the rim, the other the tip well clear of the head.
             var d0 = Vector2.Distance(e.Points[0], hc);
             var d1 = Vector2.Distance(e.Points[^1], hc);
             var rootDist = MathF.Min(d0, d1);
             var tipDist = MathF.Max(d0, d1);
-            Assert.InRange(rootDist, hr - 0.01f, hr + 0.04f); // rooted on the head's rim
+            Assert.InRange(rootDist, hr - 0.02f, hr + 0.05f); // rooted on the head's rim
             Assert.True(tipDist > hr + 0.05f, "ear tip must clear the head");
         }
+        // Two ear tips: one on each side, both high in the box.
+        var tips = ears.SelectMany(e => e.Points).Where(p => Vector2.Distance(p, hc) > hr + 0.1f).ToArray();
+        Assert.True(tips.Any(t => t.X < 0.30f), "left ear tip missing");
+        Assert.True(tips.Any(t => t.X > 0.70f), "right ear tip missing");
+        Assert.All(tips, t => Assert.True(t.Y < 0.20f, "ear tips should flare up"));
     }
 
     [Fact]
-    public void Whiskers_and_inner_ear_lines_are_dropped_on_the_smaller_phone_icon_and_kept_on_the_tablet()
+    public void Whiskers_extend_past_the_head_circle_on_both_sides()
+    {
+        var strokes = AppIcon.Kupo.Strokes;
+        var (hc, hr) = HeadCircle();
+        var whiskers = strokes
+            .Where(s => s.Kind == AppIconStrokeKind.Line
+                && s.WidthScale <= 0.6f
+                && s.Bounds().Min.Y > 0.50f && s.Bounds().Max.Y < 0.80f)
+            .ToArray();
+        Assert.True(whiskers.Length >= 6, $"expected 3 whiskers per side, got {whiskers.Length}");
+        // Each whisker's outer tip lies outside the head circle (beyond its radius).
+        foreach (var w in whiskers)
+        {
+            var d0 = Vector2.Distance(w.Points[0], hc);
+            var d1 = Vector2.Distance(w.Points[^1], hc);
+            Assert.True(MathF.Max(d0, d1) > hr + 0.05f, "whisker tip must reach past the head");
+        }
+        // The fan reaches near the box edge on both sides.
+        Assert.True(whiskers.Any(w => w.Bounds().Min.X < 0.10f), "left whiskers should reach near the box edge");
+        Assert.True(whiskers.Any(w => w.Bounds().Max.X > 0.90f), "right whiskers should reach near the box edge");
+    }
+
+    [Fact]
+    public void Whiskers_and_mouth_are_dropped_on_the_smaller_phone_icon_and_kept_on_the_tablet()
     {
         var tablet = AppIcon.StrokesFor(AppIcon.Kupo, 46f);
         var phone = AppIcon.StrokesFor(AppIcon.Kupo, 42f);
         Assert.Equal(AppIcon.Kupo.Strokes.Length, tablet.Count);
-        Assert.Equal(AppIcon.Kupo.Strokes.Length - 4, phone.Count);
+        Assert.True(phone.Count < tablet.Count, "phone should drop the fine-detail tail");
         Assert.True(phone.Count >= 14, "the face must survive without the fine-detail tail");
-        // The tail strokes are the thin ones (whiskers / inner ears), never the head or poof.
+        // The tail is the face detail (nose, mouth, whiskers), never the head arcs, the ears,
+        // the poof or the stem.
+        var kept = AppIcon.Kupo.Strokes.Take(phone.Count).ToArray();
         var dropped = AppIcon.Kupo.Strokes.Skip(phone.Count).ToArray();
-        Assert.All(dropped, s => Assert.True(s.WidthScale <= 0.6f, $"{s.Kind} element should be fine detail"));
+        Assert.Equal(9, dropped.Length); // nose + 2 mouth curls + 6 whiskers
+        Assert.All(kept, s => Assert.NotEqual(0.5f, s.WidthScale)); // no whisker-weight strokes kept
+        Assert.Contains(kept, s => s.Kind == AppIconStrokeKind.Dot); // poof survives
+        Assert.Equal(6, kept.Count(s => s.Kind == AppIconStrokeKind.Bezier)); // head arcs survive
+        Assert.Equal(4, kept.Count(s => s.Kind == AppIconStrokeKind.Line && s.WidthScale >= 1f)); // ears survive
+        Assert.DoesNotContain(dropped, s => s.Kind == AppIconStrokeKind.Dot || s.Kind == AppIconStrokeKind.Bezier);
     }
 
     [Theory]

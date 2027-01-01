@@ -31,7 +31,8 @@ public readonly struct AppIconStroke
 {
     public required AppIconStrokeKind Kind { get; init; }
     public required Vector2[] Points { get; init; }
-    /// <summary>Circle radius (unit-space) — only meaningful for <see cref="AppIconStrokeKind.Circle"/>.</summary>
+    /// <summary>Circle radius (unit-space) — meaningful for <see cref="AppIconStrokeKind.Circle"/>,
+    /// <see cref="AppIconStrokeKind.Dot"/> and <see cref="AppIconStrokeKind.Arc"/>.</summary>
     public float Radius { get; init; }
     /// <summary>Stroke width multiplier relative to the icon's base stroke width.</summary>
     public float WidthScale { get; init; }
@@ -102,25 +103,28 @@ public static class AppIcon
     public static AppIconDefinition? For(string? appId) => appId == KupoId ? Kupo : null;
 
     /// <summary>
-    /// Kupo!'s icon, drawn as a refined line illustration (Lucide/Feather-style precision):
-    /// a sculpted moogle head with a petal-segmented pom-pom, swept ears with inner detail,
-    /// slim oval eyes, a small tapered mouth and two whisker pairs (whiskers + pupils drop at
-    /// small sizes — see <see cref="WhiskeredAt"/>).
+    /// Kupo!'s icon, following the user's reference line for line (a line-art moogle face):
     ///
-    /// Layout (unit square, y down; head centred on x = 0.5):
-    ///  - Poof: the trademarked pom-pom, centred at (0.5, 0.155). Its outline is the outer arc
-    ///    of the ball, with three short petal segments (each a cubic bezier) radiating from the
-    ///    bottom periwinkle point so it reads as a tuft, not a plain circle. A short stalk
-    ///    (0.5, 0.262) → (0.5, 0.300) drops to the head's crown.
-    ///  - Head: a circle at (0.5, 0.60), r 0.185 — the crown sits at y 0.415, the chin at
-    ///    0.785. The circle is interrupted by the ears: the ears attach so the head arc ends
-    ///    at their roots rather than crossing them.
-    ///  - Ears: two swept leaf shapes (each a cubic bezier from the head to a pointed tip at
-    ///    (0.300, 0.360) / (0.700, 0.360)), with a shorter inner ear line echoing the tip.
-    ///  - Face: two slim vertical oval eyes (doubled bezier) at (0.440, 0.600) and
-    ///    (0.560, 0.600), each a 0.012-radius capsule; a mouth at (0.5, 0.700) drawn as a
-    ///    tapered cubic (wider at the corners, dipping at the centre); one whisker pair each
-    ///    side of the muzzle.
+    ///  - Poof: a SOLID filled dot (Dot kind) at top-right-of-centre, (0.55, 0.135) r 0.085,
+    ///    with a thin bent stem (QuadBezier) from the dot's lower edge to the head's top rim —
+    ///    it bows slightly right then curls back in.
+    ///  - Head: a large near-circle outline (centre 0.5, 0.60, r 0.30) drawn SEGMENTED — the
+    ///    signature of the reference: runs of cubic-bezier arc with small gaps where the ears
+    ///    merge in (upper-left/upper-right), where the whisker roots cross (mid-left/mid-right),
+    ///    at the crown and a short break near the bottom. Six arcs, gap 6-24 degrees each.
+    ///  - Ears: two LARGE triangular outlines flanking the head top, tips flaring out and up to
+    ///    (0.185, 0.115) / (0.815, 0.115); each ear is two straight sides meeting at the tip and
+    ///    running down to roots on the head rim — no baseline, so the triangle is open into the
+    ///    head circle.
+    ///  - Face: two happy CLOSED eyes — downward-opening arcs (∩) at x 0.395 / 0.605; a small
+    ///    heavy nose tick; a ':3' cat mouth drawn as two quadratics: a small hook left-down from
+    ///    the nose base and a wider curl sweeping right and curling back.
+    ///  - Whiskers: three thin strokes per side fanning from the cheek gap in the head outline
+    ///    past the head circle (leftmost/rightmost reach ~0.06 from the box edge).
+    ///
+    /// The fine tail — nose, mouth and the six whiskers (last 9 strokes) — drops below
+    /// <see cref="WhiskeredAt"/> (phone) so the head keeps its shape at 42 units. The eyes,
+    /// ears, poof, stem and the segmented head always stay.
     /// </summary>
     public static readonly AppIconDefinition Kupo = new()
     {
@@ -129,40 +133,48 @@ public static class AppIcon
         Height = 1f,
         Strokes = new[]
         {
-            // ---- pom-pom poof -------------------------------------------------------------
-            // The trademarked ball: a stroked circle, with four short petal arcs stroked inside
-            // its crown so the poof reads as a tuft (petals converge on the periwinkle point,
-            // the ball's lower-centre). Petals are fine lines (0.5 weight) — they never compete
-            // with the silhouette.
-            new AppIconStroke { Kind = AppIconStrokeKind.Circle, Points = new[] { new Vector2(0.500f, 0.150f) }, Radius = 0.105f, WidthScale = 1.0f },
-            new AppIconStroke { Kind = AppIconStrokeKind.Bezier, Points = new[] { new Vector2(0.410f, 0.135f), new Vector2(0.445f, 0.185f), new Vector2(0.470f, 0.205f), new Vector2(0.500f, 0.220f) }, WidthScale = 0.5f },
-            new AppIconStroke { Kind = AppIconStrokeKind.Bezier, Points = new[] { new Vector2(0.465f, 0.070f), new Vector2(0.482f, 0.130f), new Vector2(0.494f, 0.180f), new Vector2(0.500f, 0.220f) }, WidthScale = 0.5f },
-            new AppIconStroke { Kind = AppIconStrokeKind.Bezier, Points = new[] { new Vector2(0.535f, 0.070f), new Vector2(0.518f, 0.130f), new Vector2(0.506f, 0.180f), new Vector2(0.500f, 0.220f) }, WidthScale = 0.5f },
-            new AppIconStroke { Kind = AppIconStrokeKind.Bezier, Points = new[] { new Vector2(0.590f, 0.135f), new Vector2(0.555f, 0.185f), new Vector2(0.530f, 0.205f), new Vector2(0.500f, 0.220f) }, WidthScale = 0.5f },
-            // Stalk: from the poof down to the head's crown.
-            new AppIconStroke { Kind = AppIconStrokeKind.Line, Points = new[] { new Vector2(0.500f, 0.240f), new Vector2(0.500f, 0.318f) }, WidthScale = 0.8f },
+            // ---- poof: solid ball + bent stem ---------------------------------------------
+            new AppIconStroke { Kind = AppIconStrokeKind.Dot, Points = new[] { new Vector2(0.550f, 0.135f) }, Radius = 0.085f, WidthScale = 1.0f },
+            // Stem: from the ball's lower-left edge, bowing right, curling in to the rim.
+            new AppIconStroke { Kind = AppIconStrokeKind.QuadBezier, Points = new[] { new Vector2(0.501f, 0.205f), new Vector2(0.580f, 0.262f), new Vector2(0.505f, 0.302f) }, WidthScale = 0.55f },
 
-            // ---- head ---------------------------------------------------------------------
-            new AppIconStroke { Kind = AppIconStrokeKind.Circle, Points = new[] { new Vector2(0.500f, 0.615f) }, Radius = 0.205f, WidthScale = 1.0f },
+            // ---- head: segmented near-circle (centre 0.5, 0.60, r 0.30) --------------------
+            // Six cubic-bezier arcs with deliberate gaps: crown, ear merges, cheek whisker
+            // crossings and a bottom break (see the definition doc comment).
+            new AppIconStroke { Kind = AppIconStrokeKind.Bezier, Points = new[] { new Vector2(0.359f, 0.335f), new Vector2(0.399f, 0.314f), new Vector2(0.444f, 0.302f), new Vector2(0.490f, 0.300f) }, WidthScale = 1.0f },
+            new AppIconStroke { Kind = AppIconStrokeKind.Bezier, Points = new[] { new Vector2(0.531f, 0.302f), new Vector2(0.573f, 0.306f), new Vector2(0.614f, 0.319f), new Vector2(0.650f, 0.340f) }, WidthScale = 1.0f },
+            new AppIconStroke { Kind = AppIconStrokeKind.Bezier, Points = new[] { new Vector2(0.736f, 0.415f), new Vector2(0.764f, 0.451f), new Vector2(0.784f, 0.493f), new Vector2(0.793f, 0.538f) }, WidthScale = 1.0f },
+            new AppIconStroke { Kind = AppIconStrokeKind.Bezier, Points = new[] { new Vector2(0.793f, 0.662f), new Vector2(0.769f, 0.778f), new Vector2(0.678f, 0.869f), new Vector2(0.562f, 0.893f) }, WidthScale = 1.0f },
+            new AppIconStroke { Kind = AppIconStrokeKind.Bezier, Points = new[] { new Vector2(0.438f, 0.893f), new Vector2(0.322f, 0.869f), new Vector2(0.231f, 0.778f), new Vector2(0.207f, 0.662f) }, WidthScale = 1.0f },
+            new AppIconStroke { Kind = AppIconStrokeKind.Bezier, Points = new[] { new Vector2(0.205f, 0.548f), new Vector2(0.214f, 0.496f), new Vector2(0.236f, 0.448f), new Vector2(0.270f, 0.407f) }, WidthScale = 1.0f },
 
-            // ---- ears: slender swept leaf outlines (two cubics meeting at the tip) ---------
-            new AppIconStroke { Kind = AppIconStrokeKind.Bezier, Points = new[] { new Vector2(0.368f, 0.458f), new Vector2(0.338f, 0.424f), new Vector2(0.278f, 0.396f), new Vector2(0.232f, 0.350f) }, WidthScale = 1.0f },
-            new AppIconStroke { Kind = AppIconStrokeKind.Bezier, Points = new[] { new Vector2(0.232f, 0.350f), new Vector2(0.266f, 0.376f), new Vector2(0.332f, 0.420f), new Vector2(0.393f, 0.440f) }, WidthScale = 0.9f },
-            new AppIconStroke { Kind = AppIconStrokeKind.Bezier, Points = new[] { new Vector2(0.632f, 0.458f), new Vector2(0.662f, 0.424f), new Vector2(0.722f, 0.396f), new Vector2(0.768f, 0.350f) }, WidthScale = 1.0f },
-            new AppIconStroke { Kind = AppIconStrokeKind.Bezier, Points = new[] { new Vector2(0.768f, 0.350f), new Vector2(0.734f, 0.376f), new Vector2(0.668f, 0.420f), new Vector2(0.607f, 0.440f) }, WidthScale = 0.9f },
+            // ---- ears: large open triangles (two sides each, merged into the head rim) ----
+            // Left ear roots on the rim at the last arc's end (0.270, 0.407) and the first
+            // arc's start (0.359, 0.335); the two sides meet at the tip out at upper-left.
+            new AppIconStroke { Kind = AppIconStrokeKind.Line, Points = new[] { new Vector2(0.270f, 0.407f), new Vector2(0.172f, 0.132f) }, WidthScale = 1.0f },
+            new AppIconStroke { Kind = AppIconStrokeKind.Line, Points = new[] { new Vector2(0.172f, 0.132f), new Vector2(0.359f, 0.335f) }, WidthScale = 1.0f },
+            // Right ear: the mirror image.
+            new AppIconStroke { Kind = AppIconStrokeKind.Line, Points = new[] { new Vector2(0.736f, 0.415f), new Vector2(0.828f, 0.132f) }, WidthScale = 1.0f },
+            new AppIconStroke { Kind = AppIconStrokeKind.Line, Points = new[] { new Vector2(0.828f, 0.132f), new Vector2(0.650f, 0.340f) }, WidthScale = 1.0f },
 
-            // ---- face ---------------------------------------------------------------------
-            new AppIconStroke { Kind = AppIconStrokeKind.Dot, Points = new[] { new Vector2(0.432f, 0.612f) }, Radius = 0.018f, WidthScale = 1.0f },
-            new AppIconStroke { Kind = AppIconStrokeKind.Dot, Points = new[] { new Vector2(0.568f, 0.612f) }, Radius = 0.018f, WidthScale = 1.0f },
-            new AppIconStroke { Kind = AppIconStrokeKind.Bezier, Points = new[] { new Vector2(0.462f, 0.700f), new Vector2(0.482f, 0.724f), new Vector2(0.518f, 0.724f), new Vector2(0.538f, 0.700f) }, WidthScale = 0.65f },
+            // ---- face: happy closed eyes (∩) ----------------------------------------------
+            // Downward-opening arcs — a quad from left to right with the control above.
+            new AppIconStroke { Kind = AppIconStrokeKind.QuadBezier, Points = new[] { new Vector2(0.350f, 0.560f), new Vector2(0.395f, 0.480f), new Vector2(0.440f, 0.560f) }, WidthScale = 0.85f },
+            new AppIconStroke { Kind = AppIconStrokeKind.QuadBezier, Points = new[] { new Vector2(0.560f, 0.560f), new Vector2(0.605f, 0.480f), new Vector2(0.650f, 0.560f) }, WidthScale = 0.85f },
 
             // ---- fine-detail tail (dropped below WhiskeredAt) -----------------------------
-            // Inner-ear accents: a short stroke echoing each ear's tip angle.
-            new AppIconStroke { Kind = AppIconStrokeKind.Line, Points = new[] { new Vector2(0.320f, 0.408f), new Vector2(0.352f, 0.430f) }, WidthScale = 0.5f },
-            new AppIconStroke { Kind = AppIconStrokeKind.Line, Points = new[] { new Vector2(0.680f, 0.408f), new Vector2(0.648f, 0.430f) }, WidthScale = 0.5f },
-            // Whiskers: one short stroke each side of the muzzle.
-            new AppIconStroke { Kind = AppIconStrokeKind.Line, Points = new[] { new Vector2(0.320f, 0.640f), new Vector2(0.180f, 0.628f) }, WidthScale = 0.45f },
-            new AppIconStroke { Kind = AppIconStrokeKind.Line, Points = new[] { new Vector2(0.680f, 0.640f), new Vector2(0.820f, 0.628f) }, WidthScale = 0.45f },
+            // Nose: a small heavy tick at the centre of the face.
+            new AppIconStroke { Kind = AppIconStrokeKind.Line, Points = new[] { new Vector2(0.500f, 0.585f), new Vector2(0.500f, 0.615f) }, WidthScale = 1.15f },
+            // ':3' mouth: hook left-down from the nose base, then the wider right curl.
+            new AppIconStroke { Kind = AppIconStrokeKind.QuadBezier, Points = new[] { new Vector2(0.500f, 0.615f), new Vector2(0.470f, 0.655f), new Vector2(0.430f, 0.650f) }, WidthScale = 0.75f },
+            new AppIconStroke { Kind = AppIconStrokeKind.QuadBezier, Points = new[] { new Vector2(0.500f, 0.615f), new Vector2(0.560f, 0.680f), new Vector2(0.625f, 0.645f) }, WidthScale = 0.75f },
+            // Whiskers: three per side fanning from the cheek gap past the head circle.
+            new AppIconStroke { Kind = AppIconStrokeKind.Line, Points = new[] { new Vector2(0.215f, 0.585f), new Vector2(0.055f, 0.550f) }, WidthScale = 0.55f },
+            new AppIconStroke { Kind = AppIconStrokeKind.Line, Points = new[] { new Vector2(0.205f, 0.630f), new Vector2(0.050f, 0.635f) }, WidthScale = 0.55f },
+            new AppIconStroke { Kind = AppIconStrokeKind.Line, Points = new[] { new Vector2(0.215f, 0.675f), new Vector2(0.060f, 0.720f) }, WidthScale = 0.55f },
+            new AppIconStroke { Kind = AppIconStrokeKind.Line, Points = new[] { new Vector2(0.785f, 0.585f), new Vector2(0.945f, 0.550f) }, WidthScale = 0.55f },
+            new AppIconStroke { Kind = AppIconStrokeKind.Line, Points = new[] { new Vector2(0.795f, 0.630f), new Vector2(0.950f, 0.635f) }, WidthScale = 0.55f },
+            new AppIconStroke { Kind = AppIconStrokeKind.Line, Points = new[] { new Vector2(0.785f, 0.675f), new Vector2(0.940f, 0.720f) }, WidthScale = 0.55f },
         },
     };
 
@@ -172,8 +184,8 @@ public static class AppIcon
     public const float WhiskeredAt = 44f;
 
     /// <summary>How many trailing strokes are the "fine detail" tail that <see cref="WhiskeredAt"/>
-    /// drops (whiskers + inner-ear lines are the last four entries of <see cref="Kupo"/>).</summary>
-    private const int KupoFineDetailStrokes = 4;
+    /// drops (nose, ':3' mouth and the six whiskers — the last nine entries of <see cref="Kupo"/>).</summary>
+    private const int KupoFineDetailStrokes = 9;
 
     /// <summary>Filters a definition's strokes for the given drawn icon edge in unscaled units.
     /// The two whiskers are dropped below <see cref="WhiskeredAt"/>; the head, poof, ears, eyes
