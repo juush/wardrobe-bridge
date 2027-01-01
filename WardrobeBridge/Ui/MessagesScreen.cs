@@ -2,6 +2,7 @@ using Dalamud.Bindings.ImGui;
 using Dalamud.Interface.Textures;
 using Dalamud.Interface.Textures.TextureWraps;
 using Dalamud.Plugin.Services;
+using System.Collections.Concurrent;
 using System.Numerics;
 using System.Text;
 using WardrobeBridge.Security;
@@ -159,6 +160,24 @@ internal sealed class MessagesScreen
     // chat; the result only changes when the message, the layout width or the scale changes.
     private readonly Dictionary<(string Id, float Width, float BubbleW, float Scale), float> _slotCache = new();
     private readonly List<(string Id, float Width, float BubbleW, float Scale)> _slotEpoch = new();
+
+    // Marketplace link chips: the message body scan is memoised in a SIBLING cache with the SAME
+    // key tuple as the wrap slots (cleared in the same epoch-clear block); the metadata cache
+    // feeds the chip's og:title label and its loading spinner. The scan runs from the chat draw
+    // so nothing per-frame regexes.
+    private readonly Dictionary<(string Id, float Width, float BubbleW, float Scale), ChatLink[]> _linkCache = new();
+    private readonly LinkMetaCache _linkMeta = new();
+    private readonly HttpClient _linkHttp = WardrobeBridge.Security.RemoteFetch.NewClient(MarketplaceFetchPolicy.FetchTimeout);
+    private readonly ConcurrentQueue<(string Url, LinkMeta Meta)> _linkMetaDone = new();
+    /// <summary>Links the user clicked this session: their chip shows the "Queued" feedback.</summary>
+    private readonly HashSet<string> _queuedLinks = new(StringComparer.Ordinal);
+    /// <summary>Spinner phase (radians) for the loading chips: accumulated once per frame from
+    /// the frame delta; frozen on a static ring while reduced motion is on.</summary>
+    private float _spinnerPhase;
+    /// <summary>Last frame's app-alive value (the waiting subtitle changes slot heights, so a
+    /// flip drops the wrap-slot memo).</summary>
+    private bool? _linksDimPrev;
+    private long _linkPumpStamp;
 
     /// <summary>[anim] diagnostics on/off: the WARDROBE_DEBUG_ANIM env var (read once). No
     /// rebuild needed to flip it — set it before launching the game.</summary>
@@ -902,6 +921,10 @@ internal sealed class MessagesScreen
         var dl = ImGui.GetWindowDrawList();
         _messenger.ActivePeer = peer;
         _messenger.MarkRead(peer);
+        // Link-chip metadata pump (one per frame, whichever surface drew first): drains the
+        // background fetch results, advances the spinner phase, invalidates the wrap memo when
+        // a result or the app-alive state changes what the chips occupy.
+        PumpLinkMeta();
 
         // The title band above the message list: a pill-height row that used to hold the
         // name + peer texts (the tablet chat pane no longer shows them, so it passes
@@ -1354,9 +1377,284 @@ internal sealed class MessagesScreen
         for (var i = 0; i < lines.Length; i++)
             dl.AddText(new Vector2(bMin.X + pad, bMin.Y + pad * 0.8f + i * lineH), textCol, lines[i]);
 
+        // Marketplace link chips UNDER the bubble: a flowed row of up to 3 rounded chips
+        // (host+path snippet, or the og:title once the metadata landed), with the progress
+        // circle while that metadata is loading. Clicking a chip queues the URL for the
+        // desktop app (Ui.PendingLinks -> GET /links/pending). Rendered here, per message, so
+        // the tablet chat, the popped-out float and the phone shape all get them for free.
+        var chipsBlockH = 0f;
+        var chipLinks = LinksFor(m, width, bubbleMaxW, scale);
+        if (chipLinks.Length > 0)
+        {
+            foreach (var link in chipLinks) EnsureLinkMeta(link.Url);
+            var views = LayoutChips(chipLinks, bubbleMaxW, scale, out var chipLines, out var chipsDim);
+            var chipPadX = LinkChip.ChipPadX * scale;
+            var chipPadY = LinkChip.ChipPadY * scale;
+            var chipGap = LinkChip.ChipGap * scale;
+            var chipH = lineH + 2f * chipPadY;
+            var blockX = isOut ? bMax.X - MathF.Max(0f, views.Max(v => v.X + v.Width)) : bMin.X;
+            var topY = bMax.Y + chipGap;
+            foreach (var v in views)
+            {
+                var rMin = new Vector2(blockX + v.X, topY + v.Line * (chipH + chipGap));
+                var rMax = rMin + new Vector2(v.Width, chipH);
+                ImGui.SetCursorScreenPos(rMin);
+                var clicked = ImGui.InvisibleButton($"##msgs-link-{m.Id}-{v.Index}", new Vector2(v.Width, chipH));
+                var hovered = ImGui.IsItemHovered();
+                var fill = chipsDim ? TabletChrome.WithAlpha(TabletChrome.Track, 0.5f)
+                    : hovered ? TabletChrome.RowHover : TabletChrome.Track;
+                dl.AddRectFilled(rMin, rMax, FadeCol(TabletChrome.GuiColor(fill), alpha), chipH * 0.5f);
+                var chipText = TabletChrome.GuiColor(chipsDim ? TabletChrome.Muted : TabletChrome.Text);
+                chipText = FadeCol(chipText, alpha);
+                var tx = rMin.X + chipPadX;
+                if (v.Loading)
+                {
+                    var spCentre = new Vector2(tx + LinkChip.SpinnerDiameter * scale * 0.5f, rMin.Y + chipH * 0.5f);
+                    DrawChipSpinner(dl, spCentre, LinkChip.SpinnerDiameter * scale,
+                        FadeCol(TabletChrome.GuiColor(TabletChrome.WithAlpha(TabletChrome.Muted, 0.35f)), alpha),
+                        FadeCol(TabletChrome.GuiColor(chipsDim ? TabletChrome.Muted : TabletChrome.Accent), alpha), 1.4f * scale);
+                    tx += LinkChip.SpinnerDiameter * scale + chipGap;
+                }
+                dl.AddText(new Vector2(tx, rMin.Y + chipPadY), chipText, v.Label);
+                if (v.Queued)
+                {
+                    var qw = ImGui.CalcTextSize(LinkChip.QueuedLabel).X;
+                    var qcol = FadeCol(TabletChrome.GuiColor(chipsDim ? TabletChrome.Muted : TabletChrome.Accent), alpha);
+                    dl.AddText(new Vector2(rMax.X - chipPadX - qw, rMin.Y + chipPadY), qcol, LinkChip.QueuedLabel);
+                }
+                if (clicked)
+                {
+                    PendingLinks.Enqueue(v.Link.Url);
+                    if (_queuedLinks.Add(v.Link.Url))
+                    {
+                        // The "Queued" label widens the chip (possibly re-flowing the row): drop
+                        // the wrap-slot memo so the next frame re-measures the slot height.
+                        _slotCache.Clear();
+                        _slotEpoch.Clear();
+                    }
+                }
+            }
+            if (chipsDim && chipLines > 0)
+            {
+                var subY = topY + chipLines * chipH + (chipLines - 1) * chipGap + chipGap;
+                dl.AddText(new Vector2(blockX, subY), FadeCol(TabletChrome.GuiColor(TabletChrome.Muted), alpha),
+                    LinkChip.WaitingSubtitle);
+            }
+            chipsBlockH = chipGap + LinkChip.BlockHeight(chipLines, chipH, chipGap, lineH, chipsDim);
+            // The chips moved the cursor (InvisibleButtons); put it back on the slot's top-left so
+            // the Dummy below reserves the whole message slot from the right place.
+            ImGui.SetCursorScreenPos(origin);
+        }
+
         // Full-height slot from frame one (see the system path above): the arrival motion is
         // the whole column's offset, so the newest slot occupies its final space immediately.
-        ImGui.Dummy(new Vector2(width, bubbleH + 6f * scale));
+        ImGui.Dummy(new Vector2(width, bubbleH + chipsBlockH + 6f * scale));
+    }
+
+    /// <summary>Applies the arrival-fade alpha to a packed ImGui colour (no-op at alpha 1).</summary>
+    private static uint FadeCol(uint col, float alpha)
+    {
+        if (alpha >= 1f) return col;
+        var a = (byte)(((col >> 24) & 0xFF) * Math.Clamp(alpha, 0f, 1f));
+        return (col & 0x00FFFFFFu) | ((uint)a << 24);
+    }
+
+    /// <summary>The small circular progress indicator inside a loading chip: a faint track ring
+    /// plus an accent arc sweeping with the shared spinner phase. Reduced motion: a STATIC
+    /// accent ring (no sweep — the animation is the only thing that changes; the chip still
+    /// reads as busy). No animation framework — the phase is a float accumulated in the draw.</summary>
+    private void DrawChipSpinner(ImDrawListPtr dl, Vector2 centre, float diameter, uint trackCol, uint accentCol, float thickness)
+    {
+        var r = MathF.Max(0.5f, diameter * 0.5f - thickness * 0.5f);
+        dl.AddCircle(centre, r, trackCol, 16, thickness);
+        if (ReducedMotionPolicy.Enabled)
+        {
+            dl.AddCircle(centre, r, accentCol, 16, thickness);
+            return;
+        }
+        var arc = 4.2f;                                  // ~240 degrees of accent sweep
+        dl.PathClear();
+        dl.PathArcTo(centre, r, _spinnerPhase, _spinnerPhase + arc, 16);
+        dl.PathStroke(accentCol, 0, thickness);
+    }
+
+    /// <summary>The memoised link scan for a message body, keyed like the wrap slot (Id, width,
+    /// bubble width, scale). A message's body never changes, so the scan runs once per layout.</summary>
+    private ChatLink[] LinksFor(ChatMessage m, float width, float bubbleMaxW, float scale)
+    {
+        var key = (m.Id, width, bubbleMaxW, scale);
+        if (_linkCache.TryGetValue(key, out var cached))
+            return cached;
+        var links = ChatLinkScanner.Extract(m.Body).ToArray();
+        _linkCache[key] = links;
+        return links;
+    }
+
+    /// <summary>One chip's laid-out geometry and state (built by <see cref="LayoutChips"/>).</summary>
+    private readonly record struct ChipView(int Index, int Line, float X, float Width, string Label,
+        ChatLink Link, bool Loading, bool Queued);
+
+    /// <summary>
+    /// Lays out the link chips for a message: each chip's label (og:title when Ready and
+    /// non-empty, else the host+path snippet, ellipsized to fit the bubble column), its
+    /// progress-circle flag (metadata Loading), its "Queued" feedback flag, then the flow into
+    /// rows via <see cref="LinkChip.Flow"/>. <paramref name="dim"/> is the app-away state
+    /// (<see cref="AppHeartbeat"/> stale) that dims the chips and adds the waiting subtitle.
+    /// Shared by the draw and the slot measure so the two never disagree.
+    /// </summary>
+    private List<ChipView> LayoutChips(ChatLink[] links, float bubbleMaxW, float scale, out int lines, out bool dim)
+    {
+        lines = 0;
+        dim = !AppHeartbeat.IsRecentlyAliveNow();
+        var views = new List<ChipView>(links.Length);
+        if (links.Length == 0) return views;
+        var padX = LinkChip.ChipPadX * scale;
+        var gap = LinkChip.ChipGap * scale;
+        var spD = LinkChip.SpinnerDiameter * scale;
+        var queuedW = ImGui.CalcTextSize(LinkChip.QueuedLabel).X;
+        var widths = new float[links.Length];
+        var labels = new string[links.Length];
+        var loadings = new bool[links.Length];
+        var queueds = new bool[links.Length];
+        for (var i = 0; i < links.Length; i++)
+        {
+            var url = links[i].Url;
+            var meta = _linkMeta.Peek(url);
+            var loading = meta is null || meta.State == LinkMetaState.Loading;
+            var label = meta is { State: LinkMetaState.Ready, Title: { Length: > 0 } title }
+                ? LinkChip.Truncate(title, LinkChip.MaxSnippetChars)
+                : LinkChip.Snippet(url);
+            var queued = _queuedLinks.Contains(url);
+            var fixedW = padX * 2f + (loading ? spD + gap : 0f) + (queued ? gap + queuedW : 0f);
+            label = FitLabel(label, MathF.Max(0f, bubbleMaxW - fixedW));
+            labels[i] = label;
+            loadings[i] = loading;
+            queueds[i] = queued;
+            widths[i] = fixedW + ImGui.CalcTextSize(label).X;
+        }
+        var (places, lineCount) = LinkChip.Flow(widths, bubbleMaxW, gap);
+        lines = lineCount;
+        foreach (var p in places)
+            views.Add(new ChipView(p.Index, p.Line, p.X, p.Width, labels[p.Index], links[p.Index], loadings[p.Index], queueds[p.Index]));
+        return views;
+    }
+
+    /// <summary>Ellipsizes <paramref name="label"/> until its measured width fits
+    /// <paramref name="maxTextW"/> (binary search on the prefix length; ImGui measures).</summary>
+    private static string FitLabel(string label, float maxTextW)
+    {
+        if (label.Length == 0) return label;
+        if (maxTextW <= 0f) return "";
+        if (ImGui.CalcTextSize(label).X <= maxTextW) return label;
+        var lo = 0;
+        var hi = label.Length;
+        while (lo < hi)
+        {
+            var mid = (lo + hi + 1) / 2;
+            var candidate = mid >= label.Length ? label : label[..mid].TrimEnd() + "…";
+            if (ImGui.CalcTextSize(candidate).X <= maxTextW) lo = mid; else hi = mid - 1;
+        }
+        return lo <= 0 ? "…" : label[..lo].TrimEnd() + "…";
+    }
+
+    /// <summary>The extra slot height a message's link chips need (top gap + flowed chip block +
+    /// the waiting subtitle when the app is away): the measure-side twin of the chip draw, via
+    /// the same <see cref="LayoutChips"/>.</summary>
+    private float ChipsBlockHeight(ChatLink[] links, float bubbleMaxW, float scale)
+    {
+        if (links.Length == 0) return 0f;
+        var views = LayoutChips(links, bubbleMaxW, scale, out var lines, out var dim);
+        if (views.Count == 0) return 0f;
+        var lineH = ImGui.GetTextLineHeight();
+        var chipH = lineH + 2f * LinkChip.ChipPadY * scale;
+        var gap = LinkChip.ChipGap * scale;
+        return gap + LinkChip.BlockHeight(lines, chipH, gap, lineH, dim);
+    }
+
+    /// <summary>Drains background metadata results once per frame, advances the spinner phase
+    /// (frozen under reduced motion), and drops the wrap-slot memo when a chip's content or the
+    /// app-alive state changed (it changes the slot heights); the memo repopulates next frame.</summary>
+    private void PumpLinkMeta()
+    {
+        var stamp = Environment.TickCount64;
+        if (stamp == _linkPumpStamp) return;
+        _linkPumpStamp = stamp;
+        var changed = false;
+        while (_linkMetaDone.TryDequeue(out var done))
+        {
+            _linkMeta.Complete(done.Url, done.Meta, DateTime.UtcNow);
+            changed = true;
+        }
+        var dim = !AppHeartbeat.IsRecentlyAliveNow();
+        if (_linksDimPrev is null) _linksDimPrev = dim;
+        else if (_linksDimPrev != dim) { _linksDimPrev = dim; changed = true; }
+        if (changed)
+        {
+            _slotCache.Clear();
+            _slotEpoch.Clear();
+        }
+        if (!ReducedMotionPolicy.Enabled)
+        {
+            var dt = Math.Clamp(ImGui.GetIO().DeltaTime, 0f, 0.1f);
+            _spinnerPhase += dt * MathF.Tau * 0.45f;
+            if (_spinnerPhase >= MathF.Tau) _spinnerPhase -= MathF.Tau;
+        }
+    }
+
+    /// <summary>Starts the background OG metadata fetch for a URL when the cache allows it
+    /// (<see cref="LinkMetaCache.Begin"/> — one fetch per URL per session, failures retried
+    /// after the TTL). The page is validated with <see cref="MarketplaceFetchPolicy.ValidatePage"/>
+    /// before any request; the result is queued for the draw thread (ConcurrentQueue ->
+    /// PumpLinkMeta) — no draw-thread blocking.</summary>
+    private void EnsureLinkMeta(string url)
+    {
+        var page = MarketplaceFetchPolicy.ValidatePage(url);
+        if (page is null) return;
+        if (!_linkMeta.Begin(url, DateTime.UtcNow)) return;
+        var http = _linkHttp;
+        var done = _linkMetaDone;
+        _ = Task.Run(() =>
+        {
+            LinkMeta result;
+            try
+            {
+                using var req = new HttpRequestMessage(HttpMethod.Get, page);
+                using var resp = http.Send(req, HttpCompletionOption.ResponseHeadersRead);
+                var code = (int)resp.StatusCode;
+                if (code is 404 or 410)
+                    result = LinkMeta.Failed("Not found");
+                else if (!resp.IsSuccessStatusCode)
+                    result = LinkMeta.Failed("Unavailable");
+                else
+                {
+                    var html = ReadBoundedText(resp, MarketplaceFetchPolicy.MaxPageBytes);
+                    var og = OgParser.Parse(html);
+                    var image = og.ImageUrl is { Length: > 0 } img && MarketplaceFetchPolicy.ValidateImage(img) is not null
+                        ? img : null;
+                    result = LinkMeta.Ready(og.Title, image);
+                }
+            }
+            catch (OperationCanceledException) { result = LinkMeta.Failed("Timed out"); }
+            catch (Exception) { result = LinkMeta.Failed("Unavailable"); }
+            done.Enqueue((url, result));
+        });
+    }
+
+    /// <summary>Reads at most <paramref name="maxBytes"/> of a response body as UTF-8 text (the
+    /// OG tags live in the head; a huge page never gets read whole).</summary>
+    private static string ReadBoundedText(HttpResponseMessage resp, int maxBytes)
+    {
+        using var stream = resp.Content.ReadAsStream();
+        using var ms = new MemoryStream();
+        var buf = new byte[16 * 1024];
+        int n;
+        while ((n = stream.Read(buf, 0, buf.Length)) > 0)
+        {
+            var take = Math.Min(n, maxBytes - (int)ms.Length);
+            if (take > 0) ms.Write(buf, 0, take);
+            if (ms.Length >= maxBytes) break;
+        }
+        return Encoding.UTF8.GetString(ms.GetBuffer(), 0, (int)ms.Length);
     }
 
     /// <summary>The settled slot height DrawMessage reserves for a message (its Dummy height),
@@ -1375,9 +1673,11 @@ internal sealed class MessagesScreen
         if (_slotCache.Count >= 512)
         {
             // Simple bounded eviction: clear the whole cache when it grows past the cap (the
-            // next frame repopulates only the visible entries).
+            // next frame repopulates only the visible entries). The link-scan sibling shares
+            // the same key tuple and epoch, so it is dropped with it.
             _slotCache.Clear();
             _slotEpoch.Clear();
+            _linkCache.Clear();
         }
         _slotCache[key] = h;
         _slotEpoch.Add(key);
@@ -1406,7 +1706,8 @@ internal sealed class MessagesScreen
         // Text bubble: same wrap as DrawMessage (emoji-substituted, bubble width minus padding).
         var wrapped = WrapText(EmojiForDisplay(m.Body), bubbleMaxW - pad * 2f);
         var lines = wrapped.Split('\n');
-        return lines.Length * lineH + pad * 1.6f + 6f * scale;
+        // Marketplace link chips drawn under the bubble (same layout helper as the draw).
+        return lines.Length * lineH + pad * 1.6f + ChipsBlockHeight(LinksFor(m, width, bubbleMaxW, scale), bubbleMaxW, scale) + 6f * scale;
     }
 
     /// <summary>True when the trimmed body is exactly one astral catalog emoji AND the atlas can
