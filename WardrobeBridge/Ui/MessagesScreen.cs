@@ -196,7 +196,7 @@ internal sealed class MessagesScreen
             // same outline treatment as the tablet's bubbles, on the app-window card edge.
             var full = cardPos;
             var fullSize = cardSize;
-            dl.AddRect(full, full + fullSize, TabletChrome.GuiColor(bubbleOutline.Hairline), cardRadius, ImDrawFlags.RoundCornersAll, 3f * scale);
+            dl.AddRect(full, full + fullSize, TabletChrome.GuiColor(TabletChrome.WithAlpha(bubbleOutline.Stroke, 0.40f)), cardRadius, ImDrawFlags.RoundCornersAll, 3f * scale);
             dl.AddRect(full, full + fullSize, TabletChrome.GuiColor(bubbleOutline.Stroke), cardRadius, ImDrawFlags.RoundCornersAll, 1.5f * scale);
             if (_peer is null)
             {
@@ -365,7 +365,7 @@ internal sealed class MessagesScreen
         // rows bleed straight through the dropdown (user screenshot). Use the outlined-solid
         // recipe instead — fully opaque Surface — matching the standardized modal treatment.
         dl.AddRectFilled(panelMin, panelMax, TabletChrome.GuiColor(TabletChrome.Surface), 10f * scale);
-        dl.AddRect(panelMin, panelMax, TabletChrome.GuiColor(outline.Hairline), 10f * scale, ImDrawFlags.RoundCornersAll, 3f * scale);
+        dl.AddRect(panelMin, panelMax, TabletChrome.GuiColor(TabletChrome.WithAlpha(outline.Stroke, 0.40f)), 10f * scale, ImDrawFlags.RoundCornersAll, 3f * scale);
         dl.AddRect(panelMin, panelMax, TabletChrome.GuiColor(outline.Stroke), 10f * scale, ImDrawFlags.RoundCornersAll, 1.5f * scale);
         // Filter box: narrows the friends and is also where a manual Name@World is typed.
         // (The filter is submitted BEFORE the list so typing keeps keyboard focus.)
@@ -769,7 +769,7 @@ internal sealed class MessagesScreen
         }
         dl.PathLineTo(new Vector2(left, top + r));                                   // remaining edge
         dl.PathBezierQuadraticCurveTo(new Vector2(left, top), new Vector2(left + r, top));
-        dl.PathStroke(TabletChrome.GuiColor(bubbleOutline.Hairline), 0, 3.5f * scale);
+        dl.PathStroke(TabletChrome.GuiColor(TabletChrome.WithAlpha(bubbleOutline.Stroke, 0.40f)), 0, 3.5f * scale);
         dl.PathStroke(outline, 0, 1.5f * scale);
 
         // Content sits inside the outline stroke: the same 6*scale card inset the list side
