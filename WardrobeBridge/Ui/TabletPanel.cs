@@ -643,7 +643,19 @@ public sealed class TabletPanel : IUiPanel
 
                     // Clicking the tablet outside the app window (the strip around the card, below
                     // the notification bar) closes the app with the same zoom-back as Home.
-                    if (!_closingApp && _appOpenT >= 1f && ImGui.IsMouseClicked(ImGuiMouseButton.Left))
+                    // EXCEPTION: the status bar's slide-out notifications panel is a
+                    // foreground-draw-list overlay (no ImGui window) covering the right edge of
+                    // this strip. Without the swallow flag a click on the panel landed here and
+                    // CLOSED THE OPEN APP (the user's bug report): the panel's own click routing
+                    // (StatusBar.Draw -> Security/NotifyPanelHit.cs) dismisses the panel and
+                    // latches the provider's swallow flag for this and every other shell/app
+                    // handler to honour; the shell's handlers run before the bar's routing, so
+                    // they read that flag one frame behind the click (ClickSwallowHeld), the same
+                    // frame the shell's own CloseApp runs on.
+                    if (!_closingApp && _appOpenT >= 1f
+                        && !NotificationsProvider.Instance.ClickSwallowHeld
+                        && !NotificationsProvider.Instance.MouseOnPanel(ImGui.GetIO().MousePos)
+                        && ImGui.IsMouseClicked(ImGuiMouseButton.Left))
                     {
                         var mouse = ImGui.GetIO().MousePos;
                         var scrMin = tabletTop + new Vector2(TabletChrome.Bezel);
@@ -880,10 +892,13 @@ public sealed class TabletPanel : IUiPanel
             // Input: the whole device is the button. A press is tracked until the pointer moves
             // past the drag threshold; under it the release is a click (restores the tablet),
             // at or over it the press becomes a drag (moves the device, never restores).
+            // A click the notifications panel swallowed (it is drawn on the foreground list over
+            // the whole screen, so it covers the mini device too when open) never restores.
             var mouse = ImGui.GetIO().MousePos;
             var hovered = mouse.X >= p.X && mouse.X <= p.X + w && mouse.Y >= p.Y && mouse.Y <= p.Y + h;
             var threshold = MiniDevice.DragThreshold * scale;
-            if (ImGui.IsMouseClicked(ImGuiMouseButton.Left) && hovered)
+            if (ImGui.IsMouseClicked(ImGuiMouseButton.Left) && hovered && !NotificationsProvider.Instance.ClickSwallowHeld
+                && !NotificationsProvider.Instance.MouseOnPanel(mouse))
             {
                 _miniPressActive = true;
                 _miniDragging = false;
@@ -1072,7 +1087,10 @@ public sealed class TabletPanel : IUiPanel
     private void HandleDrag()
     {
         var io = ImGui.GetIO();
-        if (ImGui.IsMouseClicked(ImGuiMouseButton.Left) && !ImGui.IsAnyItemHovered())
+        // A click on the open notifications panel belongs to the panel (swallowed, see
+        // Security/NotifyPanelHit.cs): the bezel drag must not start from it either.
+        if (ImGui.IsMouseClicked(ImGuiMouseButton.Left) && !ImGui.IsAnyItemHovered()
+            && !NotificationsProvider.Instance.ClickSwallowHeld && !NotificationsProvider.Instance.MouseOnPanel(io.MousePos))
         {
             var mouse = io.MousePos;
             foreach (var (min, max) in _dragRects)
