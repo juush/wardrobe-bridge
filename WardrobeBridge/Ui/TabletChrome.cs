@@ -238,10 +238,11 @@ internal static class TabletChrome
             // anchors to the screen rect, so this does not shift the clock/notifications.
             // The bottom keeps a fixed 27px wallpaper gap.
             // Phone-only: the phone screen is narrower, so the app card gets a slightly wider
-            // margin (3px less per side than the tablet) — the tablet keeps 10f.
-            float AppWindowMargin = TabletPanel.NarrowLayout ? 7f : 10f;
-            contentPos = screenMin + new System.Numerics.Vector2(12f + AppWindowMargin, topInset + contentInset.Y);
-            contentSize = new System.Numerics.Vector2(screenSize.X - 24f - 2f * AppWindowMargin, screenSize.Y - topInset - contentInset.Y - 27f - AppWindowMargin);
+            // margin (3px less per side than the tablet) — the tablet keeps 10f. Phone bottom
+            // stays at 10: only the SIDES widen 3px per the request; the card's height is kept.
+            float appMarginX = TabletPanel.NarrowLayout ? 7f : 10f;
+            contentPos = screenMin + new System.Numerics.Vector2(12f + appMarginX, topInset + contentInset.Y);
+            contentSize = new System.Numerics.Vector2(screenSize.X - 24f - 2f * appMarginX, screenSize.Y - topInset - contentInset.Y - 27f - 10f);
         }
         else
         {
