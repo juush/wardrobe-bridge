@@ -51,6 +51,10 @@ public sealed class Plugin : IDalamudPlugin
     {
         _configuration = PluginInterface.GetPluginConfig() as Configuration ?? new Configuration();
         Ui.TabletFont.Directory = PluginInterface.ConfigDirectory.FullName;
+        // The notifications panel's profile-picture bubble caches its avatar file under the
+        // plugin config folder (avatars/) and uploads its texture on the framework thread via
+        // the texture provider — both are wired once here, before any draw.
+        Ui.ProfileAvatar.Configure(PluginInterface.ConfigDirectory.FullName, Textures);
         // The user's Settings "Font" pick (null = default Geist Sans) decides the tablet font;
         // a pick wins over the app's font sync (Security/TabletFontPolicy.cs).
         Ui.TabletFont.UserPick = _configuration.TabletFontFamily;
