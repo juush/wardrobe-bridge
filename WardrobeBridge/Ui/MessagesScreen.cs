@@ -863,13 +863,21 @@ internal sealed class MessagesScreen
         var anim = (Prev: list.Length, PrevId: lastId, Start: 0L, FirstNew: int.MaxValue, Stick: true, PrevSettledH: -1f);
         if (_msgAnim.TryGetValue(peer, out var prevAnim))
         {
-            if (list.Length > prevAnim.Prev || (list.Length > 0 && lastId != prevAnim.PrevId))
+            if (list.Length > prevAnim.Prev)
             {
-                // Growth (or replacement): restart the timer, mark everything from the old
-                // count (or the newest index) onward as entering. The lock latch carries over:
-                // if the user was glued to the bottom they stay glued through the new arrival.
+                // Growth: restart the timer, mark everything from the old count (or the newest
+                // index) onward as entering. The lock latch carries over: if the user was glued
+                // to the bottom they stay glued through the new arrival.
                 var fn = Math.Min(prevAnim.Prev, Math.Max(0, list.Length - 1));
                 anim = (list.Length, lastId, nowMs, fn, prevAnim.Stick, prevAnim.PrevSettledH);
+            }
+            else if (list.Length > 0 && lastId != prevAnim.PrevId)
+            {
+                // Same-length id swap: the optimistic send's echo replacing the local message's
+                // temporary id. NOT a new arrival — restarting here would zero the slide
+                // (PrevSettledH is "unknown" mid-slide) and SNAP every mid-flight bubble to its
+                // final position. Adopt the new id and let the running slide continue.
+                anim = (prevAnim.Prev, lastId, prevAnim.Start, prevAnim.FirstNew, prevAnim.Stick, prevAnim.PrevSettledH);
             }
             else
             {
