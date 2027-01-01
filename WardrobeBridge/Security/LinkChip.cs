@@ -45,11 +45,14 @@ public static class LinkChip
     // --- Embed card (a link whose metadata is Ready draws as a card: thumbnail + name + a
     // --- "Download with Wardrobe" button) ---
 
-    /// <summary>The embed card's width (scaled): spans the bubble column up to this cap.</summary>
+    /// <summary>The embed card's width: the full message-bubble column (the card IS the row;
+    /// the width scales with it). Kept as a floor/cap knob for tests.</summary>
     public const float CardMaxWidth = 240f;
 
-    /// <summary>Thumbnail's square edge inside the card (scaled).</summary>
-    public const float CardThumb = 40f;
+    /// <summary>Thumbnail's square edge inside the card (scaled). Tall enough to dominate the
+    /// card (the name and button rows sit right of it / below it); the card's height derives
+    /// from it.</summary>
+    public const float CardThumb = 112f;
 
     /// <summary>Inner padding of the card on all sides (scaled).</summary>
     public const float CardPad = 8f;
@@ -73,8 +76,10 @@ public static class LinkChip
 
     /// <summary>The card's width inside <paramref name="bubbleMaxW"/>: the design width capped
     /// by the column (scaled).</summary>
+    /// <summary>The embed card's width: the full message-bubble column (the card IS the row;
+    /// the width scales with it, never beyond it).</summary>
     public static float CardWidth(float bubbleMaxW, float scale)
-        => Math.Clamp(CardMaxWidth * scale, 0f, MathF.Max(0f, bubbleMaxW));
+        => Math.Clamp(bubbleMaxW, 0f, MathF.Max(0f, bubbleMaxW));
 
     /// <summary>
     /// Flows a message's links where some draw as full-width embed cards and the rest as

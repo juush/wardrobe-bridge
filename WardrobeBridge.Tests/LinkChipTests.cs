@@ -120,11 +120,10 @@ public class LinkChipTests
     // --- Embed card layout ---
 
     [Fact]
-    public void CardWidth_spans_the_column_up_to_the_design_cap()
+    public void CardWidth_spans_the_full_message_column()
     {
-        // Wide column: the design width wins (scaled) — needs to exceed the scaled cap.
-        Assert.Equal(240f * 2f, LinkChip.CardWidth(500f, 2f));
-        // Narrow column: clamped to the column.
+        // The card IS the row: its width equals the bubble column (scale-independent).
+        Assert.Equal(500f, LinkChip.CardWidth(500f, 2f));
         Assert.Equal(90f, LinkChip.CardWidth(90f, 2f));
         Assert.Equal(0f, LinkChip.CardWidth(0f, 2f));
     }
