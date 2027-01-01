@@ -256,8 +256,8 @@ internal sealed class MessengerService
     /// Sends ONE sync envelope to a peer over the ENCODED tell path (marker chunks): the
     /// counterpart of plain <see cref="Send"/> for structured Wardrobe-to-Wardrobe signals.
     /// Envelopes never appear in the conversation transcript — they are protocol, not chat —
-    /// but the reply-side handling may add a system line ("sync request from …") so the user
-    /// sees what happened. False when messaging is off, the player is not logged in, or the
+    /// but <see cref="SyncNote"/> records what the user did as a system line so the SENDER has
+    /// feedback too. False when messaging is off, the player is not logged in, or the
     /// envelope does not fit the codec's budget (it must; SyncEnvelope caps it far below).
     /// </summary>
     public bool SendEnvelope(string peer, string envelope)
@@ -274,7 +274,27 @@ internal sealed class MessengerService
             foreach (var c in chunks)
                 _outbox.Enqueue((peer, c.Wire));
         }
+        SyncNote(peer, envelope);
         return true;
+    }
+
+    /// <summary>Sender-side feedback: a system line noting the sync signal WE just sent (the
+    /// recipient sees their own line from <see cref="HandleSyncEnvelope"/>). Kept terse and
+    /// action-shaped ("you asked X to sync") rather than protocol-shaped.</summary>
+    private void SyncNote(string peer, string envelope)
+    {
+        if (!SyncEnvelope.TryParse(envelope, out var kind, out _))
+            return;
+        var note = kind switch
+        {
+            SyncEnvelope.KindSyncRequest => "you asked them to sync",
+            SyncEnvelope.KindSyncApprove => "you approved the sync",
+            SyncEnvelope.KindSyncDeny => "you declined the sync request",
+            SyncEnvelope.KindSyncCancel => "you revoked the sync pair",
+            _ => null,
+        };
+        if (note is not null)
+            AddMessage(peer, null, outgoing: false, body: note, system: true);
     }
 
     /// <summary>

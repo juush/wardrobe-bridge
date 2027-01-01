@@ -105,10 +105,13 @@ public class SyncInboxTests : IDisposable
         Assert.Null(inbox.OnEnvelope("P@S", SyncEnvelope.KindSyncCancel));
         Assert.Equal(SyncPairs.PairState.None, inbox.StateOf("P@S"));
 
-        // Re-pair, then we revoke: no tell needed, row gone.
+        // Re-pair, then we revoke: the cancel envelope goes out so their side tears down too.
         inbox.OnEnvelope("P@S", SyncEnvelope.KindSyncRequest);
         inbox.LocalAction("P@S", SyncPairs.Event.LocalDecision, true);
-        Assert.Null(inbox.LocalAction("P@S", SyncPairs.Event.Revoke, false));
+        var cancel = inbox.LocalAction("P@S", SyncPairs.Event.Revoke, false);
+        Assert.NotNull(cancel);
+        Assert.True(SyncEnvelope.TryParse(cancel, out var cancelKind, out _));
+        Assert.Equal(SyncEnvelope.KindSyncCancel, cancelKind);
         Assert.Equal(SyncPairs.PairState.None, inbox.StateOf("P@S"));
     }
 

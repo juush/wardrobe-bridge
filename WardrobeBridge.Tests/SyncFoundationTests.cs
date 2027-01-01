@@ -119,10 +119,15 @@ public class SyncPairsTests
     [Fact]
     public void Revoke_ends_a_pair_from_either_side()
     {
-        var (s, _) = SyncPairs.Transition(SyncPairs.PairState.Paired, SyncPairs.Event.Revoke, Us, false);
+        // WE revoke: the pair drops AND a cancel tell goes out so their side tears down too.
+        var (s, reply) = SyncPairs.Transition(SyncPairs.PairState.Paired, SyncPairs.Event.Revoke, Us, false);
         Assert.Equal(SyncPairs.PairState.None, s);
-        (s, _) = SyncPairs.Transition(SyncPairs.PairState.Paired, SyncPairs.Event.Revoke, Them, false);
+        Assert.Equal(SyncPairs.Kind.Cancel, reply);
+        // THEY revoke: our state just drops (their cancel arrives as the PeerDecision path's
+        // cancel mapping in SyncInbox).
+        (s, reply) = SyncPairs.Transition(SyncPairs.PairState.Paired, SyncPairs.Event.Revoke, Them, false);
         Assert.Equal(SyncPairs.PairState.None, s);
+        Assert.Null(reply);
     }
 
     [Fact]

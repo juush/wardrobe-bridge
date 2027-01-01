@@ -79,8 +79,10 @@ public static class SyncPairs
             // Peer approves/denies OUR outstanding request.
             (Event.PeerDecision, false) when state == PairState.Requested =>
                 approve ? (PairState.Paired, null) : (PairState.None, null),
-            // Either side revokes a live pair.
-            (Event.Revoke, _) when state == PairState.Paired => (PairState.None, null),
+            // Either side revokes a live pair. WE revoke: send the cancel so their side tears
+            // down too (nothing pairs silently); THEY revoke: our state just drops.
+            (Event.Revoke, true) when state == PairState.Paired => (PairState.None, Kind.Cancel),
+            (Event.Revoke, false) when state == PairState.Paired => (PairState.None, null),
             (Event.Revoke, true) => (PairState.None, null),
             // Everything else is a stale/duplicate signal: keep state, reply nothing.
             _ => (state, null),
@@ -103,5 +105,6 @@ public static class SyncPairs
         public const string Request = SyncEnvelope.KindSyncRequest;
         public const string Approve = SyncEnvelope.KindSyncApprove;
         public const string Deny = SyncEnvelope.KindSyncDeny;
+        public const string Cancel = SyncEnvelope.KindSyncCancel;
     }
 }
