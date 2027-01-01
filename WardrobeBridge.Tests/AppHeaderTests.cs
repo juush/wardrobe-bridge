@@ -26,9 +26,11 @@ public class AppHeaderTests
     private const float Gap = 6f;
 
     // ---- geometry mirroring the bar's real numbers -------------------------------------------
-    // Bar: 760 wide, actions start at the centre pill's right edge (centre pill is ~100 wide
-    // centred), so the strip starts around x=430 and runs right. Three icon-only actions
-    // (pillH wide = 25) and one word action ("Pop out" ~48 wide -> 76) fit comfortably.
+    // Bar: 760 wide, the app-name pill is centred (about 100 wide): its left edge is CentreMinX,
+    // right edge CentreMaxX. The back action rides LEFT of the pill (growing leftward from
+    // CentreMinX) and the rest flow RIGHT from CentreMaxX. Three icon-only actions (pillH
+    // wide = 25) plus one word action ("Pop out" ~48 wide -> 76) fit comfortably.
+    private const float CentreMinX = 330f;
     private const float CentreMaxX = 430f;
     private const float BarRightX = 754f;
 
@@ -47,18 +49,35 @@ public class AppHeaderTests
             Kind = kind, Tone = tone, Invoked = invoked,
         };
 
-    /// <summary>The pilot app's four actions, in the order the Messages provider would return.</summary>
+    /// <summary>The pilot provider's actions with a conversation open: back (left of the app
+    /// name), "+" (right of it) and pop out (right). The "×" close pill is gone from the strip
+    /// — the app still closes via the strip outside-click / the centre pill.</summary>
     private static AppHeader.AppHeaderAction[] Pilot() => new[]
     {
         A(AppHeader.BackId, order: 10, glyph: "<", kind: AppHeader.ActionKind.Primary),
         A("new-message", order: 20, glyph: "+"),
         A("pop-out", order: 30, glyph: "Pop out", kind: AppHeader.ActionKind.Toggle),
-        A(AppHeader.CloseId, order: 40, glyph: "x", kind: AppHeader.ActionKind.Close),
+    };
+
+    /// <summary>The pilot provider's actions with NO conversation open: no pop out — absent,
+    /// not disabled/muted (no residual slot or gap).</summary>
+    private static AppHeader.AppHeaderAction[] PilotNoSelection() => new[]
+    {
+        A(AppHeader.BackId, order: 10, glyph: "<", kind: AppHeader.ActionKind.Primary),
+        A("new-message", order: 20, glyph: "+"),
     };
 
     private static IReadOnlyList<AppHeader.Slot> SlotsFor(IReadOnlyList<AppHeader.AppHeaderAction> actions, float[]? widths = null)
     {
         widths ??= actions.Select(_ => 0f).ToArray(); // icon-only pills: min width = pillH
+        return AppHeader.Layout(actions, widths, BarTop, BarHeight, CentreMinX, CentreMaxX, PillH, PillPad, Gap);
+    }
+
+    /// <summary>The old right-only layout (no centre pill left edge): anything that lands
+    /// left-designated flows right, so behaviour degrades to the original.</summary>
+    private static IReadOnlyList<AppHeader.Slot> SlotsForRightOnly(IReadOnlyList<AppHeader.AppHeaderAction> actions, float[]? widths = null)
+    {
+        widths ??= actions.Select(_ => 0f).ToArray();
         return AppHeader.Layout(actions, widths, BarTop, BarHeight, CentreMaxX, PillH, PillPad, Gap);
     }
 
@@ -157,17 +176,29 @@ public class AppHeaderTests
     // ---- layout + hit test --------------------------------------------------------------------
 
     [Fact]
-    public void Slots_sit_in_line_right_after_the_centre_pill_in_action_order()
+    public void The_back_action_sits_left_of_the_app_name_and_the_rest_flow_right()
     {
+        // The strip reads [<] [app name] [+] [Pop out]: back LEFT of the pill, the rest RIGHT.
         var actions = AppHeader.Resolve(Pilot());
         var slots = SlotsFor(actions);
-        Assert.Equal(4, slots.Count);
-        Assert.Equal(new[] { "back", "new-message", "pop-out", "close" }, slots.Select(s => s.Action.Id));
+        Assert.Equal(3, slots.Count);
+        Assert.Equal(new[] { "back", "new-message", "pop-out" }, slots.Select(s => s.Action.Id));
 
-        // Left to right, each slot starting one gap after the previous slot's right edge.
-        Assert.Equal(CentreMaxX + Gap, slots[0].Min.X, 3);
-        for (var i = 1; i < slots.Count; i++)
-            Assert.Equal(slots[i - 1].Max.X + Gap, slots[i].Min.X, 3);
+        var back = slots[0];
+        var plus = slots[1];
+        var pop = slots[2];
+
+        Assert.Equal(AppHeader.SlotSide.Left, back.Side);
+        Assert.Equal(AppHeader.SlotSide.Right, plus.Side);
+        Assert.Equal(AppHeader.SlotSide.Right, pop.Side);
+
+        // Back's right edge sits one gap before the pill's left edge (it hugs the name pill).
+        Assert.Equal(CentreMinX - Gap, back.Max.X, 3);
+        Assert.True(back.Max.X < CentreMinX, "back must be left of the app-name pill");
+        // The right-hand actions start one gap after the pill's right edge and chain rightward.
+        Assert.Equal(CentreMaxX + Gap, plus.Min.X, 3);
+        Assert.Equal(plus.Max.X + Gap, pop.Min.X, 3);
+        Assert.True(plus.Min.X > CentreMaxX, "the + must be right of the app-name pill");
 
         // All pills share the same vertical band: centred in the bar.
         var expectedY = BarTop + (BarHeight - PillH) * 0.5f;
@@ -179,10 +210,54 @@ public class AppHeaderTests
     }
 
     [Fact]
+    public void Without_a_left_edge_the_layout_degrades_to_right_only()
+    {
+        // A caller with no centre-pill left geometry gets the original right-only layout: the
+        // back action just joins the right-hand chain (no left slot exists).
+        var actions = AppHeader.Resolve(Pilot());
+        var slots = SlotsForRightOnly(actions);
+        Assert.Equal(3, slots.Count);
+        Assert.All(slots, s => Assert.Equal(AppHeader.SlotSide.Right, s.Side));
+        Assert.Equal(CentreMaxX + Gap, slots[0].Min.X, 3); // back starts at the pill's right edge
+        for (var i = 1; i < slots.Count; i++)
+            Assert.Equal(slots[i - 1].Max.X + Gap, slots[i].Min.X, 3);
+    }
+
+    [Fact]
+    public void IsLeftSide_defaults_to_back_and_can_be_nominated()
+    {
+        Assert.True(AppHeader.IsLeftSide(AppHeader.BackId));
+        Assert.False(AppHeader.IsLeftSide("new-message"));
+        Assert.False(AppHeader.IsLeftSide("pop-out"));
+        Assert.False(AppHeader.IsLeftSide(null));
+        // A caller can nominate a different action to ride left.
+        Assert.True(AppHeader.IsLeftSide("options", leftId: "options"));
+        Assert.False(AppHeader.IsLeftSide(AppHeader.BackId, leftId: "options"));
+    }
+
+    [Fact]
+    public void A_pop_out_can_be_absent_entirely_with_no_residual_slot_or_gap()
+    {
+        // The pop-out is only PRESENT while a conversation is open: with no selection the
+        // provider emits no pop-out action at all (not a disabled pill), so the strip has no
+        // slot for it and the remaining pills close up — no leftover gap where it used to be.
+        var withPop = SlotsFor(AppHeader.Resolve(Pilot()));
+        var noPop = SlotsFor(AppHeader.Resolve(PilotNoSelection()));
+        Assert.Equal(3, withPop.Count);
+        Assert.Equal(2, noPop.Count);
+        Assert.Equal(new[] { "back", "new-message" }, noPop.Select(s => s.Action.Id));
+        Assert.DoesNotContain(noPop, s => s.Action.Id == "pop-out");
+        // The "+" keeps the exact same rect whether pop-out is present or not: the absent
+        // action leaves no gap behind it.
+        Assert.Equal(withPop[1].Min, noPop[1].Min);
+        Assert.Equal(withPop[1].Max, noPop[1].Max);
+    }
+
+    [Fact]
     public void An_icon_only_pill_is_at_least_pill_height_wide_and_a_labelled_one_grows_with_its_text()
     {
         var actions = AppHeader.Resolve(Pilot());
-        var widths = new[] { 8f, 10f, 48f, 8f }; // measured text widths, e.g. ImGui.CalcTextSize
+        var widths = new[] { 8f, 10f, 48f }; // measured text widths, e.g. ImGui.CalcTextSize
         var slots = SlotsFor(actions, widths);
         // An icon-only glyph narrower than pillH - 2*pad (25 - 28 < 0) is text-width driven:
         // 8 + 28 = 36. The floor is pillH, so a glyph-only pill can never be narrower than it is
@@ -192,10 +267,10 @@ public class AppHeaderTests
         // "Pop out": 48 + 28 = 76 — the pill takes the text's width, identically to the app's
         // own header pills (MessagesScreen.DrawHeaderPill).
         Assert.Equal(76f, slots[2].Width, 3);
-        Assert.Equal(36f, slots[3].Width, 3);
         // An unglyphed action has text 0 + 2*14 = 28 (still above the pillH=25 floor, since the
         // pad alone exceeds the padding-free glyph case) — the layout keeps max(pillH, text + 28).
-        var empty = AppHeader.Layout(AppHeader.Resolve(new[] { A("empty") }), new[] { 0f }, BarTop, BarHeight, CentreMaxX, PillH, PillPad, Gap);
+        var empty = AppHeader.Layout(AppHeader.Resolve(new[] { A("empty") }), new[] { 0f },
+            BarTop, BarHeight, CentreMinX, CentreMaxX, PillH, PillPad, Gap);
         Assert.Equal(28f, empty[0].Width, 3);
     }
 
@@ -211,17 +286,24 @@ public class AppHeaderTests
         Assert.Equal("pop-out", AppHeader.HitTest(slots, pop.Max, slots.Count));
         Assert.Equal("pop-out", AppHeader.HitTest(slots, new Vector2(pop.Min.X, pop.Centre.Y), slots.Count));
         Assert.Equal("pop-out", AppHeader.HitTest(slots, new Vector2(pop.Max.X, pop.Centre.Y), slots.Count));
+        // …and the left-side back slot is hit-tested the same way.
+        var back = slots[0];
+        Assert.Equal("back", AppHeader.HitTest(slots, back.Centre, slots.Count));
+        Assert.Equal("back", AppHeader.HitTest(slots, back.Max, slots.Count)); // its edge nearest the pill
     }
 
     [Fact]
     public void A_click_in_the_gaps_or_away_from_the_strip_hits_no_action()
     {
         var slots = SlotsFor(AppHeader.Resolve(Pilot()));
-        // The gap between two pills (slots[0].Max.X + 1 .. slots[1].Min.X - 1) is a miss.
-        var between = new Vector2((slots[0].Max.X + slots[1].Min.X) * 0.5f, slots[0].Centre.Y);
+        // The gap between the back pill and the app-name pill is a miss.
+        var betweenPill = new Vector2((slots[0].Max.X + CentreMinX) * 0.5f, slots[0].Centre.Y);
+        Assert.Null(AppHeader.HitTest(slots, betweenPill, slots.Count));
+        // The gap between two right-hand pills is a miss.
+        var between = new Vector2((slots[1].Max.X + slots[2].Min.X) * 0.5f, slots[1].Centre.Y);
         Assert.Null(AppHeader.HitTest(slots, between, slots.Count));
         // A point left of the strip and a point above the band miss.
-        Assert.Null(AppHeader.HitTest(slots, new Vector2(CentreMaxX - 20f, slots[0].Centre.Y), slots.Count));
+        Assert.Null(AppHeader.HitTest(slots, new Vector2(CentreMinX - 200f, slots[0].Centre.Y), slots.Count));
         Assert.Null(AppHeader.HitTest(slots, new Vector2(slots[0].Centre.X, BarTop - 5f), slots.Count));
     }
 
@@ -229,15 +311,17 @@ public class AppHeaderTests
     public void A_disabled_action_still_owns_its_hit_zone_but_is_a_no_op()
     {
         // The contract: disabled actions hold layout space and their slot's hit zone (a click
-        // on them must not fall through to the app underneath); the shell fires nothing.
+        // on them must not fall through to the app underneath); the shell fires nothing. NB:
+        // pop-out is now ABSENT rather than disabled without a selection — this pins the
+        // disabled contract itself on a synthetic action.
         var actions = AppHeader.Resolve(new[]
         {
             A("back", 10, glyph: "<"),
-            A("pop-out", 20, glyph: "Pop out", enabled: false),
+            A("options", 20, glyph: "Pop out", enabled: false),
         });
         var slots = SlotsFor(actions);
         var hit = AppHeader.HitTest(slots, slots[1].Centre, slots.Count);
-        Assert.Equal("pop-out", hit);
+        Assert.Equal("options", hit);
         var action = slots[1].Action;
         Assert.False(action.Enabled);
         // The shell's guard: an action only fires when Enabled.
@@ -251,12 +335,13 @@ public class AppHeaderTests
     [Fact]
     public void Slots_overflowing_the_bar_are_clamped_to_a_leading_prefix()
     {
-        // A narrow bar: only the first two slots fit before the right inset. FittingCount stops
-        // at the first slot that would cross it (never splits a slot); the bar paints and hit
-        // tests only that prefix, so an invisible tail can never steal the app's clicks.
+        // A narrow bar: only the prefix that fits before the right inset is drawn/hittable.
+        // FittingCount stops at the first slot that would cross it (never splits a slot); the
+        // bar paints and hit tests only that prefix, so an invisible tail can never steal the
+        // app's clicks. (The left-side back slot always fits — its Max.X is left of centre.)
         var actions = AppHeader.Resolve(Pilot());
         var slots = SlotsFor(actions);
-        var narrow = slots[1].Max.X + 1f; // one px past the second slot's right edge
+        var narrow = slots[1].Max.X + 1f; // one px past the "+" slot's right edge
         Assert.Equal(2, AppHeader.FittingCount(slots, narrow));
         Assert.Equal(slots.Count, AppHeader.FittingCount(slots, BarRightX));
         // A click on the overflowing tail is not hittable when only the prefix is visible.
@@ -335,10 +420,10 @@ public class AppHeaderTests
         AppHeaderRegistry.Clear();
         try
         {
-            var provider = new FakeProvider { AppId = "messages", Actions = new[] { A("close", 1, glyph: "x"), A("back", 0, glyph: "<") } };
+            var provider = new FakeProvider { AppId = "messages", Actions = new[] { A("options", 1, glyph: "o"), A("back", 0, glyph: "<") } };
             AppHeaderRegistry.Register(provider);
             var got = AppHeaderRegistry.ActionsFor("messages", State("messages"));
-            Assert.Equal(new[] { "back", "close" }, got.Select(a => a.Id));
+            Assert.Equal(new[] { "back", "options" }, got.Select(a => a.Id));
             // The provider only sees its own app's id.
             Assert.Equal("messages", provider.LastState!.AppId);
             // Another app does not borrow Messages' actions.

@@ -174,13 +174,35 @@ public static class AppHeader
     /// build the same list with the same inputs) and the bar can never disagree about where
     /// the hit zones are.
     /// </summary>
-    public readonly record struct Slot(AppHeaderAction Action, Vector2 Min, Vector2 Max)
+    public readonly record struct Slot(AppHeaderAction Action, Vector2 Min, Vector2 Max, SlotSide Side = SlotSide.Right)
     {
         public Vector2 Size => Max - Min;
         public float Width => Max.X - Min.X;
         public float Height => Max.Y - Min.Y;
         public Vector2 Centre => (Min + Max) * 0.5f;
     }
+
+    /// <summary>
+    /// Where a slot sits relative to the app-name pill: LEFT (the back action, so the strip
+    /// reads [‹] [name] [+ …]) or RIGHT (the rest, flowing right from the name). The layout
+    /// splits the action list by <see cref="IsLeftSide"/> and lays each side out from the
+    /// pill's edge; the renderer and the hit test use the slot rects, so the side is only a
+    /// label — the geometry is the source of truth.
+    /// </summary>
+    public enum SlotSide
+    {
+        Right,
+        Left,
+    }
+
+    /// <summary>
+    /// True when an action belongs LEFT of the app-name pill: the back action (by the reserved
+    /// <see cref="BackId"/>, or a caller-nominated left id). Everything else — "+", pop out,
+    /// options, and any future action — flows to the RIGHT of the pill.
+    /// </summary>
+    public static bool IsLeftSide(string? actionId, string? leftId = null)
+        => !string.IsNullOrEmpty(actionId) &&
+           string.Equals(actionId, leftId ?? BackId, StringComparison.Ordinal);
 
     /// <summary>
     /// The bar's slot layout: walks the actions and lays each pill out immediately beside the
@@ -200,22 +222,81 @@ public static class AppHeader
         float pillH,
         float pillPad,
         float gap)
+        => Layout(actions, textWidths, barTop, barHeight, centreMinX: float.NegativeInfinity,
+            centreMaxX, pillH, pillPad, gap, leftId: BackId);
+
+    /// <summary>
+    /// The side-aware layout: the action list is split by <see cref="IsLeftSide"/> (the back
+    /// action — or <paramref name="leftId"/> — rides LEFT of the app-name pill; everything
+    /// else flows RIGHT). The left slots grow leftward from <paramref name="centreMinX"/> (the
+    /// pill's left edge) and the right slots grow rightward from <paramref name="centreMaxX"/>
+    /// (its right edge), so the strip reads [‹] [name] [+ …]. Both sides are centred vertically
+    /// on the bar. Slot order in the returned list is the caller's action order (side is
+    /// carried on each Slot), so renderer and tests see the same rects either way.
+    ///
+    /// A negative-infinity <paramref name="centreMinX"/> means "no left side exists" (the
+    /// original right-only layout): any left-designated action then just flows right, so a
+    /// caller that has no pill-left geometry degrades to the old behaviour.
+    /// </summary>
+    public static IReadOnlyList<Slot> Layout(
+        IReadOnlyList<AppHeaderAction> actions,
+        IReadOnlyList<float> textWidths,
+        float barTop,
+        float barHeight,
+        float centreMinX,
+        float centreMaxX,
+        float pillH,
+        float pillPad,
+        float gap,
+        string? leftId = null)
     {
         var result = new List<Slot>(actions.Count);
         if (actions.Count == 0)
             return result;
 
-        var x = centreMaxX + gap;
         var y = barTop + (barHeight - pillH) * 0.5f;
+        var haveLeft = !float.IsNegativeInfinity(centreMinX);
+
+        // Measure every pill once (width depends only on its text), then place: the LEFT ones
+        // grow leftward from the pill's left edge, the RIGHT ones rightward from its right
+        // edge. Results stay in the CALLER'S action order (side is carried on each Slot), so
+        // the bar's fitting-prefix/hit-test helpers keep working off one stable list.
+        var widths = new float[actions.Count];
         for (var i = 0; i < actions.Count; i++)
         {
             var textW = i < textWidths.Count ? textWidths[i] : 0f;
-            var w = MathF.Max(pillH, textW + pillPad * 2f);
-            var min = new Vector2(x, y);
-            var max = min + new Vector2(w, pillH);
-            result.Add(new Slot(actions[i], min, max));
-            x = max.X + gap;
+            widths[i] = MathF.Max(pillH, textW + pillPad * 2f);
         }
+
+        // The right cursor starts just past the pill; the left cursor just before it. Left
+        // actions fill from the pill outward (reverse walk), then we emit in action order.
+        var xRight = centreMaxX + gap;
+        var xLeftRightEdge = haveLeft ? centreMinX - gap : 0f;
+        var placed = new Slot[actions.Count];
+        var have = new bool[actions.Count];
+        for (var i = 0; i < actions.Count; i++)
+        {
+            if (haveLeft && IsLeftSide(actions[i].Id, leftId)) continue;
+            var min = new Vector2(xRight, y);
+            var max = min + new Vector2(widths[i], pillH);
+            placed[i] = new Slot(actions[i], min, max, SlotSide.Right);
+            have[i] = true;
+            xRight = max.X + gap;
+        }
+        if (haveLeft)
+        {
+            for (var i = actions.Count - 1; i >= 0; i--)
+            {
+                if (!IsLeftSide(actions[i].Id, leftId)) continue;
+                var max = new Vector2(xLeftRightEdge, y + pillH);
+                var min = new Vector2(max.X - widths[i], y);
+                placed[i] = new Slot(actions[i], min, max, SlotSide.Left);
+                have[i] = true;
+                xLeftRightEdge = min.X - gap;
+            }
+        }
+        for (var i = 0; i < actions.Count; i++)
+            if (have[i]) result.Add(placed[i]);
         return result;
     }
 
