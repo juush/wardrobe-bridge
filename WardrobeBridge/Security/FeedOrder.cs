@@ -28,9 +28,25 @@ public static class FeedOrder
     {
         var n = posts.Count;
         if (n <= 1) return n == 1 ? new[] { posts[0] } : Array.Empty<T>();
+        if (posts is T[] alreadyArr)
+        {
+            // Linear pre-pass on the caller's array: when it is already in the agreed order
+            // (the overwhelmingly common case — the app sorts before pushing) return it as-is:
+            // no copy, no sort. The input is treated as read-only (callers never mutate a
+            // pushed array afterwards), so handing it back is safe and keeps the array's
+            // identity stable, which identity-gated consumers rely on.
+            for (var i = 1; i < n; i++)
+            {
+                if (Compare(id(alreadyArr[i - 1]), created(alreadyArr[i - 1]), id(alreadyArr[i]), created(alreadyArr[i])) <= 0)
+                    continue;
+                var copy = (T[])alreadyArr.Clone();
+                Array.Sort(copy, (a, b) => Compare(id(a), created(a), id(b), created(b)));
+                return copy;
+            }
+            return alreadyArr;
+        }
         var arr = posts.ToArray();
-        // Linear pre-pass: skip the allocation + sort when the push is already in the agreed
-        // order (the overwhelmingly common case — the app sorts before pushing).
+        // Linear pre-pass: skip the sort when the copy is already in the agreed order.
         for (var i = 1; i < n; i++)
         {
             if (Compare(id(arr[i - 1]), created(arr[i - 1]), id(arr[i]), created(arr[i])) <= 0)

@@ -62,4 +62,22 @@ public class FeedOrderTests
     }
 
     private sealed record Probe(string Id, DateTime Created);
+
+    [Fact]
+    public void Already_ordered_array_input_is_returned_without_a_copy()
+    {
+        // The no-op fast path returns the CALLER'S array (same reference), so identity-gated
+        // consumers see a stable array on unchanged re-pushes; a new empty/singleton array is
+        // still allocated fresh (their contents cannot be aliased).
+        var ordered = new[] { new Probe("cc", T0), new Probe("bb", T0), new Probe("aa", T0) };
+        var same = FeedOrder.Ordered(ordered, p => p.Id, p => p.Created);
+        Assert.Same(ordered, same);
+
+        var unordered = new[] { new Probe("aa", T0), new Probe("cc", T0), new Probe("bb", T0) };
+        var resorted = FeedOrder.Ordered(unordered, p => p.Id, p => p.Created);
+        Assert.NotSame(unordered, resorted);
+        Assert.Equal(new[] { "cc", "bb", "aa" }, resorted.Select(p => p.Id));
+        // The input was not mutated.
+        Assert.Equal(new[] { "aa", "cc", "bb" }, unordered.Select(p => p.Id));
+    }
 }
