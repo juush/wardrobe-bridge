@@ -92,7 +92,7 @@ internal sealed class MessagesHeaderProvider : AppHeader.IAppHeaderProvider
                     Kind = AppHeader.ActionKind.Toggle,
                     Order = 30,
                     Enabled = selected is not null,
-                    Accent = true,
+                    Tone = AppHeader.ActionTone.Emphasised,
                     Tooltip = "Bring the chat back into the tablet",
                     Invoked = _callbacks.PopIn,
                 }

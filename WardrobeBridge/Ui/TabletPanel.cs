@@ -749,6 +749,7 @@ public sealed class TabletPanel : IUiPanel
                     : _screen == Screen.Radio ? RadioGate.AppId
                     : null;
                 StatusBar.AppAnimating = _closingApp || _appOpenT < 1f;
+                StatusBar.ReducedMotion = ReducedMotion;
                 var selectedPeer = _screen == Screen.Messages ? _messages.SelectedPeer : null;
                 StatusBar.AppHeaderState = new MessagesHeaderProvider.State
                 {

@@ -76,6 +76,12 @@ internal sealed class StatusBar
     /// (the shell passes its own snapshot through).</summary>
     public static object? AppHeaderState { get; set; }
 
+    /// <summary>True when the user prefers reduced motion (the shell's single preference hook,
+    /// TabletPanel.ReducedMotion). With reduced motion the bar snaps rather than sliding, so
+    /// the header actions are NOT hidden while the app window animates — there is no slide to
+    /// hide behind (<see cref="AppHeader.ActionsHidden"/>).</summary>
+    public static bool ReducedMotion { get; set; }
+
     /// <summary>The slots laid out by the last Draw (AppHeader.Slot, in the resolved action
     /// order) — published for the shell's strip click handler, which runs BEFORE the bar in
     /// the frame and must know a click is a header action's, not the strip's (a header click
@@ -162,7 +168,7 @@ internal sealed class StatusBar
         // bar is drawn/hit-tested (never an invisible tail stealing the app's clicks).
         IReadOnlyList<AppHeader.Slot> headerSlots = Array.Empty<AppHeader.Slot>();
         var headerVisible = 0;
-        if (actions.Count > 0 && !AppHeader.ActionsHidden(AppAnimating, false))
+        if (actions.Count > 0 && !AppHeader.ActionsHidden(AppAnimating, ReducedMotion))
         {
             var textWidths = new float[actions.Count];
             for (var i = 0; i < actions.Count; i++)
@@ -186,16 +192,22 @@ internal sealed class StatusBar
             if (!string.IsNullOrEmpty(action.Tooltip) && hovered)
                 ImGui.SetTooltip(action.Tooltip);
 
+            // Colours are resolved HERE, per frame, from the active theme tokens (resolved at
+            // draw time inside the shell's per-app theme scope) — never cached, never raw hex.
+            // The action's TONE (not a colour) picks which theme token its ink uses, so the
+            // glyph/label always follows the open app's font colour (TabletChrome.Text, the
+            // same ink the app's own content uses); disabled actions use the muted token, the
+            // hover wash is RowHover, and only the accent token marks an emphasised action.
             var fill = hovered ? TabletChrome.RowHover : TabletChrome.WithAlpha(TabletChrome.Surface, 0.72f);
             dl.AddRectFilled(slot.Min, slot.Max, TabletChrome.GuiColor(fill), slot.Height * 0.5f);
-            var outline = action.Accent ? TabletChrome.Accent : TabletChrome.OutlineFor().Stroke;
+            var outline = ToneOutline(action.Tone, action.Enabled);
             dl.AddRect(slot.Min, slot.Max, TabletChrome.GuiColor(outline), slot.Height * 0.5f,
                 ImDrawFlags.RoundCornersAll, 1f * scale);
             var text = action.Text;
             if (!string.IsNullOrEmpty(text))
             {
                 var actionTw = ImGui.CalcTextSize(text).X;
-                var textCol = action.Enabled ? (hovered ? TabletChrome.Text : TabletChrome.Body) : TabletChrome.Muted;
+                var textCol = ToneInk(action.Tone, action.Enabled, hovered);
                 dl.AddText(new Vector2(slot.Min.X + (w - actionTw) * 0.5f, slot.Min.Y + (slot.Height - ImGui.GetTextLineHeight()) * 0.5f),
                     TabletChrome.GuiColor(textCol), text);
             }
@@ -338,6 +350,36 @@ internal sealed class StatusBar
         if (requested is { Enabled: true } && clickTarget is HeaderClickRouting.Target.Underneath or HeaderClickRouting.Target.Action)
             requested.Invoked?.Invoke();
     }
+
+    /// <summary>
+    /// The ink colour for an action's glyph/label — a THEME TOKEN chosen by the action's
+    /// semantic tone, resolved at draw time from the active palette (so it follows the open
+    /// app's font colour). Normal = TabletChrome.Text (the app's own ink), Destructive = Muted
+    /// (a quiet, shared-token treatment — no hardcoded red), Emphasised = Accent; a disabled
+    /// action is always Muted. Hover brightens a normal action to Text (already Text) and keeps
+    /// the other tones on their own token. Returns a Vector4 so it can be fed straight to
+    /// GuiColor — still a live token read, never a cached colour.
+    /// </summary>
+    private static Vector4 ToneInk(AppHeader.ActionTone tone, bool enabled, bool hovered)
+    {
+        if (!enabled) return TabletChrome.Muted;
+        return tone switch
+        {
+            AppHeader.ActionTone.Emphasised => TabletChrome.Accent,
+            AppHeader.ActionTone.Destructive => TabletChrome.Muted,
+            _ => TabletChrome.Text,
+        };
+    }
+
+    /// <summary>
+    /// The outline colour for an action pill: the shared themed stroke (OutlineFor) for
+    /// ordinary actions, the accent token for an emphasised one. A disabled action keeps the
+    /// plain stroke. A theme token, resolved at draw time.
+    /// </summary>
+    private static Vector4 ToneOutline(AppHeader.ActionTone tone, bool enabled)
+        => enabled && tone == AppHeader.ActionTone.Emphasised
+            ? TabletChrome.Accent
+            : TabletChrome.OutlineFor().Stroke;
 
     /// <summary>The action for a fired header widget id, or null (slots are in resolved order).</summary>
     private static AppHeader.AppHeaderAction? FindHeaderAction(IReadOnlyList<AppHeader.Slot> slots, string id)

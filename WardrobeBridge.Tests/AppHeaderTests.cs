@@ -40,11 +40,11 @@ public class AppHeaderTests
 
     private static AppHeader.AppHeaderAction A(string id, int order = 0, bool enabled = true,
         string glyph = "", string? label = null, AppHeader.ActionKind kind = AppHeader.ActionKind.Primary,
-        bool accent = false, Action? invoked = null)
+        AppHeader.ActionTone tone = AppHeader.ActionTone.Normal, Action? invoked = null)
         => new()
         {
             Id = id, Order = order, Enabled = enabled, Glyph = glyph, Label = label,
-            Kind = kind, Accent = accent, Invoked = invoked,
+            Kind = kind, Tone = tone, Invoked = invoked,
         };
 
     /// <summary>The pilot app's four actions, in the order the Messages provider would return.</summary>
@@ -74,16 +74,39 @@ public class AppHeaderTests
     }
 
     [Fact]
-    public void Actions_carry_a_stable_id_a_kind_an_enabled_flag_and_a_callback()
+    public void Actions_carry_a_stable_id_a_kind_a_tone_an_enabled_flag_and_a_callback()
     {
         var fired = 0;
-        var a = A("pop-out", glyph: "Pop out", kind: AppHeader.ActionKind.Toggle, enabled: false, accent: true, invoked: () => fired++);
+        var a = A("pop-out", glyph: "Pop out", kind: AppHeader.ActionKind.Toggle, enabled: false,
+            tone: AppHeader.ActionTone.Emphasised, invoked: () => fired++);
         Assert.Equal("pop-out", a.Id);
         Assert.Equal(AppHeader.ActionKind.Toggle, a.Kind);
+        Assert.Equal(AppHeader.ActionTone.Emphasised, a.Tone);
         Assert.False(a.Enabled);
-        Assert.True(a.Accent);
         a.Invoked!.Invoke();
         Assert.Equal(1, fired);
+    }
+
+    [Fact]
+    public void The_contract_carries_a_semantic_tone_never_a_colour()
+    {
+        // The directive: apps must never be able to inject raw colours through the contract.
+        // Every colour-like property on the action model is a semantic TONE, resolved to a
+        // theme token by the renderer at draw time — the model itself exposes no colour type.
+        var a = A("x", tone: AppHeader.ActionTone.Destructive);
+        Assert.Equal(AppHeader.ActionTone.Destructive, a.Tone);
+        // The enum is a small closed set of intent words, not an ARGB value.
+        Assert.All(Enum.GetNames(typeof(AppHeader.ActionTone)),
+            n => Assert.Contains(n, new[] { "Normal", "Destructive", "Emphasised" }));
+        // No System.Numerics.Vector4 / uint colour field exists on the model: the only public
+        // members are ids, text, kind, tone, enabled, tooltip, order, callback and Text.
+        var memberNames = typeof(AppHeader.AppHeaderAction)
+            .GetProperties().Select(p => p.PropertyType.Name).ToArray();
+        Assert.DoesNotContain("Vector4", memberNames);
+        // The action model's public surface is exactly the contract (no stray colour property).
+        Assert.Equal(
+            new[] { "Enabled", "Glyph", "Id", "Invoked", "Kind", "Label", "Order", "Text", "Tone", "Tooltip" },
+            typeof(AppHeader.AppHeaderAction).GetProperties().Select(p => p.Name).OrderBy(x => x, StringComparer.Ordinal).ToArray());
     }
 
     [Fact]
@@ -338,14 +361,14 @@ public class AppHeaderTests
                 {
                     var st = (dynamic)s.State!;
                     return st.PoppedOut
-                        ? new[] { A("pop-in", 20, glyph: "Pop in", accent: true) }
+                        ? new[] { A("pop-in", 20, glyph: "Pop in", tone: AppHeader.ActionTone.Emphasised) }
                         : new[] { A("pop-out", 20, glyph: "Pop out") };
                 },
             };
             AppHeaderRegistry.Register(provider);
             var got = AppHeaderRegistry.ActionsFor("messages", State("messages", state: state));
             Assert.Equal("pop-in", got.Single().Id);
-            Assert.True(got.Single().Accent);
+            Assert.Equal(AppHeader.ActionTone.Emphasised, got.Single().Tone);
             Assert.Equal(state, provider.LastState!.State);
             Assert.Equal(1, provider.Calls);
         }

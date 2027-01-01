@@ -45,6 +45,26 @@ public static class AppHeader
     }
 
     /// <summary>
+    /// The SEMANTIC tone of an action's glyph/label — never a colour. Apps express intent
+    /// (normal, destructive, emphasised); the renderer maps each tone to a theme token at
+    /// draw time so every action picks up the ACTIVE app's font colour (the shell pushes the
+    /// per-app palette via TabletChrome.SetTheme around the app draw, and the status bar
+    /// draws inside that scope). A provider can therefore never inject a raw colour through
+    /// the contract: tones are the only colour-like knob and they resolve to theme tokens.
+    /// </summary>
+    public enum ActionTone
+    {
+        /// <summary>Ordinary action: the app's font colour (TabletChrome.Text, the same ink
+        /// the app's own content uses).</summary>
+        Normal,
+        /// <summary>A destructive action (close, delete): the shared muted/emphasis treatment
+        /// the bar already uses — still a theme token, never a hardcoded red.</summary>
+        Destructive,
+        /// <summary>An emphasised / active action (a toggled-on state): the theme accent.</summary>
+        Emphasised,
+    }
+
+    /// <summary>
     /// One action an open app contributes to the status bar. Immutable: a provider builds the
     /// list every frame from live state (enabled flags change as the app's state changes).
     /// </summary>
@@ -82,9 +102,10 @@ public static class AppHeader
         /// hit-tested, so the pill's at-rest geometry never jumps).</summary>
         public Action? Invoked { get; init; }
 
-        /// <summary>At-rest accent: a toggle whose state is active (pop out while floated)
-        /// outlines with the theme accent instead of the shared outline stroke.</summary>
-        public bool Accent { get; init; }
+        /// <summary>Semantic tone of the action's glyph/label (NEVER a colour — the renderer
+        /// maps it to a TabletChrome theme token at draw time so the action follows the open
+        /// app's font colour). Default <see cref="ActionTone.Normal"/>.</summary>
+        public ActionTone Tone { get; init; } = ActionTone.Normal;
 
         /// <summary>The single display string the renderer draws (glyph, or glyph + space +
         /// label). Empty when the action is iconless — the renderer still draws the pill.</summary>
