@@ -419,7 +419,8 @@ internal sealed class MessagesScreen
         var rowsH = panelH - (pad + frameH + 4f * scale) - pad;
         ImGui.SetCursorScreenPos(new Vector2(panelMin.X + pad, rowsTop));
         ImGui.PushStyleColor(ImGuiCol.ChildBg, TabletChrome.GuiColor(TabletChrome.WithAlpha(TabletChrome.Surface, 0f)));
-        ImGui.BeginChild("##msgs-friend-rows", new Vector2(panelW - pad * 2f, rowsH), false, ImGuiWindowFlags.None);
+        // NoScrollbar: the friend dropdown's rail is hidden too (wheel scroll still works).
+        ImGui.BeginChild("##msgs-friend-rows", new Vector2(panelW - pad * 2f, rowsH), false, ImGuiWindowFlags.NoScrollbar);
         var rowDl = ImGui.GetWindowDrawList();
         var changed = false;
         if (friends.Count == 0)
@@ -517,7 +518,9 @@ internal sealed class MessagesScreen
         var listH = MathF.Max(20f, pos.Y + size.Y - listY);
         ImGui.SetCursorScreenPos(new Vector2(x, listY));
         ImGui.PushStyleColor(ImGuiCol.ChildBg, TabletChrome.GuiColor(TabletChrome.WithAlpha(TabletChrome.Surface, 0f)));
-        ImGui.BeginChild("##msgs-list", new Vector2(size.X, listH), false, ImGuiWindowFlags.None);
+        // NoScrollbar: the rail/thumb is invisible in Messages (user directive) — wheel
+        // scrolling still works; only the BAR is disabled.
+        ImGui.BeginChild("##msgs-list", new Vector2(size.X, listH), false, ImGuiWindowFlags.NoScrollbar);
         var rowDl = ImGui.GetWindowDrawList();
         var convs = _messenger!.Conversations.ToList();
         if (convs.Count == 0)
@@ -876,7 +879,10 @@ internal sealed class MessagesScreen
         // messagesH below and the bottom-anchor spacer can be placed in child-local Y.
         ImGui.PushStyleColor(ImGuiCol.ChildBg, TabletChrome.GuiColor(TabletChrome.WithAlpha(TabletChrome.Surface, 0f)));
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, Vector2.Zero);
-        ImGui.BeginChild("##msgs-chat", new Vector2(size.X, messagesH), false, ImGuiWindowFlags.None);
+        // NoScrollbar (user directive): the chat history shows no rail/thumb; wheel scrolling and
+        // the bottom-pin logic (which reads GetScrollY / GetScrollMaxY) are unaffected by the
+        // hidden bar.
+        ImGui.BeginChild("##msgs-chat", new Vector2(size.X, messagesH), false, ImGuiWindowFlags.NoScrollbar);
         // Snapshot: the chat hook may append on the framework thread while we draw.
         var list = conv?.Messages.ToArray() ?? Array.Empty<ChatMessage>();
 
