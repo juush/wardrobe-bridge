@@ -454,8 +454,11 @@ internal sealed class KupoScreen
         dl.AddCircle(ap + new Vector2(avatarS, avatarS) * 0.5f, avatarS * 0.5f, ACol(TrackColor(), 0.9f), 32, HairlinePx * scale);
     }
 
-    /// <summary>The Kupo! icon (cat with a red balloon): bundled as an embedded resource
-    /// (Assets/kupo.png) and extracted to the plugin config folder on first use.</summary>
+    /// <summary>The Kupo! icon (the "Mooglerein" moogle — replaced the old cat-with-red-
+    /// balloon): bundled as an embedded resource (Assets/kupo.png) and extracted to the plugin
+    /// config folder on first use. The extraction OVERWRITES a stale file when the bundled
+    /// asset differs: an icon swap in the repo must reach existing installs too (this bit us
+    /// when the icon was replaced — the file existed, so extraction never ran).</summary>
     private ISharedImmediateTexture? LikeIcon()
     {
         if (_likeIconTried) return _likeIcon;
@@ -464,7 +467,27 @@ internal sealed class KupoScreen
         {
             var dir = Path.Combine(Plugin.PluginInterface.ConfigDirectory.FullName, "icons");
             var file = Path.Combine(dir, "kupo.png");
-            if (!File.Exists(file) || new FileInfo(file).Length == 0)
+            var needsExtract = !File.Exists(file) || new FileInfo(file).Length == 0;
+            if (!needsExtract)
+            {
+                // Size-check the existing file against the embedded asset (cheap staleness
+                // test; a changed icon has a different length in practice).
+                using var embedded = typeof(KupoScreen).Assembly.GetManifestResourceStream("WardrobeBridge.kupo.png");
+                needsExtract = embedded is null
+                    || embedded.Length != new FileInfo(file).Length
+                    || (embedded.Length > 0 && (embedded.Length < 4 ||
+                        embedded.ReadByte() != 0x89 || embedded.ReadByte() != 0x50));
+                if (needsExtract && embedded is not null)
+                {
+                    // Lengths equal but content differs is possible; verify bytes before
+                    // extracting (embedded stream is consumed above, so reopen it).
+                    embedded.Dispose();
+                    using var fresh = typeof(KupoScreen).Assembly.GetManifestResourceStream("WardrobeBridge.kupo.png");
+                    using var disk = File.OpenRead(file);
+                    needsExtract = !StreamsEqual(fresh, disk);
+                }
+            }
+            if (needsExtract)
             {
                 Directory.CreateDirectory(dir);
                 using var stream = typeof(KupoScreen).Assembly.GetManifestResourceStream("WardrobeBridge.kupo.png");
@@ -480,6 +503,28 @@ internal sealed class KupoScreen
             _log.Debug(e, "[Kupo] could not load the like icon");
             return null;
         }
+    }
+
+    /// <summary>Byte-for-byte comparison of two seekable streams (either may be exhausted;
+    /// both are rewound first).</summary>
+    private static bool StreamsEqual(Stream? a, Stream? b)
+    {
+        if (a is null || b is null) return a is null && b is null;
+        a.Seek(0, SeekOrigin.Begin);
+        b.Seek(0, SeekOrigin.Begin);
+        if (a.Length != b.Length) return false;
+        const int bufLen = 8192;
+        var bufA = new byte[bufLen];
+        var bufB = new byte[bufLen];
+        int nA, nB;
+        do
+        {
+            nA = a.Read(bufA, 0, bufLen);
+            nB = b.Read(bufB, 0, bufLen);
+            for (var i = 0; i < Math.Min(nA, nB); i++)
+                if (bufA[i] != bufB[i]) return false;
+        } while (nA > 0 && nB > 0);
+        return nA == nB;
     }
 
     /// <summary>Fallback: GET /kupo/feed from the bridge (the app also pushes the same data).</summary>
