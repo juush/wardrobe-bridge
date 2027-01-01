@@ -1,0 +1,164 @@
+using System.Text;
+
+namespace WardrobeBridge.Security;
+
+/// <summary>
+/// Game-agnostic sync handshake service: holds each peer's sync-pair row in memory (persisted
+/// through <see cref="SyncPairStore"/>), drives <see cref="SyncPairs.Transition"/> for both
+/// local actions and inbound envelopes, and emits the reply envelope for the caller to send.
+/// The messenger layer supplies transport (encoded tells); UI supplies user decisions. Pure —
+/// no ImGui, no Dalamud — so the xUnit suite drives it directly.
+/// </summary>
+public sealed class SyncInbox
+{
+    private readonly string? _dir;
+    private readonly Dictionary<string, SyncPairStore.Peer> _peers = new(StringComparer.Ordinal);
+    private readonly object _gate = new();
+
+    /// <summary>Upper bound on a peer key accepted from an INBOUND envelope (mirror of the
+    /// store's persistence bound; one narrower bound everywhere keeps flooding bounded).</summary>
+    public const int MaxPeerKeyLength = SyncPairStore.MaxPeerKeyLength;
+
+    /// <summary>Raised whenever persisted state changed (the UI listens to refresh its
+    /// request/approve affordances). Fires after the store save returns.</summary>
+    public event Action? Changed;
+
+    /// <summary>Create the inbox rooted at the plugin config dir; loads existing pairs.</summary>
+    public SyncInbox(string? dir)
+    {
+        _dir = dir;
+        foreach (var p in SyncPairStore.Load(dir))
+            _peers[p.Key] = p;
+    }
+
+    /// <summary>Snapshot of all pair rows (newest last, store order).</summary>
+    public IReadOnlyList<SyncPairStore.Peer> Peers
+    {
+        get
+        {
+            lock (_gate)
+                return _peers.Values.ToList();
+        }
+    }
+
+    /// <summary>Current state for a peer key (ordinal lookup matching the messenger's keying;
+    /// missing → <see cref="SyncPairs.PairState.None"/>).</summary>
+    public SyncPairs.PairState StateOf(string peer)
+    {
+        lock (_gate)
+            return _peers.TryGetValue(NormKey(peer), out var p) ? (SyncPairs.PairState)p.State : SyncPairs.PairState.None;
+    }
+
+    /// <summary>Capability blocks for a peer (missing → None). Blocks live ONLY on a Paired
+    /// edge per the state machine; this simply reads what is stored.</summary>
+    public SyncPairs.Blocked BlocksFor(string peer)
+    {
+        lock (_gate)
+            return _peers.TryGetValue(NormKey(peer), out var p) ? (SyncPairs.Blocked)p.Blocked : SyncPairs.Blocked.None;
+    }
+
+    /// <summary>Set (or clear) the per-peer capability blocks on a live pair. No-op for peers
+    /// that are not currently Paired — blocking only means something while paired.</summary>
+    public void SetBlocks(string peer, SyncPairs.Blocked blocked)
+    {
+        lock (_gate)
+        {
+            if (!_peers.TryGetValue(NormKey(peer), out var p) || (SyncPairs.PairState)p.State != SyncPairs.PairState.Paired)
+                return;
+            p.Blocked = (byte)blocked;
+            SaveLocked();
+        }
+        Changed?.Invoke();
+    }
+
+    /// <summary>A local user action: request sync with a peer, approve/deny their incoming
+    /// request, or revoke a live pair. Returns the envelope to SEND (null when the action was
+    /// a no-op — duplicate request, deny with nothing pending, …). Caller transmits it; the
+    /// remote side runs the mirror transition.</summary>
+    public string? LocalAction(string peer, SyncPairs.Event evt, bool approve)
+    {
+        var replyKind = Apply(peer, evt, weActed: true, approve);
+        if (replyKind is null)
+            return null;
+        return SyncEnvelope.TryBuild(replyKind, null, out var env) ? env : null;
+    }
+
+    /// <summary>An envelope ARRIVED from a peer (already parsed by the caller). Applies the
+    /// mirror transition and returns the reply envelope to SEND (e.g. our Approve answering
+    /// their request), or null when nothing should go back. Silent for stale/duplicate
+    /// signals — a hostile peer cannot extract tell traffic by replaying envelopes. The
+    /// decision bit derives from the kind itself: Approve approves, Deny denies.</summary>
+    public string? OnEnvelope(string peer, string kind)
+    {
+        if (string.IsNullOrWhiteSpace(peer) || peer.Length > MaxPeerKeyLength)
+            return null;
+        // Map the wire kind to the machine event. The kind gates which transition applies, so
+        // an unexpected kind can't masquerade as another one.
+        SyncPairs.Event? evt = kind switch
+        {
+            SyncEnvelope.KindSyncRequest => SyncPairs.Event.PeerRequest,
+            SyncEnvelope.KindSyncApprove => SyncPairs.Event.PeerDecision,
+            SyncEnvelope.KindSyncDeny => SyncPairs.Event.PeerDecision,
+            SyncEnvelope.KindSyncCancel => SyncPairs.Event.Revoke,
+            _ => null,
+        };
+        if (evt is null)
+            return null;
+        var replyKind = Apply(peer, evt.Value, weActed: false, approve: kind == SyncEnvelope.KindSyncApprove);
+        if (replyKind is null)
+            return null;
+        return SyncEnvelope.TryBuild(replyKind, null, out var env) ? env : null;
+    }
+
+    /// <summary>Runs one transition against the stored row, persists the result and returns
+    /// the reply kind (null = no reply). Deletes the row when the machine lands on None.</summary>
+    private string? Apply(string peer, SyncPairs.Event evt, bool weActed, bool approve)
+    {
+        if (string.IsNullOrWhiteSpace(peer) || peer.Length > MaxPeerKeyLength || peer.Contains('\n'))
+            return null;
+        // One canonical key form everywhere: lowercased (the store normalizes to lowercase on
+        // persistence, so lookups must match that or reloaded rows would be invisible).
+        peer = NormKey(peer);
+        lock (_gate)
+        {
+            var state = SyncPairs.PairState.None;
+            if (_peers.TryGetValue(peer, out var row))
+                state = (SyncPairs.PairState)row.State;
+            var (newState, replyKind) = SyncPairs.Transition(state, evt, weActed, approve);
+            if (newState == state && replyKind is null)
+                return null; // stale/duplicate: don't touch storage, don't notify
+            if (newState == SyncPairs.PairState.None)
+                _peers.Remove(peer);
+            else
+                _peers[peer] = new SyncPairStore.Peer
+                {
+                    Key = peer,
+                    State = (int)newState,
+                    Handle = row?.Handle,
+                    Blocked = newState == SyncPairs.PairState.Paired ? row?.Blocked ?? 0 : (byte)0,
+                };
+            SaveLocked();
+            Changed?.Invoke();
+            return replyKind;
+        }
+    }
+
+    /// <summary>The canonical peer key form: trimmed + lowercase (matches the store's
+    /// normalization, so in-memory rows and reloaded rows always agree).</summary>
+    private static string NormKey(string peer) => peer.Trim().ToLowerInvariant();
+
+    /// <summary>Persist the current rows (temp-then-move via the store). Called under _gate.
+    /// A failed save is swallowed: the in-memory state remains correct and the next change
+    /// retries the write — losing one persistence cycle never loses a consent DECISION.</summary>
+    private void SaveLocked()
+    {
+        try
+        {
+            SyncPairStore.Save(_dir, _peers.Values);
+        }
+        catch (Exception)
+        {
+            // Swallowed deliberately: see doc comment.
+        }
+    }
+}
