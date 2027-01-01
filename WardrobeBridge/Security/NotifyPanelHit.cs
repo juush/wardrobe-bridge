@@ -26,6 +26,9 @@ public static class NotifyPanelHit
         Chip,
         /// <summary>The open panel: swallowed — the panel dismisses, the app does not react.</summary>
         Panel,
+        /// <summary>The open panel's "Alerts" switch: swallowed like the panel (the app never
+        /// reacts), but the click does NOT dismiss the panel — it flips the switch.</summary>
+        Toggle,
         /// <summary>Anywhere else while the panel is open: dismisses the panel only.</summary>
         Outside,
     }
@@ -48,12 +51,31 @@ public static class NotifyPanelHit
     public static Target Resolve(bool panelOpen, bool panelVisible, bool hasPanelRect,
         Vector2 mouse, Vector2 chipMin, Vector2 chipMax, bool hasChip,
         Vector2 panelMin, Vector2 panelMax)
+        => Resolve(panelOpen, panelVisible, hasPanelRect, mouse, chipMin, chipMax, hasChip,
+            panelMin, panelMax, hasToggleRect: false, toggleMin: default, toggleMax: default);
+
+    /// <summary>
+    /// The same resolution WITH the panel's "Alerts" switch rect: the switch is tested before
+    /// the panel rect (it lies inside the panel's header, and a click on it belongs to the
+    /// switch alone — swallowed like the panel so nothing underneath reacts, but the switch
+    /// fires and the panel stays open). <paramref name="hasToggleRect"/> is false when the
+    /// switch was not drawn this frame (a click there then remains a plain panel click).
+    /// </summary>
+    public static Target Resolve(bool panelOpen, bool panelVisible, bool hasPanelRect,
+        Vector2 mouse, Vector2 chipMin, Vector2 chipMax, bool hasChip,
+        Vector2 panelMin, Vector2 panelMax,
+        bool hasToggleRect, Vector2 toggleMin, Vector2 toggleMax)
     {
         if (hasChip && InRect(mouse, chipMin, chipMax))
             return Target.Chip;
 
-        if (panelOpen && panelVisible && hasPanelRect && InRect(mouse, panelMin, panelMax))
-            return Target.Panel;
+        if (panelOpen && panelVisible && hasPanelRect)
+        {
+            if (hasToggleRect && InRect(mouse, toggleMin, toggleMax))
+                return Target.Toggle;
+            if (InRect(mouse, panelMin, panelMax))
+                return Target.Panel;
+        }
 
         if (panelOpen)
             return Target.Outside;
@@ -65,10 +87,35 @@ public static class NotifyPanelHit
     /// True when a click on the panel must be swallowed by the shell — the app/screen widgets
     /// under the panel, the shell's outside-the-card close, the profile card's backdrop dismiss
     /// and the drag handlers all consult <see cref="SwallowsClick"/> rather than re-deriving
-    /// geometry. Only a panel-owned click is swallowed; an outside dismiss is NOT (it is the
+    /// geometry. The panel and its own switches are swallowed (the app must never react); a
+    /// switch click is the bar's (it toggles); an outside dismiss is NOT swallowed (it is the
     /// normal click-through the app has always got from the strip around the notification bar).
     /// </summary>
-    public static bool SwallowsClick(Target target) => target == Target.Panel;
+    public static bool SwallowsClick(Target target) => target is Target.Panel or Target.Toggle;
+
+    /// <summary>
+    /// True when a click on the open panel must dismiss it: the panel itself (and nothing
+    /// else). A click on the panel's own switch toggles and leaves the panel open.
+    /// </summary>
+    public static bool DismissesPanel(Target target) => target == Target.Panel;
+
+    /// <summary>
+    /// The ALERTS switch's pill geometry in the panel header, laid out LEFT to RIGHT in one
+    /// line under the "Notifications" title: [switch pill] [label]. The pill is
+    /// <c>height * 1.75</c> wide by <c>height</c> tall, the label sits a small gap beside it.
+    /// Returns the whole hit rect (pill + label) — the label is part of the switch's target so
+    /// the word is clickable too. <paramref name="panelMin"/> is the docked panel's top-left,
+    /// <paramref name="y"/> the top of the switch row, <paramref name="pad"/> the panel's inner
+    /// padding, <paramref name="labelWidth"/> the measured label text width (0 when no label).
+    /// </summary>
+    public static (Vector2 Min, Vector2 Max) ToggleRect(Vector2 panelMin, float y, float scale,
+        float pad, float labelWidth, float height = 16f, float gap = 8f)
+    {
+        var min = new Vector2(panelMin.X + pad, y);
+        var pillW = height * scale * 1.75f;
+        var labelW = labelWidth <= 0f ? 0f : gap * scale + labelWidth;
+        return (min, min + new Vector2(pillW + labelW, height * scale));
+    }
 
     /// <summary>
     /// Where the notifications panel DOCKS: the full screen height at the screen's right edge,
@@ -109,4 +156,14 @@ public static class NotifyPanelHit
             return true;
         return panelOpen && InRect(mouse, panelMin, panelMax);
     }
+
+    /// <summary>The <see cref="Target.Toggle"/> rect, if any, as a dismiss-safe zone: the
+    /// switch lives inside the panel rect so the rule above already covers it; this overload
+    /// exists so a caller can pass the toggle rect directly without reasoning about nesting
+    /// (a toggle click dismisses nothing and must never reach the shell's close strip).</summary>
+    public static bool IsSafeFromOutsideClose(bool panelOpen, Vector2 mouse,
+        Vector2 panelMin, Vector2 panelMax, Vector2 chipMin, Vector2 chipMax, bool hasChip,
+        bool hasToggleRect, Vector2 toggleMin, Vector2 toggleMax)
+        => IsSafeFromOutsideClose(panelOpen, mouse, panelMin, panelMax, chipMin, chipMax, hasChip)
+           || (panelOpen && hasToggleRect && InRect(mouse, toggleMin, toggleMax));
 }

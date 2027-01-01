@@ -486,6 +486,9 @@ public static class HeaderClickRouting
         Chip,
         /// <summary>The open panel: swallowed — the panel dismisses, the action does not react.</summary>
         Panel,
+        /// <summary>The open panel's own switch (the "Alerts" toggle): swallowed like the
+        /// panel, but the switch fires and the panel stays open.</summary>
+        Toggle,
         /// <summary>Anywhere else while the panel is open: dismisses the panel only.</summary>
         Outside,
         /// <summary>A header action (the bar's own): <see cref="ResolveAction"/> names it.</summary>
@@ -513,14 +516,32 @@ public static class HeaderClickRouting
         Vector2 mouse, Vector2 chipMin, Vector2 chipMax, bool hasChip,
         Vector2 panelMin, Vector2 panelMax,
         IReadOnlyList<AppHeader.Slot> slots, int visibleCount)
+        => Resolve(panelOpen, panelVisible, hasPanelRect, mouse, chipMin, chipMax, hasChip,
+            panelMin, panelMax, slots, visibleCount, hasToggleRect: false, toggleMin: default, toggleMax: default);
+
+    /// <summary>
+    /// The same composition WITH the open panel's own switch rect (the "Alerts" toggle): a
+    /// click on the switch is <see cref="Target.Toggle"/> — the bar's own, swallowed (the app
+    /// must not react), and it does NOT dismiss the panel, the switch fires instead. Everything
+    /// else keeps the rules above: the chip wins always, the panel swallows and dismisses, an
+    /// outside click (including a header action while the panel is open) dismisses the panel
+    /// only, and a header action without an open panel fires.
+    /// </summary>
+    public static Target Resolve(bool panelOpen, bool panelVisible, bool hasPanelRect,
+        Vector2 mouse, Vector2 chipMin, Vector2 chipMax, bool hasChip,
+        Vector2 panelMin, Vector2 panelMax,
+        IReadOnlyList<AppHeader.Slot> slots, int visibleCount,
+        bool hasToggleRect, Vector2 toggleMin, Vector2 toggleMax)
     {
         var panelTarget = NotifyPanelHit.Resolve(panelOpen, panelVisible, hasPanelRect,
-            mouse, chipMin, chipMax, hasChip, panelMin, panelMax);
+            mouse, chipMin, chipMax, hasChip, panelMin, panelMax,
+            hasToggleRect, toggleMin, toggleMax);
         if (panelTarget != NotifyPanelHit.Target.Underneath)
             return panelTarget switch
             {
                 NotifyPanelHit.Target.Chip => Target.Chip,
                 NotifyPanelHit.Target.Panel => Target.Panel,
+                NotifyPanelHit.Target.Toggle => Target.Toggle,
                 _ => Target.Outside,
             };
 
@@ -540,13 +561,19 @@ public static class HeaderClickRouting
         => target == Target.Action ? AppHeader.HitTest(slots, mouse, visibleCount) : null;
 
     /// <summary>
-    /// True when a click on the panel/outside must be swallowed by the app and shell — the
-    /// panel's own rule (only <see cref="Target.Panel"/>), unchanged by the header actions: a
-    /// header click is the bar's, so it must NOT be swallowed (the bar's own InvisibleButton
-    /// owns it; the shell's strip-close must not also run). An outside click while the panel
-    /// is open keeps its old click-through the app has always got.
+    /// True when a click on the panel / its own switch must be swallowed by the app and shell —
+    /// the panel's rule (<see cref="Target.Panel"/> and <see cref="Target.Toggle"/>), unchanged
+    /// by the header actions: a header click is the bar's, so it must NOT be swallowed (the
+    /// bar's own InvisibleButton owns it; the shell's strip-close must not also run). An
+    /// outside click while the panel is open keeps its old click-through the app has always
+    /// got. A switch click is the bar's own (like a header action) yet swallowed — nothing
+    /// underneath reacts and the panel stays open.
     /// </summary>
-    public static bool SwallowsClick(Target target) => target == Target.Panel;
+    public static bool SwallowsClick(Target target) => target is Target.Panel or Target.Toggle;
+
+    /// <summary>True when the click dismisses the open panel: the panel itself only. The
+    /// switch (Toggle) fires and keeps the panel open.</summary>
+    public static bool DismissesPanel(Target target) => target == Target.Panel;
 
     /// <summary>
     /// Whether a completed click on a header widget fires its action. ImGui reports a button

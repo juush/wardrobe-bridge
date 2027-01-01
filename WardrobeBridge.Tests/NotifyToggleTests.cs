@@ -1,0 +1,146 @@
+using System.Numerics;
+using WardrobeBridge.Security;
+using Xunit;
+
+namespace WardrobeBridge.Tests;
+
+/// <summary>
+/// The notifications panel's "Alerts" switch: its pure behaviour (badge suppressed, new pushes
+/// parked, parked rows revealed when re-enabled) and its click routing (the switch is swallowed
+/// like the panel, fires, and does NOT dismiss the panel; every other panel click still does).
+/// </summary>
+public class NotifyToggleTests
+{
+    private static readonly Vector2 ChipMin = new(700f, 4f);
+    private static readonly Vector2 ChipMax = new(740f, 29f);
+    private static readonly Vector2 PanelMin = new(555f, 30f);
+    private static readonly Vector2 PanelMax = new(760f, 520f);
+
+    /// <summary>The panel's "Alerts" switch pill: inside the header, well clear of the chip.</summary>
+    private static readonly Vector2 ToggleMin = new(567f, 52f);
+    private static readonly Vector2 ToggleMax = new(596f, 68f);
+
+    private static readonly Vector2 MidPanel = new(650f, 300f);
+    private static readonly Vector2 MidToggle = new(581f, 60f);
+
+    // ---- switch behaviour rules ----------------------------------------------------------
+
+    [Fact]
+    public void Alerts_are_on_by_default()
+    {
+        Assert.True(NotifyAlerts.DefaultEnabled);
+        Assert.Equal("Alerts", NotifyAlerts.Label);
+    }
+
+    [Fact]
+    public void Badge_and_chip_label_only_when_alerts_are_on()
+    {
+        Assert.True(NotifyAlerts.ShowsBadge(true));
+        Assert.False(NotifyAlerts.ShowsBadge(false));
+        Assert.Equal("3", NotifyAlerts.ChipLabel(true, 3));
+        Assert.Equal("", NotifyAlerts.ChipLabel(false, 3));
+    }
+
+    [Fact]
+    public void New_rows_are_admitted_only_while_alerts_are_on()
+    {
+        Assert.True(NotifyAlerts.AdmitsNew(true));
+        Assert.False(NotifyAlerts.AdmitsNew(false));
+    }
+
+    // ---- click routing ------------------------------------------------------------------
+
+    private static NotifyPanelHit.Target Resolve(Vector2 mouse)
+        => NotifyPanelHit.Resolve(panelOpen: true, panelVisible: true, hasPanelRect: true,
+            mouse, ChipMin, ChipMax, hasChip: true, PanelMin, PanelMax,
+            hasToggleRect: true, ToggleMin, ToggleMax);
+
+    [Fact]
+    public void A_click_on_the_switch_is_its_own_target_and_is_swallowed_but_does_not_dismiss()
+    {
+        var target = Resolve(MidToggle);
+        Assert.Equal(NotifyPanelHit.Target.Toggle, target);
+        Assert.True(NotifyPanelHit.SwallowsClick(target));   // the app underneath must not react
+        Assert.False(NotifyPanelHit.DismissesPanel(target)); // …and the panel stays open
+    }
+
+    [Fact]
+    public void The_switch_edges_count_as_the_switch()
+    {
+        foreach (var p in new[] { ToggleMin, new Vector2(ToggleMax.X, ToggleMin.Y), ToggleMax, new Vector2(ToggleMin.X, ToggleMax.Y) })
+            Assert.Equal(NotifyPanelHit.Target.Toggle, Resolve(p));
+    }
+
+    [Fact]
+    public void Any_other_panel_click_still_dismisses_the_panel()
+    {
+        var target = Resolve(MidPanel);
+        Assert.Equal(NotifyPanelHit.Target.Panel, target);
+        Assert.True(NotifyPanelHit.SwallowsClick(target));
+        Assert.True(NotifyPanelHit.DismissesPanel(target));
+    }
+
+    [Fact]
+    public void The_notification_chip_still_wins_over_the_switch()
+    {
+        // The chip sits in the bar above the panel header; it keeps priority over everything.
+        var chipCentre = (ChipMin + ChipMax) * 0.5f;
+        Assert.Equal(NotifyPanelHit.Target.Chip, Resolve(chipCentre));
+    }
+
+    [Fact]
+    public void A_switch_rect_that_was_not_drawn_leaves_the_panel_click_alone()
+    {
+        // Without a laid-out switch rect (hasToggleRect false) a click there is a plain panel
+        // click: it must still dismiss the panel (never become a phantom toggle).
+        var target = NotifyPanelHit.Resolve(panelOpen: true, panelVisible: true, hasPanelRect: true,
+            MidToggle, ChipMin, ChipMax, hasChip: true, PanelMin, PanelMax);
+        Assert.Equal(NotifyPanelHit.Target.Panel, target);
+    }
+
+    [Fact]
+    public void A_closed_panel_never_resolves_to_the_switch()
+    {
+        var target = NotifyPanelHit.Resolve(panelOpen: false, panelVisible: true, hasPanelRect: true,
+            MidToggle, ChipMin, ChipMax, hasChip: true, PanelMin, PanelMax,
+            hasToggleRect: true, ToggleMin, ToggleMax);
+        Assert.Equal(NotifyPanelHit.Target.Underneath, target);
+    }
+
+    [Fact]
+    public void The_switch_is_safe_from_the_outside_close_rule()
+    {
+        Assert.True(NotifyPanelHit.IsSafeFromOutsideClose(panelOpen: true, MidToggle,
+            PanelMin, PanelMax, ChipMin, ChipMax, hasChip: true,
+            hasToggleRect: true, ToggleMin, ToggleMax));
+    }
+
+    [Fact]
+    public void The_panel_resolution_with_and_without_a_toggle_is_total()
+    {
+        foreach (var open in new[] { true, false })
+        foreach (var hasToggle in new[] { true, false })
+        foreach (var mouse in new[] { MidPanel, MidToggle, (ChipMin + ChipMax) * 0.5f, new Vector2(200f, 300f) })
+        {
+            var target = NotifyPanelHit.Resolve(open, panelVisible: true, hasPanelRect: true,
+                mouse, ChipMin, ChipMax, hasChip: true, PanelMin, PanelMax,
+                hasToggleRect: hasToggle, ToggleMin, ToggleMax);
+            Assert.True(Enum.IsDefined(target), $"({open},{hasToggle},{mouse}) -> {target}");
+        }
+    }
+
+    [Fact]
+    public void The_toggle_pill_geometry_sits_inside_the_panel_header()
+    {
+        // [pill] [label]: the pill is height*1.75 wide at the left pad; the label widens the
+        // hit rect to the right by a gap plus the measured width.
+        var (min, max) = NotifyPanelHit.ToggleRect(PanelMin, y: 52f, scale: 1f, pad: 12f, labelWidth: 30f);
+        Assert.Equal(PanelMin.X + 12f, min.X, 3);
+        Assert.Equal(52f, min.Y, 3);
+        Assert.Equal(16f * 1.75f + 8f + 30f, max.X - min.X, 3);
+        Assert.Equal(16f, max.Y - min.Y, 3);
+        // No label: the hit rect is the pill alone.
+        var (min2, max2) = NotifyPanelHit.ToggleRect(PanelMin, y: 52f, scale: 1f, pad: 12f, labelWidth: 0f);
+        Assert.Equal(16f * 1.75f, max2.X - min2.X, 3);
+    }
+}

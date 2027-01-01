@@ -241,6 +241,12 @@ public sealed class Configuration : IPluginConfiguration
     /// hides the tile, closes an open Messages screen and stops all message polling/sending.</summary>
     public bool MessagingEnabled { get; set; } = Security.MessagingGate.DefaultEnabled;
 
+    /// <summary>The notifications panel's "Alerts" switch (Security/NotifyAlerts): true by
+    /// default. Off silences the chip badge and parks new rows; the panel still opens and the
+    /// visible history stays browsable. See also <c>Ui.NotificationsProvider.AlertsEnabled</c>,
+    /// which is seeded from this value and written back when the switch flips.</summary>
+    public bool NotificationsEnabled { get; set; } = Security.NotifyAlerts.DefaultEnabled;
+
     /// <summary>The tablet Radio feature: the Settings switch is an opt-out that hides the Radio
     /// home tile, closes an open Radio screen and stops an active stream (see
     /// <see cref="Security.RadioGate"/>). Playback state, volume and tile position persist.</summary>

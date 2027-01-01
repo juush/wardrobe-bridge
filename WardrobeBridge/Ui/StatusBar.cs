@@ -639,6 +639,14 @@ internal sealed class NotificationsProvider : IStatusProvider
 
     public void Set(IEnumerable<NotificationItem> items)
     {
+        // While alerts are muted a new push is parked, not shown (the panel history stays as it
+        // was); the parked rows join the feed when alerts come back on.
+        if (!NotifyAlerts.AdmitsNew(AlertsEnabled))
+        {
+            foreach (var item in items)
+                if (_parked.Count < 4) _parked.Add(item);
+            return;
+        }
         _items.Clear();
         _items.AddRange(items.Take(4));
     }
@@ -647,9 +655,35 @@ internal sealed class NotificationsProvider : IStatusProvider
     /// messenger so a new-message popup doesn't wipe the app-pushed notifications.</summary>
     public void Add(NotificationItem item)
     {
+        if (!NotifyAlerts.AdmitsNew(AlertsEnabled))
+        {
+            if (_parked.Count < 4) _parked.Add(item);
+            return;
+        }
         _items.Insert(0, item);
         while (_items.Count > 4)
             _items.RemoveAt(_items.Count - 1);
+    }
+
+    /// <summary>The panel's "Alerts" switch (NotifyAlerts.Label), persisted as
+    /// <c>Configuration.NotificationsEnabled</c>. Off: the chip drops its count badge and newly
+    /// pushed items are parked (NotifyAlerts.AdmitsNew) until alerts come back on; the panel
+    /// still opens, and the already-visible history stays browsable.</summary>
+    public bool AlertsEnabled { get; set; } = NotifyAlerts.DefaultEnabled;
+
+    /// <summary>Items pushed while alerts were off: kept aside (not lost) and revealed in order
+    /// — oldest first, ahead of anything newer — when alerts are switched back on.</summary>
+    private readonly List<NotificationItem> _parked = new();
+
+    /// <summary>Applies a switch flip: turning alerts back on reveals the parked items.</summary>
+    public void SetAlertsEnabled(bool enabled)
+    {
+        AlertsEnabled = enabled;
+        if (!enabled || _parked.Count == 0) return;
+        var revived = _parked.ToArray();
+        _parked.Clear();
+        for (var i = revived.Length - 1; i >= 0; i--)
+            Add(revived[i]);
     }
 
     public IEnumerable<StatusItem> GetItems()
@@ -658,7 +692,7 @@ internal sealed class NotificationsProvider : IStatusProvider
         {
             Id = "notifications",
             Glyph = "",
-            Label = _items.Count.ToString(),
+            Label = NotifyAlerts.ChipLabel(AlertsEnabled, _items.Count),
             OnClick = () => BubbleOpen = !BubbleOpen,
         };
     }

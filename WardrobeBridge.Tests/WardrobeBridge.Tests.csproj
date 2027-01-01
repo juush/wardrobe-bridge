@@ -72,8 +72,12 @@
     <Compile Include="../WardrobeBridge/Security/FeedOrder.cs" Link="FeedOrder.cs" />
     <!-- Enabled-mod override summary: game-path category mapping + grouping. Pure. -->
     <Compile Include="../WardrobeBridge/Security/ModOverrides.cs" Link="ModOverrides.cs" />
-    <!-- Notifications panel click routing: chip/panel/outside/underneath. Pure. -->
+    <!-- Notifications panel click routing: chip/panel/toggle/outside/underneath. Pure. -->
     <Compile Include="../WardrobeBridge/Security/NotifyPanelHit.cs" Link="NotifyPanelHit.cs" />
+    <!-- Notifications panel "Alerts" switch rules (badge, parking, chip label). Pure. -->
+    <Compile Include="../WardrobeBridge/Security/NotifyPanelToggle.cs" Link="NotifyPanelToggle.cs" />
+    <!-- Signed-in user's profile-picture bubble: cache file name, staleness, geometry. Pure. -->
+    <Compile Include="../WardrobeBridge/Security/ProfileAvatarCache.cs" Link="ProfileAvatarCache.cs" />
     <!-- Status bar app-header actions: per-app contract, slot layout + hit test, panel composing. Pure. -->
     <Compile Include="../WardrobeBridge/Security/AppHeader.cs" Link="AppHeader.cs" />
     <!-- Tablet font picker policy: default Geist, Legacy fallback, precedence + toggle. Pure. -->
