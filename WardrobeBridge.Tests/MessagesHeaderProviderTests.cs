@@ -144,4 +144,80 @@ public class MessagesHeaderProviderTests
     {
         Assert.Equal("messages", Provider().AppId);
     }
+
+    // ---- sync pills (the pair-state affordance in the header strip) ---------------------
+
+    private static (string pill, bool approve)? _fired;
+
+    private static MessagesHeaderProvider SyncProvider(Func<string, SyncPairs.PairState> state)
+    {
+        _fired = null;
+        return new MessagesHeaderProvider(new MessagesHeaderProvider.Callbacks
+        {
+            SyncState = state,
+            SyncPill = (pill, approve) => _fired = (pill, approve),
+        });
+    }
+
+    [Fact]
+    public void No_sync_pill_without_a_wired_inbox_or_on_the_list()
+    {
+        var bare = Provider();
+        Assert.DoesNotContain(bare.GetActionList(State(peer: "alice")) ?? [], a => a.Id.StartsWith("sync-"));
+        var wired = SyncProvider(_ => SyncPairs.PairState.None);
+        Assert.DoesNotContain(wired.GetActionList(State(peer: null)) ?? [], a => a.Id.StartsWith("sync-"));
+    }
+
+    [Fact]
+    public void Unpaired_conversation_offers_the_sync_request_pill_that_fires_a_request()
+    {
+        var p = SyncProvider(_ => SyncPairs.PairState.None);
+        var act = p.GetActionList(State(peer: "alice"))!.Single(a => a.Id == "sync-" + SyncPrompt.IdSync);
+        Assert.Equal("Sync", act.Text);
+        Assert.Equal(AppHeader.ActionTone.Normal, act.Tone);
+        act.Invoked!.Invoke();
+        Assert.Equal((SyncPrompt.IdSync, true), _fired);
+    }
+
+    [Fact]
+    public void Incoming_request_shows_approve_and_deny_with_distinct_tones()
+    {
+        var p = SyncProvider(_ => SyncPairs.PairState.Incoming);
+        var acts = (p.GetActionList(State(peer: "alice")) ?? []).Where(a => a.Id.StartsWith("sync-")).ToArray();
+        Assert.Equal(new[] { "sync-" + SyncPrompt.IdApprove, "sync-" + SyncPrompt.IdDeny }, acts.Select(a => a.Id));
+        Assert.Equal("Approve", acts[0].Text);
+        Assert.Equal("Deny", acts[1].Text);
+        Assert.Equal(AppHeader.ActionTone.Destructive, acts[1].Tone);
+    }
+
+    [Fact]
+    public void Paired_conversation_shows_the_toggle_look_pill_and_requested_shows_nothing()
+    {
+        var paired = SyncProvider(_ => SyncPairs.PairState.Paired)
+            .GetActionList(State(peer: "alice"))!.Single(a => a.Id == "sync-" + SyncPrompt.IdSync);
+        Assert.Equal("Sync", paired.Text);
+        Assert.Equal(AppHeader.ActionTone.Emphasised, paired.Tone);
+
+        Assert.DoesNotContain(SyncProvider(_ => SyncPairs.PairState.Requested)
+            .GetActionList(State(peer: "alice")) ?? [], a => a.Id.StartsWith("sync-"));
+    }
+
+    [Fact]
+    public void Phone_shape_compacts_sync_pills_to_glyphs()
+    {
+        var incoming = SyncProvider(_ => SyncPairs.PairState.Incoming)
+            .GetActionList(State(peer: "alice", iconsOnly: true))!
+            .Where(a => a.Id.StartsWith("sync-")).ToArray();
+        Assert.Equal("✓", incoming[0].Glyph);
+        Assert.Null(incoming[0].Label);
+        Assert.Equal("✕", incoming[1].Glyph);
+
+        var none = SyncProvider(_ => SyncPairs.PairState.None)
+            .GetActionList(State(peer: "alice", iconsOnly: true))!.Single(a => a.Id == "sync-" + SyncPrompt.IdSync);
+        Assert.Equal("⇄", none.Glyph);
+
+        var paired = SyncProvider(_ => SyncPairs.PairState.Paired)
+            .GetActionList(State(peer: "alice", iconsOnly: true))!.Single(a => a.Id == "sync-" + SyncPrompt.IdSync);
+        Assert.Equal("◐", paired.Glyph);
+    }
 }

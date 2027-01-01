@@ -42,6 +42,12 @@ internal sealed class MessagesHeaderProvider : AppHeader.IAppHeaderProvider
         public Action? PopOut { get; init; }
         /// <summary>Pop a floating conversation back in.</summary>
         public Action? PopIn { get; init; }
+        /// <summary>The selected peer's sync state this frame (from the messenger's inbox);
+        /// null (or a null messenger) disables every sync affordance.</summary>
+        public Func<string, SyncPairs.PairState>? SyncState { get; init; }
+        /// <summary>A header sync pill fired: pill id + whether a LocalDecision click was the
+        /// APPROVE pill. The tablet routes to SyncInbox.LocalAction and sends the reply.</summary>
+        public Action<string, bool>? SyncPill { get; init; }
     }
 
     private readonly Callbacks _callbacks;
@@ -131,6 +137,51 @@ internal sealed class MessagesHeaderProvider : AppHeader.IAppHeaderProvider
                     Tooltip = "Open the chat in its own window",
                     Invoked = _callbacks.PopOut,
                 });
+        }
+
+        // Sync pills (only while a conversation is open, only when the inbox is wired): the
+        // pair state decides what appears — "Sync" to request, Approve/Deny pair for an
+        // incoming request, "Sync" (toggle look) for a live pair whose pill opens the block
+        // menu. Requested shows nothing (the conversation's system line carries the wait).
+        if (selected is not null && _callbacks.SyncState is not null)
+        {
+            var syncState = _callbacks.SyncState(selected);
+            if (SyncPrompt.ShowPrompt(syncState))
+            {
+                var pills = SyncPrompt.Pills(syncState);
+                for (var i = 0; i < pills.Count; i++)
+                {
+                    var (id, label) = pills[i];
+                    var isDeny = id == SyncPrompt.IdDeny;
+                    // Phone shape (IconsOnly): words don't fit — compact glyphs, tooltips keep
+                    // the meaning. Request ⇄, Approve ✓, Deny ✕, paired menu ◐.
+                    var glyph = iconsOnly
+                        ? id switch
+                        {
+                            SyncPrompt.IdSync => syncState == SyncPairs.PairState.Paired ? "◐" : "⇄",
+                            SyncPrompt.IdApprove => "✓",
+                            SyncPrompt.IdDeny => "✕",
+                            _ => label,
+                        }
+                        : "";
+                    actions.Add(new AppHeader.AppHeaderAction
+                    {
+                        Id = "sync-" + id,
+                        Glyph = glyph,
+                        Label = iconsOnly ? null : label,
+                        Kind = isDeny ? AppHeader.ActionKind.Primary : AppHeader.ActionKind.Toggle,
+                        Order = 40 + i,
+                        Enabled = true,
+                        Tone = isDeny
+                            ? AppHeader.ActionTone.Destructive
+                            : syncState == SyncPairs.PairState.Paired
+                                ? AppHeader.ActionTone.Emphasised
+                                : AppHeader.ActionTone.Normal,
+                        Tooltip = SyncPrompt.TooltipFor(syncState),
+                        Invoked = () => _callbacks.SyncPill?.Invoke(id, !isDeny),
+                    });
+                }
+            }
         }
 
         return actions;

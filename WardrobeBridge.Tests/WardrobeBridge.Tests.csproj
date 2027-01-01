@@ -85,6 +85,8 @@
     <Compile Include="../WardrobeBridge/Security/TabletFontPolicy.cs" Link="TabletFontPolicy.cs" />
     <!-- Messages pilot header provider: pure action-list decisions (in-app back, pop-out glyph). Pure. -->
     <Compile Include="../WardrobeBridge/Ui/MessagesHeaderProvider.cs" Link="MessagesHeaderProvider.cs" />
+    <!-- Messages list close-button geometry: row/close hit zones, row-click yields to the ✕. Pure. -->
+    <Compile Include="../WardrobeBridge/Ui/ConversationRowHit.cs" Link="ConversationRowHit.cs" />
     <!-- Clock time formatting: single 12/24-hour rule shared by the bar, mini device and apps. Pure. -->
     <Compile Include="../WardrobeBridge/Security/ClockFormat.cs" Link="ClockFormat.cs" />
     <!-- Global "Reduced motion" preference: the snap/keep rule every animation consumer uses. Pure. -->
@@ -114,6 +116,8 @@
     <Compile Include="../WardrobeBridge/Security/SyncPairStore.cs" Link="SyncPairStore.cs" />
     <Compile Include="../WardrobeBridge/Security/OutfitManifest.cs" Link="OutfitManifest.cs" />
     <Compile Include="../WardrobeBridge/Security/SyncInbox.cs" Link="SyncInbox.cs" />
+    <Compile Include="../WardrobeBridge/Security/SyncMenu.cs" Link="SyncMenu.cs" />
+    <Compile Include="../WardrobeBridge/Security/SyncPrompt.cs" Link="SyncPrompt.cs" />
   </ItemGroup>
 
 </Project>
