@@ -83,13 +83,37 @@ public class DeviceLayoutTests
     }
 
     [Fact]
-    public void Phone_rows_are_capped_so_the_launcher_stays_a_short_page()
+    public void Phone_rows_grow_with_the_content_height_like_the_tablet()
     {
-        // A generous height proves the phone grid stops at the cap while the tablet grid keeps
-        // growing with the same height (the tablet has no row cap).
-        var content = Design * 612f * 3f; // generous: more rows would fit if not capped
-        Assert.Equal(DeviceLayout.PhoneMaxRows, DeviceLayout.GridRows(DeviceShapeKind.Phone, Design, content));
-        Assert.True(DeviceLayout.GridRows(DeviceShapeKind.Tablet, Design, content) > DeviceLayout.PhoneMaxRows);
+        // Phone rows now derive from the actual content height (no row cap), so tiles can be
+        // placed near the bottom of the tall portrait screen. More height = more rows for both
+        // shapes, and the phone is never capped below what physically fits.
+        var contentY = Design * 612f;
+        var phoneTile = DeviceLayout.TileSize(DeviceShapeKind.Phone, Design);
+        var phoneGap = DeviceLayout.TileGap(DeviceShapeKind.Phone, Design);
+        var fit = Math.Max(1, (int)((contentY + phoneGap) / (phoneTile.Y + phoneGap)));
+        Assert.Equal(fit, DeviceLayout.GridRows(DeviceShapeKind.Phone, Design, contentY));
+        Assert.True(DeviceLayout.GridRows(DeviceShapeKind.Phone, Design, contentY * 3f)
+                    > DeviceLayout.GridRows(DeviceShapeKind.Phone, Design, contentY),
+            "the phone grid must keep growing with the height, not stop at a cap");
+        // The tablet contract is unchanged: rows still follow its content height with no cap.
+        var tabletTile = DeviceLayout.TileSize(DeviceShapeKind.Tablet, Design);
+        var tabletGap = DeviceLayout.TileGap(DeviceShapeKind.Tablet, Design);
+        Assert.Equal(Math.Max(1, (int)((contentY + tabletGap) / (tabletTile.Y + tabletGap))),
+            DeviceLayout.GridRows(DeviceShapeKind.Tablet, Design, contentY));
+    }
+
+    [Fact]
+    public void Phone_grid_at_the_design_size_has_room_near_the_bottom()
+    {
+        // The natural phone grid at the 342x612 base: rows from the design-size content height
+        // must cover at least the five rows the old cap allowed (and more if they fit).
+        var contentY = Design * 612f;
+        var rows = DeviceLayout.GridRows(DeviceShapeKind.Phone, Design, contentY);
+        Assert.True(rows >= 5, $"phone launcher should fit at least 5 rows at the design size, got {rows}");
+        var used = rows * DeviceLayout.TileSize(DeviceShapeKind.Phone, Design).Y
+                   + (rows - 1) * DeviceLayout.TileGap(DeviceShapeKind.Phone, Design);
+        Assert.True(used <= contentY + 0.01f, $"phone grid of {rows} rows uses {used} of {contentY}");
     }
 
     [Fact]

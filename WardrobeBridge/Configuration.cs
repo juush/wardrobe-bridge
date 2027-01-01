@@ -45,8 +45,10 @@ public sealed class Configuration : IPluginConfiguration
     public float TabletMiniY { get; set; } = -1f;
 
     /// <summary>
-    /// Home-screen app tile position in grid cells (column, row). -1 = not placed yet (use the
-    /// centred default slot).
+    /// Legacy shared home-screen tile positions (grid cell column/row, -1 = not placed yet).
+    /// Before per-shape layouts these were the one arrangement used by both shapes; they are now
+    /// only the seed for <see cref="ShapeTilePos"/> on the first run with the per-shape fields
+    /// unset (see <c>HomeTileLayout.SeedFromLegacy</c>), and are no longer read afterwards.
     /// </summary>
     public int HomeTileCol { get; set; } = -1;
     public int HomeTileRow { get; set; } = -1;
@@ -66,6 +68,127 @@ public sealed class Configuration : IPluginConfiguration
     /// <summary>Grid cell of the Messages app tile; -1 = not placed yet.</summary>
     public int MessagesTileCol { get; set; } = -1;
     public int MessagesTileRow { get; set; } = -1;
+
+    // Per-shape home-screen tile layouts. Each device shape keeps its own arrangement so the
+    // narrow portrait phone grid and the landscape tablet grid never clobber each other when the
+    // user switches shapes (the grids differ in columns and rows). Explicit fields per shape,
+    // following the TabletPos*/PhonePos* naming used for the saved window position. Values are
+    // the grid cell (-1 = not placed yet). On the first run with these unset, both shapes are
+    // seeded from the legacy shared fields above (HomeTileCol/Row, SettingsTileCol/Row,
+    // AetherLensTileCol/Row, KupoTileCol/Row, MessagesTileCol/Row) by
+    // WardrobeBridge.Security.HomeTileLayout.SeedFromLegacy; see InitApps/SaveAppPositions in
+    // TabletPanel for the read/write path.
+
+    /// <summary>Tablet-shape tile cells (column, row); -1 = not placed yet.</summary>
+    public int TabletHomeTileCol { get; set; } = -1;
+    public int TabletHomeTileRow { get; set; } = -1;
+    public int TabletSettingsTileCol { get; set; } = -1;
+    public int TabletSettingsTileRow { get; set; } = -1;
+    public int TabletAetherLensTileCol { get; set; } = -1;
+    public int TabletAetherLensTileRow { get; set; } = -1;
+    public int TabletKupoTileCol { get; set; } = -1;
+    public int TabletKupoTileRow { get; set; } = -1;
+    public int TabletMessagesTileCol { get; set; } = -1;
+    public int TabletMessagesTileRow { get; set; } = -1;
+
+    /// <summary>Phone-shape tile cells (column, row); -1 = not placed yet.</summary>
+    public int PhoneHomeTileCol { get; set; } = -1;
+    public int PhoneHomeTileRow { get; set; } = -1;
+    public int PhoneSettingsTileCol { get; set; } = -1;
+    public int PhoneSettingsTileRow { get; set; } = -1;
+    public int PhoneAetherLensTileCol { get; set; } = -1;
+    public int PhoneAetherLensTileRow { get; set; } = -1;
+    public int PhoneKupoTileCol { get; set; } = -1;
+    public int PhoneKupoTileRow { get; set; } = -1;
+    public int PhoneMessagesTileCol { get; set; } = -1;
+    public int PhoneMessagesTileRow { get; set; } = -1;
+
+    /// <summary>
+    /// Reads the tile cell of one app id in the CURRENT device shape's layout (-1 = not placed
+    /// yet). Unknown ids return (-1, -1).
+    /// </summary>
+    public (int Col, int Row) ShapeTilePos(string appId)
+    {
+        var phone = Shape == DeviceShape.Phone;
+        return appId switch
+        {
+            "penumbra" => phone ? (PhoneHomeTileCol, PhoneHomeTileRow) : (TabletHomeTileCol, TabletHomeTileRow),
+            "settings" => phone ? (PhoneSettingsTileCol, PhoneSettingsTileRow) : (TabletSettingsTileCol, TabletSettingsTileRow),
+            "aetherlens" => phone ? (PhoneAetherLensTileCol, PhoneAetherLensTileRow) : (TabletAetherLensTileCol, TabletAetherLensTileRow),
+            "kupo" => phone ? (PhoneKupoTileCol, PhoneKupoTileRow) : (TabletKupoTileCol, TabletKupoTileRow),
+            "messages" => phone ? (PhoneMessagesTileCol, PhoneMessagesTileRow) : (TabletMessagesTileCol, TabletMessagesTileRow),
+            _ => (-1, -1),
+        };
+    }
+
+    /// <summary>Writes the tile cell of one app id into the CURRENT device shape's layout.</summary>
+    public void SetShapeTilePos(string appId, int col, int row)
+    {
+        var phone = Shape == DeviceShape.Phone;
+        switch (appId)
+        {
+            case "penumbra":
+                if (phone) (PhoneHomeTileCol, PhoneHomeTileRow) = (col, row);
+                else (TabletHomeTileCol, TabletHomeTileRow) = (col, row);
+                break;
+            case "settings":
+                if (phone) (PhoneSettingsTileCol, PhoneSettingsTileRow) = (col, row);
+                else (TabletSettingsTileCol, TabletSettingsTileRow) = (col, row);
+                break;
+            case "aetherlens":
+                if (phone) (PhoneAetherLensTileCol, PhoneAetherLensTileRow) = (col, row);
+                else (TabletAetherLensTileCol, TabletAetherLensTileRow) = (col, row);
+                break;
+            case "kupo":
+                if (phone) (PhoneKupoTileCol, PhoneKupoTileRow) = (col, row);
+                else (TabletKupoTileCol, TabletKupoTileRow) = (col, row);
+                break;
+            case "messages":
+                if (phone) (PhoneMessagesTileCol, PhoneMessagesTileRow) = (col, row);
+                else (TabletMessagesTileCol, TabletMessagesTileRow) = (col, row);
+                break;
+        }
+    }
+
+    /// <summary>
+    /// True while any of the per-shape penumbra anchor cells is still unset (the -1 sentinel).
+    /// <see cref="SeedShapeTileLayoutFromLegacy"/> uses the same anchors, so once both shapes
+    /// have been seeded this is false and the migration never runs again.
+    /// </summary>
+    public bool ShapeTileLayoutUnset =>
+        TabletHomeTileCol < 0 || TabletHomeTileRow < 0 || PhoneHomeTileCol < 0 || PhoneHomeTileRow < 0
+        || TabletSettingsTileCol < 0 || TabletSettingsTileRow < 0 || PhoneSettingsTileCol < 0 || PhoneSettingsTileRow < 0
+        || TabletAetherLensTileCol < 0 || TabletAetherLensTileRow < 0 || PhoneAetherLensTileCol < 0 || PhoneAetherLensTileRow < 0
+        || TabletKupoTileCol < 0 || TabletKupoTileRow < 0 || PhoneKupoTileCol < 0 || PhoneKupoTileRow < 0
+        || TabletMessagesTileCol < 0 || TabletMessagesTileRow < 0 || PhoneMessagesTileCol < 0 || PhoneMessagesTileRow < 0;
+
+    /// <summary>
+    /// Copies the legacy shared arrangement into BOTH shapes' layouts. Called once when the
+    /// per-shape fields are still unset so users who already arranged their tiles keep their
+    /// arrangement; from then on the two shapes diverge independently. Safe to call repeatedly
+    /// (a no-op once any per-shape field holds a real value).
+    /// </summary>
+    public void SeedShapeTileLayoutFromLegacy()
+    {
+        // Only seed shapes whose own penumbra cell (the anchor app) is still unset, so a config
+        // that was partly migrated (one shape already arranged) does not lose that arrangement.
+        if (TabletHomeTileCol < 0 || TabletHomeTileRow < 0)
+        {
+            TabletHomeTileCol = HomeTileCol; TabletHomeTileRow = HomeTileRow;
+            TabletSettingsTileCol = SettingsTileCol; TabletSettingsTileRow = SettingsTileRow;
+            TabletAetherLensTileCol = AetherLensTileCol; TabletAetherLensTileRow = AetherLensTileRow;
+            TabletKupoTileCol = KupoTileCol; TabletKupoTileRow = KupoTileRow;
+            TabletMessagesTileCol = MessagesTileCol; TabletMessagesTileRow = MessagesTileRow;
+        }
+        if (PhoneHomeTileCol < 0 || PhoneHomeTileRow < 0)
+        {
+            PhoneHomeTileCol = HomeTileCol; PhoneHomeTileRow = HomeTileRow;
+            PhoneSettingsTileCol = SettingsTileCol; PhoneSettingsTileRow = SettingsTileRow;
+            PhoneAetherLensTileCol = AetherLensTileCol; PhoneAetherLensTileRow = AetherLensTileRow;
+            PhoneKupoTileCol = KupoTileCol; PhoneKupoTileRow = KupoTileRow;
+            PhoneMessagesTileCol = MessagesTileCol; PhoneMessagesTileRow = MessagesTileRow;
+        }
+    }
 
     /// <summary>Saved window position per device shape — phone and tablet remember separate
     /// placements so the phone can use its own spot (X &lt; 0 means "not set yet": centered on

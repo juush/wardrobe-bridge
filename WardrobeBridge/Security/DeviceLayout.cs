@@ -67,17 +67,13 @@ public static class DeviceLayout
         return Math.Max(1, (int)((contentWidth + gap) / (t.X + gap)));
     }
 
-    /// <summary>How many grid rows fit in the given content height (at least 1). Phone caps
-    /// rows so the launcher reads as a phone page rather than a stretched tablet grid.</summary>
+    /// <summary>How many grid rows fit in the given content height (at least 1). Both shapes
+    /// derive their rows from the actual content height — the phone's portrait screen is tall,
+    /// so rows grow with it and tiles can be placed near the bottom.</summary>
     public static int GridRows(DeviceShapeKind shape, float scale, float contentHeight)
     {
         var t = TileSize(shape, scale);
         var gap = TileGap(shape, scale);
-        var rows = Math.Max(1, (int)((contentHeight + gap) / (t.Y + gap)));
-        return shape == DeviceShapeKind.Phone ? Math.Min(rows, PhoneMaxRows) : rows;
+        return Math.Max(1, (int)((contentHeight + gap) / (t.Y + gap)));
     }
-
-    /// <summary>Row cap on the phone launcher: five rows of big tiles already fills the portrait
-    /// home page without a scroll, so the grid stops growing past that.</summary>
-    public const int PhoneMaxRows = 5;
 }

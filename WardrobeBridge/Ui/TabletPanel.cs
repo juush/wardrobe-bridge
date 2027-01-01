@@ -781,9 +781,10 @@ public sealed class TabletPanel : IUiPanel
     private void DrawHome(Vector2 contentSize, float scale)
     {
         var dl = ImGui.GetWindowDrawList();
-        // Tile size/gap and grid caps come from the device shape (Phone: bigger tiles relative to
-        // the narrow screen, capped rows) — see DeviceLayout. The drag/snap math below is
-        // shape-agnostic and derives everything from these numbers.
+        // Tile size/gap and grid size come from the device shape (Phone: bigger tiles relative to
+        // the narrow screen; both shapes derive their rows from the content height) — see
+        // DeviceLayout. The drag/snap math below is shape-agnostic and derives everything from
+        // these numbers.
         var shape = DeviceLayout.Of((int)_config.Shape);
         var tileSize = DeviceLayout.TileSize(shape, scale);
         var tileW = tileSize.X;
@@ -800,26 +801,33 @@ public sealed class TabletPanel : IUiPanel
         foreach (var app in _apps!)
             app.Init(cols, rows);
 
-        // Resolve collisions: later apps get pushed to the first free cell.
-        for (var i = 1; i < _apps!.Count; i++)
+        // Resolve collisions among the settled tiles: a later app sharing a cell with an earlier
+        // one moves to the nearest free cell (never stacking).
+        var cells = new Occupancy(cols, rows);
+        foreach (var app in _apps!)
         {
-            for (var j = 0; j < i; j++)
-            {
-                if (_apps[i].Col == _apps[j].Col && _apps[i].Row == _apps[j].Row)
-                    (_apps[i].Col, _apps[i].Row) = FindFreeCell(cols, rows, _apps[j].Col, _apps[j].Row);
-            }
+            if (!cells.IsFree(app.Col, app.Row))
+                (app.Col, app.Row) = HomeGrid.Resolve(cols, rows, cells.IsTaken, app.Col, app.Row);
+            cells.Take(app.Col, app.Row);
         }
 
         var iconS = DeviceLayout.IconSize(shape, scale);
         var mouse = ImGui.GetIO().MousePos;
 
+        // The cell the cursor points at (the tile's centre follows the cursor). Read once per
+        // frame; the dragged tile's InvisibleButton sits under the cursor, so the mouse position
+        // does not move within this pass.
+        var hoverCol = Math.Clamp((int)MathF.Round((mouse.X - tileW * 0.5f - gridX) / (tileW + gap)), 0, cols - 1);
+        var hoverRow = Math.Clamp((int)MathF.Round((mouse.Y - tileH * 0.5f - gridY) / (tileH + gap)), 0, rows - 1);
+
         foreach (var app in _apps!)
         {
-            // While dragging, the tile follows the cursor and snaps live to the nearest cell.
             if (app.Dragging)
             {
-                app.Col = Math.Clamp((int)MathF.Round((mouse.X - tileW * 0.5f - gridX) / (tileW + gap)), 0, cols - 1);
-                app.Row = Math.Clamp((int)MathF.Round((mouse.Y - tileH * 0.5f - gridY) / (tileH + gap)), 0, rows - 1);
+                // While dragging, the tile follows the cursor. A dropped tile may never share a
+                // cell with another tile, so the live snap already resolves to the nearest FREE
+                // cell to the cursor — the user sees exactly where the tile will land.
+                (app.Col, app.Row) = HomeGrid.Resolve(cols, rows, (c, r) => OccupiedByOther(app.Id, c, r), hoverCol, hoverRow);
             }
 
             var p = app.CellPos(0, gridX, gridY, tileW, tileH, gap);
@@ -837,8 +845,7 @@ public sealed class TabletPanel : IUiPanel
             var released = ImGui.IsItemDeactivated();
             if (active && app.Dragging)
             {
-                var nextCol = Math.Clamp((int)MathF.Round((mouse.X - tileW * 0.5f - gridX) / (tileW + gap)), 0, cols - 1);
-                var nextRow = Math.Clamp((int)MathF.Round((mouse.Y - tileH * 0.5f - gridY) / (tileH + gap)), 0, rows - 1);
+                var (nextCol, nextRow) = HomeGrid.Resolve(cols, rows, (c, r) => OccupiedByOther(app.Id, c, r), hoverCol, hoverRow);
                 if (nextCol != app.DragStartCol || nextRow != app.DragStartRow)
                     app.DragMoved = true;
                 app.Col = nextCol;
@@ -848,7 +855,13 @@ public sealed class TabletPanel : IUiPanel
             {
                 app.Dragging = false;
                 if (app.DragMoved)
+                {
+                    // Drop resolution: if the target cell is occupied by another tile, land on the
+                    // nearest free cell to the dropped cell (full grid = stay in place), then save
+                    // the resolved arrangement into the active shape's layout.
+                    (app.Col, app.Row) = HomeGrid.Resolve(cols, rows, (c, r) => OccupiedByOther(app.Id, c, r), app.Col, app.Row);
                     SaveAppPositions();
+                }
             }
 
             p = app.CellPos(0, gridX, gridY, tileW, tileH, gap);
@@ -873,19 +886,75 @@ public sealed class TabletPanel : IUiPanel
         }
     }
 
+    /// <summary>True when another tile (not <paramref name="selfId"/>) occupies the cell.</summary>
+    private bool OccupiedByOther(string selfId, int col, int row)
+    {
+        foreach (var other in _apps ?? new List<HomeApp>())
+        {
+            if (other.Id == selfId) continue;
+            if (other.Col == col && other.Row == row) return true;
+        }
+        return false;
+    }
+
+    /// <summary>Occupancy set of one home-grid pass (used by the settled-layout collision pass).</summary>
+    private sealed class Occupancy
+    {
+        private readonly int _cols;
+        private readonly int _rows;
+        private readonly bool[] _taken;
+
+        public Occupancy(int cols, int rows)
+        {
+            _cols = Math.Max(1, cols);
+            _rows = Math.Max(1, rows);
+            _taken = new bool[_cols * _rows];
+        }
+
+        public bool IsFree(int col, int row) => !IsTaken(col, row);
+
+        public bool IsTaken(int col, int row)
+            => col >= 0 && col < _cols && row >= 0 && row < _rows && _taken[row * _cols + col];
+
+        public void Take(int col, int row)
+        {
+            if (col >= 0 && col < _cols && row >= 0 && row < _rows)
+                _taken[row * _cols + col] = true;
+        }
+    }
+
     private void InitApps()
     {
+        // One-time migration: users who arranged their tiles before the per-shape layouts kept
+        // that arrangement in the legacy shared fields. Seed both shapes' layouts from them so
+        // nothing moves for existing users; from then on each shape is saved independently.
+        var migrated = false;
+        if (_config.ShapeTileLayoutUnset)
+        {
+            _config.SeedShapeTileLayoutFromLegacy();
+            migrated = true;
+        }
+
+        HomeApp Tile(string id, string label, string glyph, Vector4 color, int defaultCol, int defaultRow)
+        {
+            var (col, row) = _config.ShapeTilePos(id);
+            return new HomeApp { Id = id, Label = label, Glyph = glyph, IconColor = color, DefaultCol = defaultCol, DefaultRow = defaultRow, Col = col, Row = row };
+        }
+
         _apps = new List<HomeApp>
         {
-            new() { Id = "penumbra", Label = "Penumbra", Glyph = "P", IconColor = AppTheme.Penumbra.Accent, DefaultCol = -1, DefaultRow = 0, Col = _config.HomeTileCol, Row = _config.HomeTileRow },
-            new() { Id = "settings", Label = "Settings", Glyph = "S", IconColor = TabletChrome.Surface, DefaultCol = 0, DefaultRow = 0, Col = _config.SettingsTileCol, Row = _config.SettingsTileRow },
-            new() { Id = "aetherlens", Label = "AetherLens", Glyph = "A", IconColor = AppTheme.AetherLens.Accent, DefaultCol = 1, DefaultRow = 0, Col = _config.AetherLensTileCol, Row = _config.AetherLensTileRow },
-            new() { Id = "kupo", Label = "Kupo!", Glyph = "K", IconColor = AppTheme.Penumbra.Accent, DefaultCol = 2, DefaultRow = 0, Col = _config.KupoTileCol, Row = _config.KupoTileRow },
+            Tile("penumbra", "Penumbra", "P", AppTheme.Penumbra.Accent, -1, 0),
+            Tile("settings", "Settings", "S", TabletChrome.Surface, 0, 0),
+            Tile("aetherlens", "AetherLens", "A", AppTheme.AetherLens.Accent, 1, 0),
+            Tile("kupo", "Kupo!", "K", AppTheme.Penumbra.Accent, 2, 0),
         };
         // The Messages tile is only laid out while the Messenger switch is on; toggling it back on
         // re-appends the tile at its configured cell (SetMessagingEnabled clears the cached list).
         if (MessagingGate.ShouldShowTile(MessagingGate.AppId, _config.MessagingEnabled))
-            _apps.Add(new() { Id = MessagingGate.AppId, Label = "Messages", Glyph = "M", IconColor = AppTheme.Wardrobe.Accent, DefaultCol = 0, DefaultRow = 1, Col = _config.MessagesTileCol, Row = _config.MessagesTileRow });
+            _apps.Add(Tile(MessagingGate.AppId, "Messages", "M", AppTheme.Wardrobe.Accent, 0, 1));
+
+        if (migrated)
+            _config.Save(Plugin.PluginInterface);
     }
 
     /// <summary>The Settings "Messaging" switch changed: hide the tile (or bring it back) and close
@@ -912,34 +981,10 @@ public sealed class TabletPanel : IUiPanel
 
     private void SaveAppPositions()
     {
+        // Each shape keeps its own arrangement: write into the ACTIVE shape's layout only, so
+        // dragging a tile on the phone never moves the tablet's tiles.
         foreach (var app in _apps ?? new List<HomeApp>())
-        {
-            if (app.Id == "penumbra")
-            {
-                _config.HomeTileCol = app.Col;
-                _config.HomeTileRow = app.Row;
-            }
-            else if (app.Id == "settings")
-            {
-                _config.SettingsTileCol = app.Col;
-                _config.SettingsTileRow = app.Row;
-            }
-            else if (app.Id == "aetherlens")
-            {
-                _config.AetherLensTileCol = app.Col;
-                _config.AetherLensTileRow = app.Row;
-            }
-            else if (app.Id == "kupo")
-            {
-                _config.KupoTileCol = app.Col;
-                _config.KupoTileRow = app.Row;
-            }
-            else if (app.Id == "messages")
-            {
-                _config.MessagesTileCol = app.Col;
-                _config.MessagesTileRow = app.Row;
-            }
-        }
+            _config.SetShapeTilePos(app.Id, app.Col, app.Row);
         _config.Save(Plugin.PluginInterface);
     }
 
@@ -974,16 +1019,6 @@ public sealed class TabletPanel : IUiPanel
             if (MessagingGate.ShouldShowTile(MessagingGate.AppId, _config.MessagingEnabled))
                 _screen = Screen.Messages;
         }
-    }
-
-    /// <summary>Finds the first grid cell not equal to `takenCol, takenRow`.</summary>
-    private static (int Col, int Row) FindFreeCell(int cols, int rows, int takenCol, int takenRow)
-    {
-        for (var r = 0; r < rows; r++)
-            for (var c = 0; c < cols; c++)
-                if (c != takenCol || r != takenRow)
-                    return (c, r);
-        return (takenCol, takenRow);
     }
 
     /// <summary>
