@@ -56,6 +56,8 @@
     <Compile Include="../WardrobeBridge/Security/WebpDecoder.cs" Link="WebpDecoder.cs" />
     <!-- AetherLens "crop as geometry" post images: crop fractions -> UV rect + crop cover-fit. Pure. -->
     <Compile Include="../WardrobeBridge/Security/ImageCrop.cs" Link="ImageCrop.cs" />
+    <!-- Chat per-message flow animation: eased slide + echo-carry + eviction. Pure. -->
+    <Compile Include="../WardrobeBridge/Security/ChatFlow.cs" Link="ChatFlow.cs" />
   </ItemGroup>
 
 </Project>

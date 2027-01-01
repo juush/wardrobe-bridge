@@ -96,7 +96,19 @@ internal sealed class MessagesScreen
     /// measurement, stagger and lock survive past the arrival frame. Wall-clock (not
     /// accumulated dt) keeps the speed right even when the tablet chat and a popped-out window
     /// draw the same conversation.</summary>
-    private readonly Dictionary<string, (int Prev, string PrevId, long Start, int FirstNew, bool Stick, float PrevSettledH)> _msgAnim = new();
+    /// <summary>Per-conversation chat flow: per-message eased slide state (see ChatFlow) plus
+    /// the bottom-lock latch. The flow keys per peer; the latch lives beside it.</summary>
+    private readonly Dictionary<string, ChatFlow> _chatFlow = new();
+    private readonly Dictionary<string, bool> _stickLatch = new();
+
+    /// <summary>[anim] diagnostics on/off: the WARDROBE_DEBUG_ANIM env var (read once). No
+    /// rebuild needed to flip it — set it before launching the game.</summary>
+    private static bool _animDebugEnabled() => Environment.GetEnvironmentVariable("WARDROBE_DEBUG_ANIM") == "1";
+
+    /// <summary>Heartbeat for [anim]: one line every 2s even when fully settled, so a silent
+    /// log distinguishes "flow idle" from "diagnostic not drawn".</summary>
+    private long _animLastLog;
+    private bool _animLogGate() => (Environment.TickCount64 - _animLastLog) > 2000 && (_animLastLog = Environment.TickCount64) > 0;
     private bool _emojiPickerOpen;
 
     // Speech-bubble edge: the chat bubble's left edge flows out of the selected conversation row.
@@ -847,119 +859,75 @@ internal sealed class MessagesScreen
         // Snapshot: the chat hook may append on the framework thread while we draw.
         var list = conv?.Messages.ToArray() ?? Array.Empty<ChatMessage>();
 
-        // Arrival animation state per conversation: Prev = message count seen last frame,
-        // PrevId = the newest message id then, Start = wall-clock ms when growth was seen,
-        // FirstNew = the index of the first new message, persisted across frames. Persisting
-        // FirstNew is what keeps the animation ALIVE past its arrival frame: Prev is updated
-        // to the new length immediately, so recomputing firstNew from Prev each frame always
-        // yields int.MaxValue and kills the slide after one frame (the exact "instant" bug).
-        // Stick = the bottom-lock latch (below). Wall-clock (not accumulated dt) keeps the
-        // speed right even though both the tablet chat and a popped-out window may draw the
-        // same conversation in one frame.
-        var animT = 1f;
-        var nowMs = Environment.TickCount64;
-        const float AnimMs = 250f; // quarter-second: snappy slide
-        var lastId = list.Length > 0 ? list[^1].Id : "";
-        var anim = (Prev: list.Length, PrevId: lastId, Start: 0L, FirstNew: int.MaxValue, Stick: true, PrevSettledH: -1f);
-        if (_msgAnim.TryGetValue(peer, out var prevAnim))
-        {
-            if (list.Length > prevAnim.Prev)
-            {
-                // Growth: restart the timer, mark everything from the old count (or the newest
-                // index) onward as entering. The lock latch carries over: if the user was glued
-                // to the bottom they stay glued through the new arrival.
-                var fn = Math.Min(prevAnim.Prev, Math.Max(0, list.Length - 1));
-                anim = (list.Length, lastId, nowMs, fn, prevAnim.Stick, prevAnim.PrevSettledH);
-            }
-            else if (list.Length > 0 && lastId != prevAnim.PrevId)
-            {
-                // Same-length id swap: the optimistic send's echo replacing the local message's
-                // temporary id. NOT a new arrival — restarting here would zero the slide
-                // (PrevSettledH is "unknown" mid-slide) and SNAP every mid-flight bubble to its
-                // final position. Adopt the new id and let the running slide continue.
-                anim = (prevAnim.Prev, lastId, prevAnim.Start, prevAnim.FirstNew, prevAnim.Stick, prevAnim.PrevSettledH);
-            }
-            else
-            {
-                // Steady or shrunk: carry the previous entry as-is (Start==0 means settled).
-                anim = prevAnim;
-            }
-            animT = anim.Start == 0 ? 1f : MathF.Min(1f, (nowMs - anim.Start) / AnimMs);
-        }
-        var firstNew = anim.FirstNew;
-        var stuck = anim.Stick;
-        // Forced bottom-pin: on transitions where bottom is KNOWN to be wanted (conversation
-        // opened, message arrival, app re-opened, chat popped out) the pin is applied
-        // unconditionally for a few frames. Reason: a freshly (re)created chat child can drop
-        // the first frame's SetScrollY, and a naive latch would then measure the unapplied
-        // state as "scrolled up" and never re-attach (exact bug: "snapping to the top when
-        // you open the app").
+        // Chat flow: per-message eased slide state lives in ChatFlow (see below); here we only
+        // keep the bottom-lock latch per peer.
+        var stuck = _stickLatch.GetValueOrDefault(peer, true);
         var forced = _forceBottomPeer == peer && _forceBottomFrames > 0;
-        // Bottom-lock latch update. Only re-measure when SETTLED and not force-pinning:
-        // mid-animation our own SetScrollY(max − topOffset) sits topOffset below the inflated
-        // max by design, so a naive "am I at the bottom?" check fails on frame 2, disengages
-        // the lock, and the view never re-attaches. While settled the measurement is
-        // trustworthy: wheel up clears the latch, wheeling back to the bottom sets it again.
-        if (forced)
-            stuck = true;
-        else if (animT >= 1f)
-            stuck = ImGui.GetScrollY() >= ImGui.GetScrollMaxY() - 2f * scale;
-        anim.Stick = stuck;
-        _msgAnim[peer] = anim;
         var chatDl = ImGui.GetWindowDrawList();
         var bubbleMaxW = size.X * 0.72f;
-        // Arrival slide: while a new message is entering, the WHOLE stack must travel upward so
-        // it visibly slides up out of the composer, instead of the newest bubble materialising
-        // inside the bottom gap. SNAP-PROOF MECHANISM: remember the previous frame's SETTLED
-        // stack flow height; the slide distance is the measured layout DELTA (how much taller
-        // the stack became), so any arrival — one message, a burst, an id swap — produces the
-        // exact right offset with no per-message measurement to get subtly wrong. If content
-        // changed without a height change (e.g. rewrap), delta is 0 and there is nothing to
-        // slide — correct by construction.
-        var prevSettledH = _msgAnim.TryGetValue(peer, out var hState) ? hState.PrevSettledH : -1f;
-        var stackH = 0f;
-        foreach (var m in list)
-            stackH += MeasureMessageSlot(m, size.X, bubbleMaxW, scale);
+
+        // ---- Per-message flow (ChatFlow): each message is its own element ------------------
+        // Every message owns an element whose DRAWN position eases toward its settled layout
+        // slot. A new arrival is born at the composer line and glides up while the older
+        // elements glide up to make room — nothing snaps, and because the offsets are
+        // draw-time only the scroll geometry NEVER changes mid-animation (no scrollbar toggle,
+        // no rewrap, no thumb movement). Eviction: only the newest MaxMessages are shown.
+        var visCount = Math.Min(list.Length, ChatFlow.MaxMessages);
+        var firstVis = list.Length - visCount;
+        var ids = new string[visCount];
+        var heights = new float[visCount];
+        for (var i = 0; i < visCount; i++)
+        {
+            ids[i] = list[firstVis + i].Id;
+            heights[i] = MeasureMessageSlot(list[firstVis + i], size.X, bubbleMaxW, scale);
+        }
         var itemSp = ImGui.GetStyle().ItemSpacing.Y;
         // N messages -> (N-1) inter-slot spacings are consumed inside the flow (each Dummy's
         // ItemSize adds ItemSpacing.Y before the next item); the trailing spacing after the
         // last Dummy does not count toward visible stack height.
-        var stackFlowH = list.Length > 0 ? stackH + itemSp * (list.Length - 1) : 0f;
-        // Remember the settled height for the NEXT arrival's delta. Reset to "unknown" (-1)
-        // on the arrival frame so mid-slide resizes never accumulate phantom deltas.
-        _msgAnim[peer] = (anim.Prev, anim.PrevId, anim.Start, anim.FirstNew, anim.Stick, animT >= 1f ? stackFlowH : -1f);
-        var slidePx = prevSettledH >= 0f && animT < 1f ? MathF.Max(0f, stackFlowH - prevSettledH) : 0f;
-        var topOffset = slidePx * (1f - MathF.Pow(Math.Clamp(animT, 0f, 1f), 2f));
-#if DEBUG_MSG_ANIM
-        // TEMP diagnostic: proves whether the arrival branch fires and how the timer runs.
-        if (firstNew < int.MaxValue)
-            _log.Info($"[anim] GREW firstNew={firstNew} len={list.Length} topOffset={topOffset:F1}px");
-        else if (anim.Start != 0 && nowMs - anim.Start < 3100)
-            _log.Info($"[anim] run t={(nowMs - anim.Start) / 1000f:F2}s slidePx={slidePx:F1} topOffset={topOffset:F1}");
-#endif
+        var stackFlowH = visCount > 0 ? heights.Sum() + itemSp * (visCount - 1) : 0f;
+        var flow = _chatFlow.TryGetValue(peer, out var f) ? f : _chatFlow[peer] = new ChatFlow();
+        var offsets = flow.Step(ids, heights, itemSp, messagesH, ImGui.GetIO().DeltaTime);
+        var settled = offsets.All(o => MathF.Abs(o) < 0.5f);
+
+        // Latch re-measurement, AFTER the flow step and only on SETTLED frames (mid-slide the
+        // geometry is transient and would misread as "scrolled up", unlocking the follow).
+        // Wheeling up on a settled frame clears the latch; wheeling back to the bottom sets it.
+        // Forced bottom-pin (conversation opened, message arrival, app re-opened, chat popped
+        // out) holds the latch on for a few frames because a freshly (re)created chat child
+        // can drop the first frame's SetScrollY and a naive latch would measure the unapplied
+        // state as "scrolled up" and never re-attach (exact bug: "snapping to the top when you
+        // open the app").
+        if (forced)
+            stuck = true;
+        else if (settled)
+            stuck = ImGui.GetScrollY() >= ImGui.GetScrollMaxY() - 2f * scale;
+        _stickLatch[peer] = stuck;
+
+        // Diagnostics ([anim]: gated at runtime by WARDROBE_DEBUG_ANIM=1, always compiled in):
+        // proves whether arrivals fire, what the flow is doing, and how long easing takes.
+        if (_animDebugEnabled())
+        {
+            var offStr = string.Join(",", offsets.Select(o => o.ToString("F1")));
+            if (visCount > 0 && (offsets.Any(o => MathF.Abs(o) > 0.5f) || _animLogGate()))
+                _log.Info($"[anim] n={visCount} t={DateTime.Now:HH:mm:ss.fff} stack={stackFlowH:F1} vp={messagesH:F1} offs=[{offStr}]");
+        }
+
         // BOTTOM ANCHOR (top gap, not bottom): a scroll region lays content out from the TOP.
         // To make the stack sit flush on the composer, the free space must go ABOVE the first
         // bubble — a spacer BELOW the stack only pads the bottom while the bubbles still hug
-        // the header (exactly the bug the user kept seeing). So the cursor starts at the top
-        // gap. During the slide the column additionally carries `topOffset`, decaying to 0,
-        // which pushes the newest bubble up from the composer edge.
+        // the header (exactly the bug the user kept seeing).
         var topGap = MathF.Max(0f, messagesH - stackFlowH);
-        // The slide offset stays OUT of the layout: it is handed to DrawMessage as a draw-time
-        // column offset. Putting it in SetCursorPosY made the content topOffset px taller than
-        // the viewport for the whole slide, so ImGui flashed the scrollbar in (stealing width
-        // and rewrapping the bubbles) and removed it again at settle — the split-second
-        // scrollbar jump on every send. With the layout held at its settled size the scroll
-        // geometry never changes and the thumb never moves.
         ImGui.SetCursorPosY(topGap);
         ImGui.BeginGroup();
-        for (var i = 0; i < list.Length; i++)
+        for (var i = 0; i < visCount; i++)
         {
-            // Alpha/dy for messages from firstNew on (t²), staggered 0.12 per extra message so a
-            // burst reads as a cascade; everything older is settled.
-            var t = 1f;
-            if (i >= firstNew)
-                t = Math.Clamp((animT - (i - firstNew) * 0.12f) / 0.88f, 0f, 1f);
-            DrawMessage(chatDl, list[i], size.X, bubbleMaxW, scale, t * t, topOffset);
+            // Every element draws at its settled slot; its per-message offset (usually 0)
+            // supplies the eased slide. The fade-in alpha is keyed off the same element's
+            // motion so the newest bubble materialises as it rises.
+            var off = offsets[i];
+            var t = 1f - Math.Clamp(MathF.Abs(off) / (14f * scale), 0f, 1f);
+            DrawMessage(chatDl, list[firstVis + i], size.X, bubbleMaxW, scale, t, off);
         }
         ImGui.EndGroup();
         // EndGroup() re-emits the group as one item, so the cursor is one ItemSpacing.Y below
@@ -972,13 +940,11 @@ internal sealed class MessagesScreen
         // new messages arrive above the composer, and a new message NEVER unlocks (the latch
         // carries through growth). The latch is cleared only by the user wheeling up while
         // settled, and re-set by wheeling back to the bottom. Pin target is computed from THIS
-        // frame's own numbers (content height and slide offset) rather than GetScrollMaxY():
-        // SetScrollY only takes effect at the next BeginChild and is clamped against the
-        // previous frame's content size, so a target derived from the stale max lands one
-        // frame behind the settle (topOffset → 0) and the thumb visibly hops. Writing
-        // stackFlowH - messagesH is the exact bottom-of-content target for every frame; when
-        // the stack is shorter than the viewport it clamps to 0. (topOffset is draw-time only
-        // since it left the layout, so it is no longer part of the target.)
+        // frame's own numbers rather than GetScrollMaxY(): SetScrollY only takes effect at the
+        // next BeginChild and is clamped against the previous frame's content size, so a
+        // target derived from the stale max can land one frame behind a content change.
+        // Writing stackFlowH - messagesH is the exact bottom-of-content target for every
+        // frame; when the stack is shorter than the viewport it clamps to 0.
         if (stuck)
         {
             ImGui.SetScrollY(MathF.Max(0f, stackFlowH - messagesH));
