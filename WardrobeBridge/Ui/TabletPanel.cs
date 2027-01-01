@@ -617,8 +617,13 @@ public sealed class TabletPanel : IUiPanel
                     appDl.AddRectFilled(animMin + new Vector2(0f, 4f * scale), animMax + new Vector2(0f, 4f * scale), 0x66000000u, radiusPx);
                     appDl.AddRectFilled(animMin, animMax, ImGui.ColorConvertFloat4ToU32(TabletChrome.WithAlpha(TabletChrome.Body, FloatingChatPanel.VeilAlpha)), radiusPx);
                     var appOutline = TabletChrome.OutlineFor();
-                    appDl.AddRect(animMin, animMax, ImGui.ColorConvertFloat4ToU32(appOutline.Hairline), radiusPx, ImDrawFlags.RoundCornersAll, 3f * scale);
-                    appDl.AddRect(animMin, animMax, ImGui.ColorConvertFloat4ToU32(appOutline.Stroke), radiusPx, ImDrawFlags.RoundCornersAll, 1.5f * scale);
+                    // Both rings derive from the APP THEME — the old outer hairline was hardcoded
+                    // black (0,0,0,0.40), which read as a black band around the card over the
+                    // wallpaper instead of following the app's palette like the interior outlines.
+                    // The outer ring keeps a softer (low-alpha) pass of the stroke colour for edge
+                    // depth; the inner ring is the full-strength themed stroke.
+                    appDl.AddRect(animMin, animMax, TabletChrome.GuiColor(TabletChrome.WithAlpha(appOutline.Stroke, 0.40f)), radiusPx, ImDrawFlags.RoundCornersAll, 3f * scale);
+                    appDl.AddRect(animMin, animMax, TabletChrome.GuiColor(appOutline.Stroke), radiusPx, ImDrawFlags.RoundCornersAll, 1.5f * scale);
                     // NOTE: no outer clip is pushed for the animation here. The app content is
                     // bounded to the animating rect by the explicit clipMin/clipMax handed to
                     // BeginAppContent (a push on the INNER child's stack); an outer ImGui.PushClipRect
