@@ -125,6 +125,9 @@
     <Compile Include="../WardrobeBridge/Security/NotifyRows.cs" Link="NotifyRows.cs" />
     <!-- Phone chat top-right peer label: text + world-first truncation + alignment. Pure. -->
     <Compile Include="../WardrobeBridge/Security/PhonePeerLabel.cs" Link="PhonePeerLabel.cs" />
+    <!-- Changed-items item->option mapping: option files -> (model id, slot token) -> item,
+         item -> affecting (group, option) pairs, and the deterministic apply plan. Pure. -->
+    <Compile Include="../WardrobeBridge/Security/ItemOptions.cs" Link="ItemOptions.cs" />
   </ItemGroup>
 
 </Project>

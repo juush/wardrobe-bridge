@@ -16,6 +16,7 @@ namespace WardrobeBridge.Ui;
 public sealed class TabletPanel : IUiPanel
 {
     private readonly Penumbra _penumbra;
+    private readonly ModItemApply _itemApply;
     private readonly ModFolders _folders;
     private readonly ModMeta _meta;
     private readonly Configuration _config;
@@ -118,9 +119,12 @@ public sealed class TabletPanel : IUiPanel
     /// so screens can read it without a config dependency.</summary>
     internal static bool NarrowLayout { get; private set; }
 
-    internal TabletPanel(Penumbra penumbra, ModFolders folders, ModMeta meta, Configuration config, IPluginLog log, ITextureProvider textures, MessengerService? messenger = null, Radio.RadioService? radio = null)
+    internal TabletPanel(Penumbra penumbra, ModFolders folders, ModMeta meta, Configuration config, IPluginLog log, ITextureProvider textures, MessengerService? messenger = null, Radio.RadioService? radio = null, ItemOptionService? itemOptions = null)
     {
         _penumbra = penumbra;
+        _itemApply = new ModItemApply(itemOptions ?? new ItemOptionService(penumbra, meta, Plugin.DataManager, log));
+
+
         _folders = folders;
         _meta = meta;
         _config = config;
@@ -2540,6 +2544,19 @@ public sealed class TabletPanel : IUiPanel
                 {
                     // List mode: all sections, laid out in two columns.
                     DrawModSettingColumns(c.Id, mod.Directory, available.Keys.ToList(), available, current, scale);
+                }
+
+                // Changed Items: pick a vanilla item the mod changes, hit Apply -> the plugin
+                // configures the mod so the character wears that item's look from it (same
+                // ItemOptionService the desktop app's /mods/item-options routes use).
+                ImGui.Separator();
+                var appliedItem = _itemApply.Draw(mod.Directory, c.Id, mod.Enabled, scale, mod.Name);
+                if (appliedItem is not null)
+                {
+                    // Refresh the drawer's view of the mod: Apply may have enabled it and set
+                    // options, so the Enabled toggle and radio/checkbox rows redraw right away.
+                    var nowOn = _penumbra.GetState(c.Id, mod.Directory)?.Enabled ?? mod.Enabled;
+                    _mods = _mods?.Select(m => m.Directory == mod.Directory ? m with { Enabled = nowOn } : m).ToArray();
                 }
             }
         }

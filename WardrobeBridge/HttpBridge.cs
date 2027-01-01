@@ -30,6 +30,8 @@ public sealed class HttpBridge : IDisposable
     private readonly IPluginLog _log;
     private readonly IDalamudPluginInterface _pluginInterface;
     private readonly IDataManager _dataManager;
+    /// <summary>The shared item-option mapper both the desktop app routes and the phone drawer use.</summary>
+    private readonly ItemOptionService _itemOptions;
     private readonly TcpListener _listener;
     private readonly CancellationTokenSource _cts = new();
     private readonly string? _token;
@@ -59,7 +61,7 @@ public sealed class HttpBridge : IDisposable
     /// publish even when the fingerprint hasn't changed yet).</summary>
     private int _modsSnapshotBuilt;
 
-    public HttpBridge(Configuration config, Penumbra penumbra, Glamourer glamourer, JobTracker jobTracker, ModelCapture modelCapture, ModMeta meta, ModFolders folders, IPluginLog log, IDalamudPluginInterface pluginInterface, IDataManager dataManager)
+    public HttpBridge(Configuration config, Penumbra penumbra, Glamourer glamourer, JobTracker jobTracker, ModelCapture modelCapture, ModMeta meta, ModFolders folders, IPluginLog log, IDalamudPluginInterface pluginInterface, IDataManager dataManager, ItemOptionService? itemOptions = null)
     {
         _config = config;
         _pluginInterface = pluginInterface;
@@ -71,6 +73,7 @@ public sealed class HttpBridge : IDisposable
         _folders = folders;
         _log = log;
         _dataManager = dataManager;
+        _itemOptions = itemOptions ?? new ItemOptionService(penumbra, meta, dataManager, log);
         _listener = new TcpListener(IPAddress.Loopback, _config.Port);
         // Per-install API token: persisted in the plugin config folder (and mirrored to
         // <Penumbra config>/wardrobe_token.txt on start / config change so the app can read it).
@@ -337,6 +340,7 @@ public sealed class HttpBridge : IDisposable
         {
             // Drop cached metadata so every mod's meta.json and image folders are re-read.
             _meta.ClearCache();
+            _itemOptions.Refresh();
             return new(200, Mods(QueryParam(req, "collection")));
         }
         if (req.Method == "GET" && req.Path == "/mods/duplicates")
@@ -349,6 +353,10 @@ public sealed class HttpBridge : IDisposable
             return HandleModDetail(req);
         if (req.Method == "GET" && req.Path == "/mods/changed-items")
             return HandleModChangedItems(req);
+        if (req.Method == "GET" && req.Path == "/mods/item-options")
+            return HandleModItemOptions(req);
+        if (req.Method == "POST" && req.Path == "/mods/item-options/apply")
+            return HandleApplyModItemOption(req);
         if (req.Method == "GET" && req.Path == "/mods/resolve-items")
             return HandleModResolveItems(req);
         if (req.Method == "GET" && req.Path == "/mods/image")
@@ -1659,7 +1667,7 @@ public sealed class HttpBridge : IDisposable
             return new(404, new { error = $"Mod '{id}' not found." });
 
         var items = _penumbra.ChangedItems(id);
-        var entries = ChangedItemSlots.Resolve(items, new ExcelItemLookup(_dataManager, _log));
+        var entries = ChangedItemSlots.Resolve(items, ItemSheet.FromExcel(_dataManager, _log));
         var slots = ChangedItemSlots.SlotsByItemId(entries);
 
         return new(200, new
@@ -1668,6 +1676,112 @@ public sealed class HttpBridge : IDisposable
             items,
             entries = entries.Select(e => new { name = e.Name, item_id = e.ItemId, slot = e.Slot }).ToArray(),
             slots,
+        });
+    }
+
+    /// <summary>
+    /// GET /mods/item-options?id=&lt;modId&gt;[&amp;collection=] -> the per-item option mapping for
+    /// the mod detail card's Changed Items tab:
+    ///   { mod: { id, name }, collection: "&lt;guid&gt;", enabled: bool,
+    ///     items: [ { name, item_id, slot,
+    ///                groups: [ { group, options: [option...], selected: [option...], default_option } ] } ] }
+    /// One entry per vanilla item the mod changes (Penumbra ChangedItems names resolved through
+    /// the Item sheet, same as /mods/changed-items); `groups` lists the option groups whose
+    /// options manipulate the item's gear model files (see <see cref="ItemOptions"/>), with the
+    /// option(s) affecting it in definition order (options[0] is what an Apply sets), the
+    /// group's current selection in the collection, and `default_option` = options[0] (mirrored
+    /// for the app's convenience). A group with no option touching the item is absent; an item
+    /// with no affecting group has an empty groups array (the UI then degrades to "enable the
+    /// mod" and says so honestly). `enabled` is the mod's state in the RESOLVED collection
+    /// (HandleModDetail's ResolveCollection rule), and `collection` is that collection's id.
+    /// 400 missing id; 404 unknown mod; 409 no active collection.
+    /// </summary>
+    private HttpResponse HandleModItemOptions(HttpRequest req)
+    {
+        var id = QueryParam(req, "id");
+        if (string.IsNullOrWhiteSpace(id))
+            return new(400, new { error = "Missing mod id." });
+
+        var mods = _penumbra.ModList();
+        if (!mods.TryGetValue(id, out var name))
+            return new(404, new { error = $"Mod '{id}' not found." });
+
+        var col = ResolveCollection(QueryParam(req, "collection"));
+        if (col is not { } c)
+            return new(409, new { error = "No active Penumbra collection." });
+
+        var state = _penumbra.GetState(c.Id, id);
+        var payload = _itemOptions.Describe(id, name, c.Id, state?.Enabled ?? false);
+        return new(200, new
+        {
+            mod = new { id = payload.Mod.Id, name = payload.Mod.Name },
+            collection = payload.Collection,
+            enabled = payload.Enabled,
+            items = payload.Items.Select(i => new
+            {
+                name = i.Name,
+                item_id = i.ItemId,
+                slot = i.Slot,
+                groups = i.Groups.Select(g => new
+                {
+                    group = g.Group,
+                    options = g.Options,
+                    selected = g.Selected,
+                    default_option = g.DefaultOption,
+                }).ToArray(),
+            }).ToArray(),
+        });
+    }
+
+    /// <summary>
+    /// POST /mods/item-options/apply { id, item, collection? } -> performs the apply transaction
+    /// SERVER-SIDE so both frontends share it: every affecting group is set to the option that
+    /// produces the item (the first option in the group's affecting list, see
+    /// <see cref="ItemOptions.ApplyPlan"/>), and the mod is enabled in the resolved collection
+    /// when it was disabled. Returns
+    ///   { ok: true, item, applied: [ { group, option } ], enabled: bool, was_enabled: bool, collection: "&lt;guid&gt;" }
+    /// or, when the item has no affecting group data,
+    ///   { ok: false, item, applied: [], enabled, was_enabled, collection, error: "&lt;why&gt;" }
+    /// (ok=false when the mod's definition carries no per-option file data for the item — the
+    /// app then degrades to enabling the mod and shows that message). 400 missing id/item,
+    /// 404 unknown mod, 409 no active collection or Penumbra rejected a set, 409 "no option data
+    /// for this item" is NOT an error status — the caller gets 200 with ok=false so the app can
+    /// show the honest message and still enable.
+    /// </summary>
+    private HttpResponse HandleApplyModItemOption(HttpRequest req)
+    {
+        JObject json;
+        try { json = JObject.Parse(req.Body); }
+        catch { return new(400, new { error = "Invalid JSON body." }); }
+
+        var id = json.Value<string>("id");
+        var item = json.Value<string>("item");
+        if (string.IsNullOrWhiteSpace(id) || string.IsNullOrWhiteSpace(item))
+            return new(400, new { error = "Expected { \"id\": string, \"item\": string }." });
+
+        var mods = _penumbra.ModList();
+        if (!mods.TryGetValue(id, out var name))
+            return new(404, new { error = $"Mod '{id}' not found." });
+
+        var col = ResolveCollection(json.Value<string>("collection"));
+        if (col is not { } c)
+            return new(409, new { error = "No active Penumbra collection." });
+
+        var state = _penumbra.GetState(c.Id, id);
+        var wasEnabled = state?.Enabled ?? false;
+        var result = _itemOptions.Apply(id, c.Id, item, wasEnabled);
+        if (!result.Ok && result.Error is not null)
+            return new(409, new { error = result.Error });
+
+        return new(200, new
+        {
+            ok = result.Ok,
+            item = result.Item,
+            applied = result.Applied.Select(p => new { group = p.Group, option = p.Option }).ToArray(),
+            enabled = result.Enabled,
+            was_enabled = result.WasEnabled,
+            collection = result.Collection,
+            error = result.Ok ? null : $"No option data for '{item}' in this mod — enable it and pick an option in Options.",
         });
     }
 
@@ -1695,7 +1809,7 @@ public sealed class HttpBridge : IDisposable
         var col = ResolveCollection(QueryParam(req, "collection"));
         var states = col is { } c ? _penumbra.ModStates(c.Id) : new Dictionary<string, (bool Enabled, int Priority)>();
         var list = _penumbra.ModList();
-        var lookup = new ExcelItemLookup(_dataManager, _log);
+        var lookup = ItemSheet.FromExcel(_dataManager, _log);
 
         var mods = list
             .Where(kv => states.TryGetValue(kv.Key, out var st) && st.Enabled)
@@ -1722,50 +1836,6 @@ public sealed class HttpBridge : IDisposable
     /// First row with a given name wins. The sheet is static per client; building the map on each
     /// call is cheap enough for this route and avoids caching stale data across game data reloads.
     /// </summary>
-    private sealed class ExcelItemLookup : ChangedItemSlots.IItemLookup
-    {
-        private readonly Dictionary<string, ChangedItemSlots.ItemRecord> _byName;
-
-        public ExcelItemLookup(IDataManager dataManager, IPluginLog log)
-        {
-            _byName = new Dictionary<string, ChangedItemSlots.ItemRecord>(StringComparer.OrdinalIgnoreCase);
-            try
-            {
-                var sheet = dataManager.Excel.GetSheet<Lumina.Excel.Sheets.Item>();
-                foreach (var row in sheet)
-                {
-                    var display = row.Name.ExtractText();
-                    if (string.IsNullOrWhiteSpace(display))
-                        continue;
-
-                    var record = BuildRecord(row);
-                    // First match on ambiguity: only insert when the name is still free.
-                    _byName.TryAdd(display, record);
-                }
-            }
-            catch (Exception ex)
-            {
-                log.Error(ex, "Could not read the Item Excel sheet for changed-item resolution.");
-            }
-        }
-
-        private static ChangedItemSlots.ItemRecord BuildRecord(Lumina.Excel.Sheets.Item row)
-        {
-            ChangedItemSlots.EquipSlotBytes? bytes = null;
-            var refCat = row.EquipSlotCategory;
-            if (refCat.RowId != 0 && refCat.IsValid)
-            {
-                var c = refCat.Value;
-                bytes = new ChangedItemSlots.EquipSlotBytes(
-                    c.MainHand, c.OffHand, c.Head, c.Body, c.Gloves, c.Waist, c.Legs, c.Feet,
-                    c.Ears, c.Neck, c.Wrists, c.FingerL, c.FingerR, c.SoulCrystal);
-            }
-            return new ChangedItemSlots.ItemRecord(row.RowId, bytes);
-        }
-
-        public ChangedItemSlots.ItemRecord? FindByName(string name)
-            => _byName.TryGetValue(name, out var rec) ? rec : null;
-    }
 
     /// <summary>
     /// GET /items/lookup?ids=7521,10342,... -> { items: { "&lt;id&gt;": { name, iconId, icon } } }.

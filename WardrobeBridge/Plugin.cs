@@ -86,7 +86,10 @@ public sealed class Plugin : IDalamudPlugin
         _glamourer = new Glamourer(PluginInterface, Objects, Framework, Log);
         var jobTracker = new JobTracker(Objects, Framework);
         var modelCapture = new ModelCapture(Objects, Framework, Log, _penumbra, DataManager);
-        _bridge = new HttpBridge(_configuration, _penumbra, _glamourer, jobTracker, modelCapture, meta, folders, Log, PluginInterface, DataManager);
+        // One item-option mapper shared by the desktop app's HTTP routes and the in-game
+        // tablet/phone drawer (Ui/ModItemApply): both frontends then behave identically.
+        var itemOptions = new ItemOptionService(_penumbra, meta, DataManager, Log);
+        _bridge = new HttpBridge(_configuration, _penumbra, _glamourer, jobTracker, modelCapture, meta, folders, Log, PluginInterface, DataManager, itemOptions);
         _bridge.Start();
 
         // Headless for now: no panels are registered. Future UI modules call _ui.Add(panel).
@@ -97,7 +100,7 @@ public sealed class Plugin : IDalamudPlugin
         var radio = new Radio.RadioService(_configuration, Log, Radio.RadioService.TryGetAudioProvider(PluginInterface, Log));
         Radio.RadioService.RadioLog = Log;
         _ui = new UiHost();
-        _tablet = new TabletPanel(_penumbra, _folders, _meta, _configuration, Log, Textures, Messenger, radio);
+        _tablet = new TabletPanel(_penumbra, _folders, _meta, _configuration, Log, Textures, Messenger, radio, itemOptions);
         _ui.Add(_tablet);
         // Once-per-version "what's new" card; the version comes from the assembly, the save
         // callback persists the seen version (same Save call as ToggleTablet below).

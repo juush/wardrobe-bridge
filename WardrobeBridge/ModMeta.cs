@@ -235,6 +235,14 @@ public sealed class ModMeta
     }
 
     /// <summary>
+    /// The mod's parsed definition (the option -> files mapping used by AppliedFiles and the
+    /// item-options mapping), or null when the mod folder is missing. Cached like
+    /// <see cref="AppliedFiles"/>; no IPC and one file read per (mod, mtime) at most.
+    /// </summary>
+    public WardrobeBridge.Security.ModDefinitions.Parsed? Definition(string modDirectory)
+        => LoadDefinition(modDirectory)?.Parsed;
+
+    /// <summary>
     /// The mod's parsed definition, cached by (newest definition-file mtime, group file list).
     /// A change to any default_mod/group file (newest mtime moves, new/removed group file, a
     /// live .json replacing a .bak) invalidates the entry. Returns null when the mod folder is
