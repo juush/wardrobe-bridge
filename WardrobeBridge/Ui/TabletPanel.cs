@@ -362,60 +362,55 @@ public sealed class TabletPanel : IUiPanel
             _zoomPhase = ZoomPhase.Idle;
         }
 
-        // A shrink in flight keeps drawing the tablet content in the shrinking rect — the
-        // flag-driven state (mini device) only takes over once the zoom reports Done, so the
-        // window never pops from full tablet to mini mid-shrink. Done is consumed here.
+        // The state to paint is decided by TabletDraw.Decide (pure, tested): the precedence
+        // matters and is easy to break silently — see that method's doc for the invariants.
+        // The one twist here is the shrinking phase's Done: it swaps the state as it goes Idle
+        // (the mini device or nothing) and then falls through to the shared decision, so there
+        // is exactly one place that maps the flags to what gets painted.
         if (_zoomPhase == ZoomPhase.Shrinking)
         {
             var zoomDone = ZoomFrame(out var zoomFinished);
-            if (zoomFinished)
+            if (!zoomFinished)
             {
-                _zoomPhase = ZoomPhase.Idle;
-                if (!_config.TabletOpen)
-                    return;
-                if (_config.TabletMinimized)
+                // Still shrinking: draw the tablet in the zoom's rect. The state it shrinks to
+                // is reached on the Done frame below, never mid-shrink.
+                DrawTablet(zoomDone, contentAlpha: zoomDone.ContentAlpha);
+                return;
+            }
+            _zoomPhase = ZoomPhase.Idle;
+        }
+
+        var mode = TabletDraw.Decide(
+            open: _config.TabletOpen,
+            minimized: _config.TabletMinimized,
+            zooming: _zoomPhase is ZoomPhase.Growing or ZoomPhase.Shrinking,
+            zoomDone: false);
+
+        switch (mode)
+        {
+            case TabletDrawMode.Nothing:
+                return;
+            case TabletDrawMode.MiniDevice:
+                DrawMinimizedBar(TabletBaseSize);
+                return;
+            case TabletDrawMode.TabletZoom:
                 {
-                    DrawMinimizedBar(TabletBaseSize);
+                    // A grow in flight draws the tablet content in the growing rect (the caller
+                    // that un-minimised started it with BeginZoomGrow); once it reports Done the
+                    // normal full-rect path takes over with the exact full rect. Reduced motion:
+                    // the first Evaluate comes back Done at the full rect, so the grow snaps
+                    // with no intermediate frames.
+                    var zoom = ZoomFrame(out var zoomFinished);
+                    if (zoomFinished)
+                        _zoomPhase = ZoomPhase.Idle;
+                    DrawTablet(zoom, contentAlpha: zoom.ContentAlpha);
                     return;
                 }
-            }
-            // Still shrinking: draw the tablet in the zoom's rect (the state it shrinks to is
-            // reached on the Done frame above).
-            DrawTablet(zoomDone, contentAlpha: zoomDone.ContentAlpha);
-            return;
+            default:
+                // Idle: the steady-state full-rect draw, unchanged.
+                DrawTablet(null, contentAlpha: 1f);
+                return;
         }
-
-        if (!_config.TabletOpen)
-            return;
-
-        // Minimised: the mini device replaces the tablet. This branch MUST live after the
-        // Shrinking phase above (so the shrink draws the tablet until Done) and BEFORE the
-        // Growing phase below, because the pop-out/un-minimise triggers set TabletMinimized
-        // false BEFORE starting the grow — a grow therefore never competes with a live
-        // minimised flag. Dropping this branch in the zoom rework is what made minimise look
-        // dead: the flag flipped, the shrink completed, and the full tablet simply stayed.
-        // Idle + minimised is the steady state the shrink's Done frame hands over to.
-        if (_config.TabletMinimized)
-        {
-            DrawMinimizedBar(TabletBaseSize);
-            return;
-        }
-
-        // A grow in flight draws the tablet content in the growing rect (the caller that
-        // un-minimised started it with BeginZoomGrow); once it reports Done the normal full-rect
-        // path below takes over with the exact full rect. Reduced motion: the first Evaluate
-        // comes back Done at the full rect, so the grow snaps with no intermediate frames.
-        if (_zoomPhase == ZoomPhase.Growing)
-        {
-            var zoom = ZoomFrame(out var zoomFinished);
-            if (zoomFinished)
-                _zoomPhase = ZoomPhase.Idle;
-            DrawTablet(zoom, contentAlpha: zoom.ContentAlpha);
-            return;
-        }
-
-        // Idle: the steady-state full-rect draw, unchanged.
-        DrawTablet(null, contentAlpha: 1f);
     }
 
     /// <summary>
@@ -713,9 +708,14 @@ public sealed class TabletPanel : IUiPanel
                     : _screen == Screen.Messages ? "messages"
                     : _screen == Screen.Radio ? "radio"
                     : null;
-                _statusBar.Draw(new Vector2(screenPos.X, screenPos.Y - statusH), screenSize.X, scale,
-                    tabletTop + new Vector2(TabletChrome.Bezel), tabletTop + baseSize - new Vector2(TabletChrome.Bezel));
-            }
+                // The status bar keeps its FIXED home at the screen's top-left inset — it must
+                // NOT ride on the app card's rect (contentPos is now the vertically centred
+                // card top; deriving the bar from it slid the clock down and the bundle looked
+                // top-stuck). Same anchor as the home screen: screen inset + ScreenContentInset.
+                var barTop = tabletTop + new Vector2(TabletChrome.Bezel + TabletChrome.ScreenContentInset.X,
+                                                      TabletChrome.Bezel + TabletChrome.ScreenContentInset.Y);
+                _statusBar.Draw(barTop, baseSize.X - TabletChrome.Bezel * 2f, scale,
+                    tabletTop + new Vector2(TabletChrome.Bezel), tabletTop + baseSize - new Vector2(TabletChrome.Bezel));            }
             finally
             {
                 TabletChrome.PopColors();
