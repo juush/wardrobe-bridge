@@ -726,6 +726,11 @@ internal sealed class MessagesScreen
             var p = ImGui.GetCursorScreenPos();
             ImGui.PushID(c.Peer);
             var hit = ImGui.InvisibleButton("##row", new Vector2(rowW, rowH));
+            // Layout anchor: the hover close button below submits its OWN item (advancing the
+            // cursor); without restoring, rows would shift down whenever the ✕ appeared and
+            // shift back when it vanished — the "hover animation" jiggle — and the moving ✕
+            // slid away from clicks. Everything after this point must land the cursor back HERE.
+            var cursorAfterRow = ImGui.GetCursorScreenPos();
             var hovered = ImGui.IsItemHovered();
             var isActive = string.Equals(_peer, c.Peer, StringComparison.Ordinal);
             var isPopped = IsPoppedOut?.Invoke(c.Peer) == true;
@@ -804,6 +809,12 @@ internal sealed class MessagesScreen
                 rowDl.AddLine(new Vector2(cx - arm, cy + arm), new Vector2(cx + arm, cy - arm), col, 1.4f * scale);
                 ImGui.PopID();
             }
+
+            // Hand the cursor back at the row's natural bottom edge: whether or not the ✕
+            // submitted an item this frame, the next row starts exactly where it would have
+            // without the close button — no list-wide jiggle, and the ✕ stays put under the
+            // pointer while the user moves toward it.
+            ImGui.SetCursorScreenPos(cursorAfterRow);
 
             // Right rail: unread count only. The per-conversation clock stamp (last message's
             // time at the top right) is not drawn — rows show name + snippet/side only.
