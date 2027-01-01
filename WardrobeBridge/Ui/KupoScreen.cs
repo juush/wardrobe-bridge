@@ -506,16 +506,18 @@ internal sealed class KupoScreen
     {
         public readonly int Count;
         public readonly float[] CellX;   // absolute x of each cell's left edge
+        public readonly float[] CellW;   // per-cell width (even thirds, or label-proportional on narrow phones)
         public readonly float[] LabelW;  // text width of each label
         public readonly float StripW;    // full width of the tab strip (three cells)
         public readonly float BarY;
         public readonly float BarH;
         public readonly float UnderlineY;
 
-        public TabGeometry(float[] cellX, float[] labelW, float stripW, float barY, float barH, float underlineY)
+        public TabGeometry(float[] cellX, float[] cellW, float[] labelW, float stripW, float barY, float barH, float underlineY)
         {
             Count = cellX.Length;
             CellX = cellX;
+            CellW = cellW;
             LabelW = labelW;
             StripW = stripW;
             BarY = barY;
@@ -523,22 +525,23 @@ internal sealed class KupoScreen
             UnderlineY = underlineY;
         }
 
-        /// <summary>Even thirds: every cell occupies the same slice of the strip.</summary>
-        public float CellWidth(int i) => StripW / Count;
+        /// <summary>The cell's slice of the strip (even third, or proportional on phone).</summary>
+        public float CellWidth(int i) => CellW[i];
 
-        /// <summary>The underline rect for a fractional tab position (0..count-1): x slides so the
-        /// fixed-width bar (one third of the tab strip) stays centred under the interpolated target.</summary>
+        /// <summary>The underline rect for a fractional tab position (0..count-1): it slides so it
+        /// stays centred under the interpolated target cell, and its width eases between the two
+        /// cells' widths (equal on the even-thirds layout, different only on the phone fallback).</summary>
         public (float X, float W) UnderlineAt(float pos)
         {
             pos = Math.Clamp(pos, 0f, Count - 1f);
             var from = (int)MathF.Floor(pos);
             var to = Math.Min(Count - 1, from + 1);
             var frac = pos - from;
-            // Fixed width: exactly one third of the strip the three tabs occupy.
-            var w = StripW / Count;
-            // Slide the fixed-width bar so its centre tracks the target cell's centre.
-            var c0 = CellX[from] + w * 0.5f;
-            var c1 = CellX[to] + w * 0.5f;
+            // Width and centre both track the interpolation so the bar lands exactly on the
+            // target cell (fixed-width when the cells are equal).
+            var w = CellW[from] + (CellW[to] - CellW[from]) * frac;
+            var c0 = CellX[from] + CellW[from] * 0.5f;
+            var c1 = CellX[to] + CellW[to] * 0.5f;
             var cx = c0 + (c1 - c0) * frac;
             return (cx - w * 0.5f, w);
         }
@@ -549,22 +552,52 @@ internal sealed class KupoScreen
         var barY = contentPos.Y;
         var barH = BarHeightPx * scale;
         var labelW = new float[TabNames.Length];
+        var totalLabelW = 0f;
         for (var i = 0; i < TabNames.Length; i++)
+        {
             labelW[i] = ImGui.CalcTextSize(TabNames[i]).X;
-        // Even thirds: the strip spans the full available width; each tab owns one slice and its
-        // label is centred inside it (the old sequential-with-gaps packing left labels drifting
-        // off their underline segments).
-        var brandEnd = contentPos.X + Margin(scale);
-        var availStart = brandEnd;
-        var availEnd = contentPos.X + contentWidth - Margin(scale);
-        var stripW = MathF.Max(availEnd - availStart, U(scale));
+            totalLabelW += labelW[i];
+        }
+        var stripStart = contentPos.X + Margin(scale);
+        var stripEnd = contentPos.X + contentWidth - Margin(scale);
+        var stripW = MathF.Max(stripEnd - stripStart, U(scale));
         var cellX = new float[TabNames.Length];
+        var cellW = new float[TabNames.Length];
+        // Even thirds whenever every label fits its third with room to spare (tablet and wide
+        // phone shapes): each tab owns one slice, label centred — the established format. On
+        // narrow phones a third can be narrower than its label, so the labels crowd and read
+        // off-centre; there the cells divide the strip PROPORTIONALLY to label width with a
+        // shared breathing gap, keeping the same centred-label / full-cell-hit format.
+        var evenThird = stripW / TabNames.Length;
+        var evenFits = true;
         for (var i = 0; i < TabNames.Length; i++)
-            cellX[i] = availStart + stripW * (i / (float)TabNames.Length);
+            if (labelW[i] > evenThird - U(scale) * 1.5f)
+                evenFits = false;
+        if (evenFits)
+        {
+            for (var i = 0; i < TabNames.Length; i++)
+            {
+                cellX[i] = stripStart + evenThird * i;
+                cellW[i] = evenThird;
+            }
+        }
+        else
+        {
+            var gap = U(scale) * 0.75f;
+            var usable = MathF.Max(stripW - gap * (TabNames.Length - 1), U(scale));
+            var sum = MathF.Max(totalLabelW, U(scale));
+            var x = stripStart;
+            for (var i = 0; i < TabNames.Length; i++)
+            {
+                cellW[i] = usable * (labelW[i] / sum);
+                cellX[i] = x;
+                x += cellW[i] + gap;
+            }
+        }
         // Underline sits on the bar hairline: the bar's bottom edge is at barY + barH, the rule
         // is drawn just inside it and the 2.5px accent bar is centred on the row's baseline.
         var underlineY = barY + barH - UnderlinePx * scale;
-        return new TabGeometry(cellX, labelW, stripW, barY, barH, underlineY);
+        return new TabGeometry(cellX, cellW, labelW, stripW, barY, barH, underlineY);
     }
 
     /// <summary>The feed row column geometry shared by the row painter and the empty state.</summary>
