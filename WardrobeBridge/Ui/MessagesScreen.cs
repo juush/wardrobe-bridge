@@ -1521,10 +1521,14 @@ internal sealed class MessagesScreen
             var url = links[i].Url;
             var meta = _linkMeta.Peek(url);
             var loading = meta is null || meta.State == LinkMetaState.Loading;
-            var label = meta is { State: LinkMetaState.Ready, Title: { Length: > 0 } title }
-                ? LinkChip.Truncate(title, LinkChip.MaxSnippetChars)
+            var titled = meta is { State: LinkMetaState.Ready, Title: { Length: > 0 } };
+            var label = titled
+                ? LinkChip.Truncate(meta!.Title!, LinkChip.MaxSnippetChars)
                 : LinkChip.Snippet(url);
-            var queued = _queuedLinks.Contains(url);
+            // The "Queued" tag is the click feedback while the link is unresolved; once the
+            // app-fed or plugin-fetched title is showing, it yields to it (the resolution IS
+            // the acknowledgment — keeping both reads as "still pending" forever).
+            var queued = _queuedLinks.Contains(url) && !titled;
             var fixedW = padX * 2f + (loading ? spD + gap : 0f) + (queued ? gap + queuedW : 0f);
             label = FitLabel(label, MathF.Max(0f, bubbleMaxW - fixedW));
             labels[i] = label;
