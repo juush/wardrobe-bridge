@@ -70,7 +70,7 @@ internal sealed class StatusBar
 
         // Left: time pill.
         var now = DateTime.Now;
-        var time = Use24Hour ? now.ToString("H:mm") : now.ToString("h:mm tt");
+        var time = Security.MiniDevice.FormatClock(now, Use24Hour);
         var pillH = 20f * scale;
         var pillPad = 10f * scale;
         var tw = ImGui.CalcTextSize(time).X;

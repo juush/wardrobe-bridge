@@ -69,6 +69,8 @@ public sealed class TabletPanel : IUiPanel
     internal MessengerService? Messenger => _messenger;
     private List<HomeApp>? _apps;
     private bool _miniDragging;
+    private bool _miniPressActive;
+    private Vector2 _miniPressStart;
     private Vector2 _miniDragOffset;
     private Vector2 _dragOffset;
 
@@ -203,6 +205,7 @@ public sealed class TabletPanel : IUiPanel
         var scale = TabletBaseSize;
         if (_config.TabletMinimized)
         {
+            // Collapsed: a miniature phone device (see DrawMinimizedBar) instead of the tablet.
             DrawMinimizedBar(scale);
             return;
         }
@@ -542,16 +545,20 @@ public sealed class TabletPanel : IUiPanel
         CloseDrawer();
     }
 
-    /// <summary>The collapsed tablet: a small draggable pill with the Wardrobe name and an expand button.</summary>
+    /// <summary>The collapsed tablet: a miniature phone-shaped device (bezel, wallpaper screen,
+    /// centred clock). A clean click anywhere on it restores the tablet; dragging moves it.</summary>
     private void DrawMinimizedBar(float scale)
     {
-        var w = 190f * scale;
-        var h = 44f * scale;
+        var bodySize = new Vector2(MiniDevice.Width * scale, MiniDevice.Height * scale);
+        var w = bodySize.X;
+        var h = bodySize.Y;
+        var radius = MiniDevice.Radius * scale;
+        EnsureWallpaper();
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, Vector2.Zero);
-        ImGui.PushStyleVar(ImGuiStyleVar.WindowRounding, h * 0.5f);
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowRounding, radius);
         ImGui.PushStyleColor(ImGuiCol.WindowBg, TabletChrome.GuiColor(TabletChrome.WithAlpha(TabletChrome.Surface, 0f)));
-        var flags = ImGuiWindowFlags.NoDecoration | ImGuiWindowFlags.NoBackground | ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoMove;
-        ImGui.SetNextWindowSize(new Vector2(w, h), ImGuiCond.Always);
+        var flags = ImGuiWindowFlags.NoDecoration | ImGuiWindowFlags.NoBackground | ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse;
+        ImGui.SetNextWindowSize(bodySize, ImGuiCond.Always);
         if (_config.TabletMiniX >= 0f && _config.TabletMiniY >= 0f)
             ImGui.SetNextWindowPos(new Vector2(_config.TabletMiniX, _config.TabletMiniY), ImGuiCond.Always);
         else
@@ -568,52 +575,66 @@ public sealed class TabletPanel : IUiPanel
         {
             var dl = ImGui.GetWindowDrawList();
             var p = ImGui.GetWindowPos();
-            dl.AddRectFilled(p, p + new Vector2(w, h), ImGui.ColorConvertFloat4ToU32(TabletChrome.BezelColor), h * 0.5f);
-            dl.AddRectFilled(p + new Vector2(5f, 5f), p + new Vector2(w - 5f, h - 5f), ImGui.ColorConvertFloat4ToU32(TabletChrome.Body), (h - 10f) * 0.5f);
+            var bezel = MiniDevice.Bezel * scale;
+            var screenRadius = MiniDevice.ScreenRadius * scale;
 
-            // Drag the pill to move it; usual click/drag distinction is not needed since the
-            // whole pill except the expand button is the drag handle.
+            // Device body: bezel ring, then the screen inset by the bezel.
+            dl.AddRectFilled(p, p + bodySize, ImGui.ColorConvertFloat4ToU32(TabletChrome.BezelColor), radius, ImDrawFlags.RoundCornersAll);
+            var screenMin = p + new Vector2(bezel, bezel);
+            var screenMax = p + bodySize - new Vector2(bezel, bezel);
+            var screenSize = screenMax - screenMin;
+            dl.AddRectFilled(screenMin, screenMax, ImGui.ColorConvertFloat4ToU32(TabletChrome.Body), screenRadius, ImDrawFlags.RoundCornersAll);
+            DrawMiniWallpaper(dl, screenMin, screenMax, screenRadius);
+
+            // Centred clock, same 12/24h formatting as the status bar.
+            var clock = MiniDevice.FormatClock(DateTime.Now, _config.TabletClock24Hour);
+            var clockSize = ImGui.CalcTextSize(clock);
+            var clockPos = screenMin + (screenSize - clockSize) * 0.5f;
+            dl.AddText(clockPos, ImGui.ColorConvertFloat4ToU32(TabletChrome.Text), clock);
+
+            // Input: the whole device is the button. A press is tracked until the pointer moves
+            // past the drag threshold; under it the release is a click (restores the tablet),
+            // at or over it the press becomes a drag (moves the device, never restores).
             var mouse = ImGui.GetIO().MousePos;
-            var expandW = 32f * scale;
-            var onExpand = mouse.X >= p.X + w - expandW - 6f && mouse.X <= p.X + w - 6f && mouse.Y >= p.Y + 6f && mouse.Y <= p.Y + h - 6f;
-            if (ImGui.IsMouseClicked(ImGuiMouseButton.Left))
+            var hovered = mouse.X >= p.X && mouse.X <= p.X + w && mouse.Y >= p.Y && mouse.Y <= p.Y + h;
+            var threshold = MiniDevice.DragThreshold * scale;
+            if (ImGui.IsMouseClicked(ImGuiMouseButton.Left) && hovered)
             {
-                if (onExpand)
-                {
-                    _config.TabletMinimized = false;
-                    _config.Save(Plugin.PluginInterface);
-                }
-                else if (mouse.X >= p.X && mouse.X <= p.X + w && mouse.Y >= p.Y && mouse.Y <= p.Y + h)
-                {
-                    _miniDragging = true;
-                    _miniDragOffset = mouse - p;
-                }
+                _miniPressActive = true;
+                _miniDragging = false;
+                _miniPressStart = mouse;
+                _miniDragOffset = mouse - p;
             }
-            if (_miniDragging)
+            if (_miniPressActive)
             {
+                if (!_miniDragging)
+                {
+                    var moved = (mouse - _miniPressStart).Length();
+                    if (MiniDevice.IsDrag(moved, threshold))
+                        _miniDragging = true;
+                }
                 if (!ImGui.IsMouseDown(ImGuiMouseButton.Left))
                 {
-                    _miniDragging = false;
-                    _config.Save(Plugin.PluginInterface);
+                    _miniPressActive = false;
+                    if (_miniDragging)
+                    {
+                        _miniDragging = false;
+                        _config.Save(Plugin.PluginInterface);
+                    }
+                    else
+                    {
+                        // Clean click: restore the tablet.
+                        _config.TabletMinimized = false;
+                        _config.Save(Plugin.PluginInterface);
+                    }
                 }
-                else
+                else if (_miniDragging)
                 {
                     var target = mouse - _miniDragOffset;
                     _config.TabletMiniX = target.X;
                     _config.TabletMiniY = target.Y;
                 }
             }
-
-            var lineH = ImGui.GetTextLineHeight();
-            dl.AddCircleFilled(p + new Vector2(22f * scale, h * 0.5f), 5f * scale, ImGui.ColorConvertFloat4ToU32(TabletChrome.Accent));
-            dl.AddText(new Vector2(p.X + 34f * scale, p.Y + (h - lineH) * 0.5f), ImGui.ColorConvertFloat4ToU32(TabletChrome.Text), "Wardrobe");
-
-            // Expand chevron on the right.
-            var ep = p + new Vector2(w - expandW - 6f, 6f);
-            var eh = h - 12f;
-            if (onExpand)
-                dl.AddRectFilled(ep, ep + new Vector2(expandW, eh), ImGui.ColorConvertFloat4ToU32(TabletChrome.RowHover), eh * 0.5f);
-            dl.AddText(ep + new Vector2((expandW - ImGui.CalcTextSize("^").X) * 0.5f, (eh - lineH) * 0.5f), ImGui.ColorConvertFloat4ToU32(TabletChrome.Text), "^");
         }
         }
         finally
@@ -624,6 +645,27 @@ public sealed class TabletPanel : IUiPanel
                 ImGui.End();
         }
         TabletChrome.RestoreStyleDepth(miniColorDepth, miniVarDepth, "TabletPanel.Minimized");
+    }
+
+    /// <summary>Cover-fit wallpaper + dark veil inside the mini phone's screen rect, mimicking the
+    /// big tablet screen (TabletChrome.DrawWallpaper) at miniature size and rounded to the
+    /// screen radius.</summary>
+    private void DrawMiniWallpaper(ImDrawListPtr dl, Vector2 screenMin, Vector2 screenMax, float screenRadius)
+    {
+        var wallpaper = _wallpaper;
+        if (wallpaper is null)
+            return;
+        var wrap = wallpaper.GetWrapOrDefault();
+        if (wrap is null || wrap.Width <= 0 || wrap.Height <= 0)
+            return;
+        var screenSize = screenMax - screenMin;
+        var fit = MathF.Max(screenSize.X / wrap.Width, screenSize.Y / wrap.Height);
+        var drawSize = new Vector2(wrap.Width * fit, wrap.Height * fit);
+        var drawPos = screenMin + (screenSize - drawSize) * 0.5f;
+        dl.AddImageRounded(wrap.Handle, drawPos, drawPos + drawSize, new Vector2(0, 0), new Vector2(1, 1), 0xFFFFFFFFu, screenRadius, ImDrawFlags.RoundCornersAll);
+        // Subtle dark veil so the clock stays readable over bright photos (same tint/alpha as the
+        // big screen's veil; derived locally, the tablet's own colours are untouched).
+        dl.AddRectFilled(screenMin, screenMax, ImGui.ColorConvertFloat4ToU32(new Vector4(0.075f, 0.071f, 0.106f, 0.55f)), screenRadius, ImDrawFlags.RoundCornersAll);
     }
 
     private void DrawHeader(string title, bool back, float scale, bool registerDrag = true)
