@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Threading;
 
 namespace WardrobeBridge.Ui;
 
@@ -76,8 +77,20 @@ internal sealed class AppTheme
     /// <summary>
     /// The custom theme pushed from the Wardrobe desktop app's Settings picker (null = use the
     /// built-in palettes above). When set it replaces every tablet screen's palette.
+    ///
+    /// Written from the HTTP bridge's thread pool (/notify tablet_theme) and read every frame on
+    /// the draw thread: a plain auto-property let the draw thread observe the old palette for a
+    /// frame after the write, so the tablet flickered between the old and the new colours for a
+    /// frame while a theme push landed. Published through <see cref="Volatile"/> so the swap is
+    /// visible to the next draw frame at once (the theme object itself is immutable).
     /// </summary>
-    public static AppTheme? Custom { get; set; }
+    public static AppTheme? Custom
+    {
+        get => _custom;
+        set => Volatile.Write(ref _custom, value);
+    }
+
+    private static AppTheme? _custom;
 
     /// <summary>
     /// Builds a tablet palette from the desktop app's derived theme colours (hex "#rrggbb"): the
