@@ -101,6 +101,16 @@ internal sealed class MessagesScreen
     private readonly Dictionary<string, ChatFlow> _chatFlow = new();
     private readonly Dictionary<string, bool> _stickLatch = new();
 
+    // Per-frame reuse for the chat flow's id/height vectors (grown on demand, never shrunk).
+    private string[] _flowIds = Array.Empty<string>();
+    private float[] _flowHeights = Array.Empty<float>();
+
+    // Memoised message wrap: (message Id, column width, bubble width, scale) -> measured slot.
+    // Wrap work (WrapText + Split + per-line CalcTextSize) is the hottest per-frame cost in the
+    // chat; the result only changes when the message, the layout width or the scale changes.
+    private readonly Dictionary<(string Id, float Width, float BubbleW, float Scale), float> _slotCache = new();
+    private readonly List<(string Id, float Width, float BubbleW, float Scale)> _slotEpoch = new();
+
     /// <summary>[anim] diagnostics on/off: the WARDROBE_DEBUG_ANIM env var (read once). No
     /// rebuild needed to flip it — set it before launching the game.</summary>
     private static bool _animDebugEnabled() => Environment.GetEnvironmentVariable("WARDROBE_DEBUG_ANIM") == "1";
@@ -878,8 +888,12 @@ internal sealed class MessagesScreen
         // no rewrap, no thumb movement). Eviction: only the newest MaxMessages are shown.
         var visCount = Math.Min(list.Length, ChatFlow.MaxMessages);
         var firstVis = list.Length - visCount;
-        var ids = new string[visCount];
-        var heights = new float[visCount];
+        // Reused buffers (grown on demand): fresh arrays here allocated every frame at up to
+        // ChatFlow.MaxMessages entries.
+        if (_flowIds.Length < visCount) _flowIds = new string[visCount];
+        if (_flowHeights.Length < visCount) _flowHeights = new float[visCount];
+        var ids = _flowIds;
+        var heights = _flowHeights;
         for (var i = 0; i < visCount; i++)
         {
             ids[i] = list[firstVis + i].Id;
@@ -1254,6 +1268,27 @@ internal sealed class MessagesScreen
     /// whole-column offset.</summary>
     private float MeasureMessageSlot(ChatMessage m, float width, float bubbleMaxW, float scale)
     {
+        // Memoise per (message, layout): the wrap re-derivation is the hottest per-frame cost,
+        // and its inputs (body, width, scale) are immutable per message + layout. Bounded by
+        // epoch-clearing below.
+        var key = (m.Id, width, bubbleMaxW, scale);
+        if (_slotCache.TryGetValue(key, out var cached))
+            return cached;
+        var h = MeasureMessageSlotUncached(m, width, bubbleMaxW, scale);
+        if (_slotCache.Count >= 512)
+        {
+            // Simple bounded eviction: clear the whole cache when it grows past the cap (the
+            // next frame repopulates only the visible entries).
+            _slotCache.Clear();
+            _slotEpoch.Clear();
+        }
+        _slotCache[key] = h;
+        _slotEpoch.Add(key);
+        return h;
+    }
+
+    private float MeasureMessageSlotUncached(ChatMessage m, float width, float bubbleMaxW, float scale)
+    {
         var lineH = ImGui.GetTextLineHeight();
         var pad = 8f * scale;
         if (m.System)
@@ -1296,9 +1331,12 @@ internal sealed class MessagesScreen
     public void DisposeAtlas() => _emojiAtlas.Dispose();
 
     /// <summary>Body text as drawn: catalog BMP emoji lose their VS16 (FE0F) so the selector
-    /// cannot render as a stray box in the merged Noto Emoji face.</summary>
+    /// cannot render as a stray box in the merged Noto Emoji face. Fast path: a body with no
+    /// VS16 character at all cannot change, so the per-catalog Replace loop is skipped.</summary>
     private static string EmojiForDisplay(string text)
     {
+        if (!text.Contains('\uFE0F'))
+            return text;
         foreach (var e in EmojiCatalog.All)
         {
             if (e.Glyph.Length > 0 && !ContainsSurrogate(e.Glyph))
