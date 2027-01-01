@@ -411,29 +411,39 @@ internal sealed class MessengerService
     /// Runs the pair-state transition, sends the machine's reply via the encoded path, and
     /// surfaces only the human-meaningful moments as system lines in the conversation: an
     /// incoming request, an approval pairing us, a denial and a revoke. Silent for stale or
-    /// hostile replays (the inbox decides).
+    /// hostile replays (the inbox decides): a system line only lands when the envelope
+    /// actually moved the pair state, so duplicates never spam the transcript.
     /// </summary>
     private void HandleSyncEnvelope(string peer, string name, bool outgoing, string kind)
     {
         // Outgoing echoes were already excluded upstream; treat everything here as inbound.
         if (outgoing)
             return;
+        var before = _sync.StateOf(peer);
         var reply = _sync.OnEnvelope(peer, kind);
         if (reply is not null)
             SendEnvelope(peer, reply);
-        switch (kind)
+        var after = _sync.StateOf(peer);
+        if (after == before)
+            return; // stale/duplicate signal: the machine ignored it, so do we
+        switch ((before, kind))
         {
-            case SyncEnvelope.KindSyncRequest:
+            case (SyncPairs.PairState.None, SyncEnvelope.KindSyncRequest):
                 AddMessage(peer, name, outgoing: false,
                     body: "sent a sync request (answer it in the Messages header)", system: true);
                 break;
-            case SyncEnvelope.KindSyncApprove when _sync.StateOf(peer) == SyncPairs.PairState.Paired:
+            case (SyncPairs.PairState.Requested, SyncEnvelope.KindSyncRequest):
+                // Mutual requests collapsed straight to Paired: say that, not "they asked".
+                AddMessage(peer, name, outgoing: false, body: "requested sync too — you are paired", system: true);
+                break;
+            case (SyncPairs.PairState.Requested, SyncEnvelope.KindSyncApprove):
+            case (SyncPairs.PairState.Incoming, SyncEnvelope.KindSyncApprove):
                 AddMessage(peer, name, outgoing: false, body: "approved the sync — you are paired", system: true);
                 break;
-            case SyncEnvelope.KindSyncDeny when _sync.StateOf(peer) == SyncPairs.PairState.None:
+            case (SyncPairs.PairState.Requested, SyncEnvelope.KindSyncDeny):
                 AddMessage(peer, name, outgoing: false, body: "declined the sync request", system: true);
                 break;
-            case SyncEnvelope.KindSyncCancel when _sync.StateOf(peer) == SyncPairs.PairState.None:
+            case (SyncPairs.PairState.Paired, SyncEnvelope.KindSyncCancel):
                 AddMessage(peer, name, outgoing: false, body: "revoked the sync pair", system: true);
                 break;
         }
