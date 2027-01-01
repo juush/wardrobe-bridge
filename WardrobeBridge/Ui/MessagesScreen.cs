@@ -897,8 +897,9 @@ internal sealed class MessagesScreen
         // the header (exactly the bug the user kept seeing). composerLift holds the settled
         // stack a few px clear of the composer so the newest bubble rests just above the text
         // box instead of touching it; it is a CONSTANT of the layout (present from the first
-        // frame), so it never toggles scrollbar state.
-        const float ComposerLiftUnits = 6f;
+        // frame), so it never toggles scrollbar state. User asked for ~5px MORE lift so the
+        // newest bubble floats clearly above the text box.
+        const float ComposerLiftUnits = 11f;
         var composerLift = ComposerLiftUnits * scale;
         var anchorH = MathF.Max(0f, messagesH - composerLift);
         var flow = _chatFlow.TryGetValue(peer, out var f) ? f : _chatFlow[peer] = new ChatFlow();
