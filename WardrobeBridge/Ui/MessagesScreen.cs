@@ -886,8 +886,19 @@ internal sealed class MessagesScreen
         // ItemSize adds ItemSpacing.Y before the next item); the trailing spacing after the
         // last Dummy does not count toward visible stack height.
         var stackFlowH = visCount > 0 ? heights.Sum() + itemSp * (visCount - 1) : 0f;
+
+        // BOTTOM ANCHOR (top gap, not bottom): a scroll region lays content out from the TOP.
+        // To make the stack sit flush on the composer, the free space must go ABOVE the first
+        // bubble — a spacer BELOW the stack only pads the bottom while the bubbles still hug
+        // the header (exactly the bug the user kept seeing). composerLift holds the settled
+        // stack a few px clear of the composer so the newest bubble rests just above the text
+        // box instead of touching it; it is a CONSTANT of the layout (present from the first
+        // frame), so it never toggles scrollbar state.
+        const float ComposerLiftUnits = 6f;
+        var composerLift = ComposerLiftUnits * scale;
+        var anchorH = MathF.Max(0f, messagesH - composerLift);
         var flow = _chatFlow.TryGetValue(peer, out var f) ? f : _chatFlow[peer] = new ChatFlow();
-        var offsets = flow.Step(ids, heights, itemSp, messagesH, ImGui.GetIO().DeltaTime);
+        var offsets = flow.Step(ids, heights, itemSp, anchorH, ImGui.GetIO().DeltaTime);
 
         // Latch re-measurement, AFTER the flow step and only on SETTLED frames (mid-slide the
         // geometry is transient and would misread as "scrolled up", unlocking the follow).
@@ -922,12 +933,7 @@ internal sealed class MessagesScreen
                 _log.Info($"[anim] n={visCount} t={DateTime.Now:HH:mm:ss.fff} stack={stackFlowH:F1} vp={messagesH:F1} offs=[{offStr}]");
         }
 
-        // BOTTOM ANCHOR (top gap, not bottom): a scroll region lays content out from the TOP.
-        // To make the stack sit flush on the composer, the free space must go ABOVE the first
-        // bubble — a spacer BELOW the stack only pads the bottom while the bubbles still hug
-        // the header (exactly the bug the user kept seeing).
-        var topGap = MathF.Max(0f, messagesH - stackFlowH);
-        ImGui.SetCursorPosY(topGap);
+        var topGap = MathF.Max(0f, anchorH - stackFlowH);
         ImGui.BeginGroup();
         for (var i = 0; i < visCount; i++)
         {
@@ -956,11 +962,11 @@ internal sealed class MessagesScreen
         // frame's own numbers rather than GetScrollMaxY(): SetScrollY only takes effect at the
         // next BeginChild and is clamped against the previous frame's content size, so a
         // target derived from the stale max can land one frame behind a content change.
-        // Writing stackFlowH - messagesH is the exact bottom-of-content target for every
-        // frame; when the stack is shorter than the viewport it clamps to 0.
+        // Writing (stackFlowH + composerLift) - messagesH is the exact bottom-of-content
+        // target for every frame; when the stack is shorter than the viewport it clamps to 0.
         if (stuck)
         {
-            ImGui.SetScrollY(MathF.Max(0f, stackFlowH - messagesH));
+            ImGui.SetScrollY(MathF.Max(0f, stackFlowH + composerLift - messagesH));
             if (forced)
                 _forceBottomFrames--;
         }
