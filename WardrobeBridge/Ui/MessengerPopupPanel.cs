@@ -31,14 +31,18 @@ internal sealed class MessengerPopupPanel : IUiPanel
     // Current popup state. _queue holds further arrivals while one is showing.
     private string _peer = string.Empty;
     private string _title = string.Empty;
-    private string _preview = string.Empty;
+    private MessengerTranscript _transcript = new(Array.Empty<MessengerTranscriptLine>(), 0);
     private double _bornAt;
     private bool _closing;
     private bool _active;
-    private readonly Queue<(string Peer, string Title, string Preview)> _queue = new();
+    private readonly Queue<(string Peer, string Title, MessengerTranscript Transcript)> _queue = new();
 
     /// <summary>Set true once the user opens a conversation from a popup (suppresses re-pops).</summary>
     private string? _lastOpenedPeer;
+
+    /// <summary>How many recent messages the popup shows before older history is summarised.
+    /// Matches <see cref="MessengerTranscript.MaxLines"/>.</summary>
+    private const int TranscriptLines = MessengerTranscript.MaxLines;
 
     public string Id => "wardrobe-messenger-popup";
 
@@ -78,13 +82,13 @@ internal sealed class MessengerPopupPanel : IUiPanel
         }
 
         var title = string.IsNullOrWhiteSpace(conv.Name) ? MessengerService.NameOnly(conv.Peer) : conv.Name;
-        var entry = (conv.Peer, title, msg.Body.Length > 42 ? msg.Body[..42] + "…" : msg.Body.Replace('\n', ' '));
+        var entry = (conv.Peer, title, MessengerTranscript.From(conv.Messages, TranscriptLines));
         if (_active)
         {
             if (_queue.Count < MaxQueue) _queue.Enqueue(entry);
             return;
         }
-        (_peer, _title, _preview) = entry;
+        (_peer, _title, _transcript) = entry;
         _bornAt = ImGui.GetTime();
         _closing = false;
         _active = true;
@@ -120,13 +124,25 @@ internal sealed class MessengerPopupPanel : IUiPanel
         var e = _closing ? 1f - EaseIn(zoomT) : EaseOutBack(zoomT);
         if (e <= 0.002f) return;
 
-        // Size the bubble from measured text, then scale by the zoom factor e.
+        // Size the bubble from measured text, then scale by the zoom factor e. The bubble shows
+        // the conversation TRANSCRIPT: the newest lines of history with this sender (the arrival
+        // itself is the last one), oldest first — the history request. Each line wraps to the
+        // bubble's text width so long messages don't blow the bubble out.
         var pad = 10f * ImGui.GetIO().FontGlobalScale;
         var iconR = 12f * ImGui.GetIO().FontGlobalScale;
         var titleSize = ImGui.CalcTextSize(_title);
-        var prevSize = ImGui.CalcTextSize(_preview);
-        var wFull = MathF.Max(titleSize.X, prevSize.X) + iconR * 2 + pad * 3;
-        var hFull = MathF.Max(titleSize.Y + prevSize.Y + pad * 2.2f, 52f * ImGui.GetIO().FontGlobalScale);
+        var maxTextW = 190f * ImGui.GetIO().FontGlobalScale;
+        // Measure wrapped lines once per arrival into a cached draw list (CalcTextSize-heavy).
+        EnsureWrapped();
+        var textW = MathF.Min(maxTextW, MathF.Max(titleSize.X,
+            _wrapped.Count == 0 ? 0f : _wrapped.Max(l => ImGui.CalcTextSize(l.Text).X)));
+        var lineH = ImGui.GetTextLineHeight() + 3f * ImGui.GetIO().FontGlobalScale;
+        var hidden = _transcript.HiddenEarlier;
+        var hiddenW = hidden > 0 ? ImGui.CalcTextSize(HiddenLabel(hidden)).X : 0f;
+        var wFull = MathF.Max(titleSize.X, MathF.Max(textW, hiddenW)) + iconR * 2 + pad * 3;
+        var linesH = _wrapped.Count * lineH;
+        var hiddenH = hidden > 0 ? lineH : 0f;
+        var hFull = MathF.Max(titleSize.Y + linesH + hiddenH + pad * 2.2f, 52f * ImGui.GetIO().FontGlobalScale);
         var w = wFull * e;
         var h = hFull * e;
         if (w < 2f || h < 2f) return;
@@ -160,8 +176,20 @@ internal sealed class MessengerPopupPanel : IUiPanel
 
         var tx = origin + new Vector2(pad * 2 + iconR * 2, pad * 0.9f);
         dl.AddText(tx, TabletChrome.GuiColor(TabletChrome.Text), _title);
-        dl.AddText(tx + new Vector2(0f, titleSize.Y + 2f * ImGui.GetIO().FontGlobalScale),
-            TabletChrome.GuiColor(TabletChrome.Muted), _preview);
+        // The transcript: outgoing lines muted (your own), incoming lines in the body colour so
+        // the new message reads at a glance; the hidden-earlier count sits above the first line.
+        var ly = tx.Y + titleSize.Y + 2f * ImGui.GetIO().FontGlobalScale;
+        if (_transcript.HiddenEarlier > 0)
+        {
+            dl.AddText(new Vector2(tx.X, ly), TabletChrome.GuiColor(TabletChrome.Muted), HiddenLabel(_transcript.HiddenEarlier));
+            ly += lineH;
+        }
+        for (var i = 0; i < _wrapped.Count; i++)
+        {
+            var line = _wrapped[i];
+            dl.AddText(new Vector2(tx.X, ly), TabletChrome.GuiColor(line.Outgoing ? TabletChrome.Muted : TabletChrome.Body), line.Text);
+            ly += lineH;
+        }
         dl.PopClipRect();
 
         // Click handling via a zero-decoration overlay window sized to the bubble.
@@ -192,11 +220,59 @@ internal sealed class MessengerPopupPanel : IUiPanel
     {
         if (_queue.Count > 0)
         {
-            (_peer, _title, _preview) = _queue.Dequeue();
+            (_peer, _title, _transcript) = _queue.Dequeue();
             _bornAt = ImGui.GetTime();
             _closing = false;
             _active = true;
+            _wrapped = null; // re-wrap for the new arrival's transcript
         }
+    }
+
+    /// <summary>One wrapped visual line of the transcript: the text and who sent it.</summary>
+    private readonly record struct WrappedLine(string Text, bool Outgoing);
+
+    /// <summary>Wrapped draw lines for the current transcript (null until measured).</summary>
+    private List<WrappedLine>? _wrapped;
+
+    /// <summary>Measures the transcript into wrapped draw lines once per arrival (the text width
+    /// is capped so long messages wrap instead of widening the bubble).</summary>
+    private void EnsureWrapped()
+    {
+        if (_wrapped is not null) return;
+        var maxTextW = 190f * ImGui.GetIO().FontGlobalScale;
+        _wrapped = new List<WrappedLine>(_transcript.Lines.Count);
+        foreach (var line in _transcript.Lines)
+        {
+            var wrapped = WrapText(line.Body, maxTextW).Split('\n');
+            foreach (var part in wrapped)
+                _wrapped.Add(new WrappedLine(part, line.Outgoing));
+        }
+    }
+
+    /// <summary>"… and N earlier messages" label for the history cut off by the window.</summary>
+    private static string HiddenLabel(int hidden)
+        => hidden == 1 ? "… 1 earlier message" : $"… {hidden} earlier messages";
+
+    /// <summary>Greedy word wrap to a pixel width (same algorithm as the other screens).</summary>
+    private static string WrapText(string text, float width)
+    {
+        if (width <= 10f) return text;
+        var words = text.Split(' ');
+        var lines = new List<string>();
+        var cur = string.Empty;
+        foreach (var w in words)
+        {
+            var attempt = cur.Length == 0 ? w : cur + " " + w;
+            if (ImGui.CalcTextSize(attempt).X <= width || cur.Length == 0)
+                cur = attempt;
+            else
+            {
+                lines.Add(cur);
+                cur = w;
+            }
+        }
+        if (cur.Length > 0) lines.Add(cur);
+        return string.Join("\n", lines);
     }
 
     private static float EaseOutBack(float t)

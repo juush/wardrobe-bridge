@@ -90,6 +90,7 @@
     <Compile Include="../WardrobeBridge/Security/ReducedMotionPolicy.cs" Link="ReducedMotionPolicy.cs" />
     <!-- Friend picker cache policy + friend filtering: TTL, empty-read retry, online-first order. Pure. -->
     <Compile Include="../WardrobeBridge/Security/FriendListCache.cs" Link="FriendListCache.cs" />
+    <Compile Include="../WardrobeBridge/Security/MessengerTranscript.cs" Link="MessengerTranscript.cs" />
   </ItemGroup>
 
 </Project>
