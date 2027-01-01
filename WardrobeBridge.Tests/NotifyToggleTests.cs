@@ -129,6 +129,50 @@ public class NotifyToggleTests
         }
     }
 
+    // ---- profile-picture bubble ----------------------------------------------------------
+
+    /// <summary>The panel's avatar bubble: top-right, the ProfileAvatarCache.BubbleRect geometry
+    /// (12*scale from the panel right = 760, inside the header) — clear of both the chip and the switch.</summary>
+    private static readonly Vector2 AvMin = new(720f, 40f);
+    private static readonly Vector2 AvMax = new(748f, 68f);
+    private static readonly Vector2 MidAvatar = new(734f, 54f);
+
+    private static NotifyPanelHit.Target ResolveAv(Vector2 mouse, bool hasAvatar = true)
+        => NotifyPanelHit.Resolve(panelOpen: true, panelVisible: true, hasPanelRect: true,
+            mouse, ChipMin, ChipMax, hasChip: true, PanelMin, PanelMax,
+            hasToggleRect: true, ToggleMin, ToggleMax,
+            hasAvatarRect: hasAvatar, AvMin, AvMax);
+
+    [Fact]
+    public void A_click_on_the_avatar_bubble_is_its_own_target_and_opens_the_profile_card()
+    {
+        var target = ResolveAv(MidAvatar);
+        Assert.Equal(NotifyPanelHit.Target.Avatar, target);
+        Assert.True(NotifyPanelHit.SwallowsClick(target));   // the app underneath must not react
+        Assert.False(NotifyPanelHit.DismissesPanel(target)); // …and the panel stays open
+    }
+
+    [Fact]
+    public void An_avatar_rect_that_was_not_drawn_leaves_a_plain_panel_click()
+    {
+        var target = ResolveAv(MidAvatar, hasAvatar: false);
+        Assert.Equal(NotifyPanelHit.Target.Panel, target);
+    }
+
+    [Fact]
+    public void The_chip_wins_over_the_avatar_bubble()
+    {
+        Assert.Equal(NotifyPanelHit.Target.Chip, ResolveAv((ChipMin + ChipMax) * 0.5f));
+    }
+
+    [Fact]
+    public void The_avatar_bubble_sits_clear_of_the_switch_and_chip()
+    {
+        // Declared geometry sanity: no overlap with the toggle rect or the chip.
+        Assert.False(AvMin.X < ToggleMax.X && AvMax.X > ToggleMin.X && AvMin.Y < ToggleMax.Y && AvMax.Y > ToggleMin.Y);
+        Assert.False(AvMin.X < ChipMax.X && AvMax.X > ChipMin.X && AvMin.Y < ChipMax.Y && AvMax.Y > ChipMin.Y);
+    }
+
     [Fact]
     public void The_toggle_pill_geometry_sits_inside_the_panel_header()
     {

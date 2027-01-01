@@ -538,6 +538,9 @@ public sealed class HttpBridge : IDisposable
             var avatarUrl = userObj["avatar_url"]?.ToString() ?? "";
             var displayName = userObj["display_name"]?.ToString() ?? "";
             Ui.ProfileAvatar.Set(avatarUrl, displayName);
+            // The user's own profile id: the panel's profile-bubble click opens the user's own
+            // profile card through it (ProfileStore.Open -> /profile/requests).
+            Ui.ProfileAvatar.SetUser(userObj["id"]?.ToString());
             LogRing.Info($"Notify: user avatar={(avatarUrl.Length > 0 ? "set" : "none")}");
         }
         if (json["tablet_font"] is JObject fontObj)

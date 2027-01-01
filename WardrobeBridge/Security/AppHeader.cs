@@ -489,6 +489,9 @@ public static class HeaderClickRouting
         /// <summary>The open panel's own switch (the "Alerts" toggle): swallowed like the
         /// panel, but the switch fires and the panel stays open.</summary>
         Toggle,
+        /// <summary>The open panel's profile-picture bubble: swallowed like the panel, the
+        /// click opens the user's own profile card, the panel stays open.</summary>
+        Avatar,
         /// <summary>Anywhere else while the panel is open: dismisses the panel only.</summary>
         Outside,
         /// <summary>A header action (the bar's own): <see cref="ResolveAction"/> names it.</summary>
@@ -542,6 +545,48 @@ public static class HeaderClickRouting
                 NotifyPanelHit.Target.Chip => Target.Chip,
                 NotifyPanelHit.Target.Panel => Target.Panel,
                 NotifyPanelHit.Target.Toggle => Target.Toggle,
+                NotifyPanelHit.Target.Avatar => Target.Avatar,
+                _ => Target.Outside,
+            };
+
+        if (AppHeader.HitTest(slots, mouse, visibleCount) is not null)
+            return Target.Action;
+
+        return Target.Underneath;
+    }
+
+    /// <summary>
+    /// The same composition WITH the open panel's profile-picture bubble rect (top-right): a
+    /// click on it is <see cref="Target.Avatar"/> — swallowed (nothing underneath reacts) and
+    /// the panel stays open; the bar opens the user's own profile card instead.
+    /// </summary>
+    public static Target Resolve(bool panelOpen, bool panelVisible, bool hasPanelRect,
+        Vector2 mouse, Vector2 chipMin, Vector2 chipMax, bool hasChip,
+        Vector2 panelMin, Vector2 panelMax,
+        IReadOnlyList<AppHeader.Slot> slots, int visibleCount,
+        bool hasToggleRect, Vector2 toggleMin, Vector2 toggleMax,
+        bool hasAvatarRect, Vector2 avatarMin, Vector2 avatarMax)
+        => ResolveCore(panelOpen, panelVisible, hasPanelRect, mouse, chipMin, chipMax, hasChip,
+            panelMin, panelMax, slots, visibleCount, hasToggleRect, toggleMin, toggleMax,
+            hasAvatarRect, avatarMin, avatarMax);
+
+    private static Target ResolveCore(bool panelOpen, bool panelVisible, bool hasPanelRect,
+        Vector2 mouse, Vector2 chipMin, Vector2 chipMax, bool hasChip,
+        Vector2 panelMin, Vector2 panelMax,
+        IReadOnlyList<AppHeader.Slot> slots, int visibleCount,
+        bool hasToggleRect, Vector2 toggleMin, Vector2 toggleMax,
+        bool hasAvatarRect, Vector2 avatarMin, Vector2 avatarMax)
+    {
+        var panelTarget = NotifyPanelHit.Resolve(panelOpen, panelVisible, hasPanelRect,
+            mouse, chipMin, chipMax, hasChip, panelMin, panelMax,
+            hasToggleRect, toggleMin, toggleMax, hasAvatarRect, avatarMin, avatarMax);
+        if (panelTarget != NotifyPanelHit.Target.Underneath)
+            return panelTarget switch
+            {
+                NotifyPanelHit.Target.Chip => Target.Chip,
+                NotifyPanelHit.Target.Panel => Target.Panel,
+                NotifyPanelHit.Target.Toggle => Target.Toggle,
+                NotifyPanelHit.Target.Avatar => Target.Avatar,
                 _ => Target.Outside,
             };
 
@@ -569,7 +614,7 @@ public static class HeaderClickRouting
     /// got. A switch click is the bar's own (like a header action) yet swallowed — nothing
     /// underneath reacts and the panel stays open.
     /// </summary>
-    public static bool SwallowsClick(Target target) => target is Target.Panel or Target.Toggle;
+    public static bool SwallowsClick(Target target) => target is Target.Panel or Target.Toggle or Target.Avatar;
 
     /// <summary>True when the click dismisses the open panel: the panel itself only. The
     /// switch (Toggle) fires and keeps the panel open.</summary>

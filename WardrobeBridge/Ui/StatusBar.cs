@@ -354,6 +354,7 @@ internal sealed class StatusBar
         // The switch rect is only valid while the panel is laid out this frame: clear it first
         // (a hidden panel must leave no stale toggle rect for the routing to pick up).
         _hasToggleRect = false;
+        _hasAvatarRect = false;
         NotificationsProvider.Instance.SetToggleRect(default, default, false);
         if (panelVisible)
         {
@@ -387,7 +388,8 @@ internal sealed class StatusBar
             mousePos, chipMin, chipMax, haveChip,
             _bubbleMin, _bubbleMax,
             headerSlots, headerVisible,
-            _hasToggleRect, _toggleMin, _toggleMax);
+            _hasToggleRect, _toggleMin, _toggleMax,
+            _hasAvatarRect, _avatarMin, _avatarMax);
 
         // Swallow: a click on the OPEN panel belongs to the panel alone — it dismisses the panel
         // and must reach nothing underneath (no CloseApp, no app widget, no drag, no profile
@@ -415,6 +417,8 @@ internal sealed class StatusBar
                 notify.BubbleOpen = false; // the panel's dismiss-on-outside-click, unchanged
             else if (clickTarget == HeaderClickRouting.Target.Toggle)
                 ToggleAlerts(); // swallowed like the panel, but the switch flips and the panel stays open
+            else if (clickTarget == HeaderClickRouting.Target.Avatar)
+                OpenOwnProfileCard(); // swallowed, panel stays open: the card opens over the tablet
             // Target.Chip: the chip's own InvisibleButton already toggled BubbleOpen above.
             // Target.Action: armed — fired below when the pill reports the click completes.
         }
@@ -501,6 +505,21 @@ internal sealed class StatusBar
     /// its OutsideCloseSafe/MouseOnPanel stay consistent, and fed into the click routing.</summary>
     private Vector2 _toggleMin, _toggleMax;
     private bool _hasToggleRect;
+    /// <summary>The panel's profile-picture bubble hit rect this frame (ProfileAvatarCache.
+    /// BubbleRect) and whether it was laid out — the routing tests it after the switch so a
+    /// click opens the user's own profile card instead of dismissing the panel.</summary>
+    private Vector2 _avatarMin, _avatarMax;
+    private bool _hasAvatarRect;
+
+    /// <summary>Opens the signed-in user's own profile card (the profile-bubble click): the
+    /// card is drawn by TabletPanel over everything else in the tablet; ProfileStore.Open with
+    /// the app-pushed user id makes the app answer /profile/requests with the public profile.</summary>
+    private static void OpenOwnProfileCard()
+    {
+        var id = ProfileAvatar.UserId;
+        if (id.Length > 0)
+            ProfileStore.Open(id);
+    }
 
     /// <summary>True when the point lies on the panel (kept name; also used by the shell).</summary>
     private bool InBubble(Vector2 p)
@@ -584,8 +603,12 @@ internal sealed class StatusBar
 
         // Profile-picture bubble: a circle-clipped textured disc at the panel's top-right (the
         // signed-in user's own picture, cached on disk by Ui/ProfileAvatar), falling back to a
-        // neutral initial disc from theme tokens while it loads / when unavailable.
+        // neutral initial disc from theme tokens while it loads / when unavailable. The rect is
+        // published for the click routing (Target.Avatar opens the user's own profile card).
         var (avMin, avMax) = ProfileAvatarCache.BubbleRect(min, max, scale);
+        _avatarMin = avMin;
+        _avatarMax = avMax;
+        _hasAvatarRect = true;
         DrawProfileBubble(dl, avMin, avMax, scale, alpha);
 
         // "Alerts" switch row directly under the title. Its pill + label rect is published for

@@ -27,6 +27,10 @@ internal sealed class ProfileAvatar
     /// <summary>The signed-in account's display name (the placeholder disc's initial).</summary>
     public static string DisplayName { get; private set; } = "";
 
+    /// <summary>The signed-in account's id (the app's profile id) — the profile bubble click
+    /// opens the user's own profile card through it. Empty until the app sends the user object.</summary>
+    public static string UserId { get; private set; } = "";
+
     private static readonly object Gate = new();
     private static string _url = "";
     private static string _dir = "";
@@ -73,6 +77,14 @@ internal sealed class ProfileAvatar
                 _decodedRgba = null;
             }
         }
+    }
+
+    /// <summary>Records the signed-in user's profile id (the app's profile id) so the bubble
+    /// click can open the user's own profile card. Kept separate from Set so the URL/refetch
+    /// logic is untouched by id changes.</summary>
+    public static void SetUser(string? userId)
+    {
+        lock (Gate) UserId = (userId ?? "").Trim();
     }
 
     /// <summary>The avatar texture, or null while it is loading / unavailable (draw the

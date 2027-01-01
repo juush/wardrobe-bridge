@@ -29,6 +29,9 @@ public static class NotifyPanelHit
         /// <summary>The open panel's "Alerts" switch: swallowed like the panel (the app never
         /// reacts), but the click does NOT dismiss the panel — it flips the switch.</summary>
         Toggle,
+        /// <summary>The panel's profile-picture bubble (top-right): swallowed like the panel,
+        /// does NOT dismiss it — the click opens the user's own profile card instead.</summary>
+        Avatar,
         /// <summary>Anywhere else while the panel is open: dismisses the panel only.</summary>
         Outside,
     }
@@ -84,6 +87,46 @@ public static class NotifyPanelHit
     }
 
     /// <summary>
+    /// The same resolution WITH the panel's profile-picture bubble rect (top-right): the bubble
+    /// is tested after the switch (they never overlap) and before the panel rect — a click on
+    /// it belongs to the bubble alone (swallowed like the panel so nothing underneath reacts,
+    /// but it opens the profile card and the panel stays open). <paramref name="hasAvatarRect"/>
+    /// is false when the bubble was not drawn this frame.
+    /// </summary>
+    public static Target Resolve(bool panelOpen, bool panelVisible, bool hasPanelRect,
+        Vector2 mouse, Vector2 chipMin, Vector2 chipMax, bool hasChip,
+        Vector2 panelMin, Vector2 panelMax,
+        bool hasToggleRect, Vector2 toggleMin, Vector2 toggleMax,
+        bool hasAvatarRect, Vector2 avatarMin, Vector2 avatarMax)
+        => ResolveCore(panelOpen, panelVisible, hasPanelRect, mouse, chipMin, chipMax, hasChip,
+            panelMin, panelMax, hasToggleRect, toggleMin, toggleMax, hasAvatarRect, avatarMin, avatarMax);
+
+    private static Target ResolveCore(bool panelOpen, bool panelVisible, bool hasPanelRect,
+        Vector2 mouse, Vector2 chipMin, Vector2 chipMax, bool hasChip,
+        Vector2 panelMin, Vector2 panelMax,
+        bool hasToggleRect, Vector2 toggleMin, Vector2 toggleMax,
+        bool hasAvatarRect, Vector2 avatarMin, Vector2 avatarMax)
+    {
+        if (hasChip && InRect(mouse, chipMin, chipMax))
+            return Target.Chip;
+
+        if (panelOpen && panelVisible && hasPanelRect)
+        {
+            if (hasToggleRect && InRect(mouse, toggleMin, toggleMax))
+                return Target.Toggle;
+            if (hasAvatarRect && InRect(mouse, avatarMin, avatarMax))
+                return Target.Avatar;
+            if (InRect(mouse, panelMin, panelMax))
+                return Target.Panel;
+        }
+
+        if (panelOpen)
+            return Target.Outside;
+
+        return Target.Underneath;
+    }
+
+    /// <summary>
     /// True when a click on the panel must be swallowed by the shell — the app/screen widgets
     /// under the panel, the shell's outside-the-card close, the profile card's backdrop dismiss
     /// and the drag handlers all consult <see cref="SwallowsClick"/> rather than re-deriving
@@ -91,11 +134,12 @@ public static class NotifyPanelHit
     /// switch click is the bar's (it toggles); an outside dismiss is NOT swallowed (it is the
     /// normal click-through the app has always got from the strip around the notification bar).
     /// </summary>
-    public static bool SwallowsClick(Target target) => target is Target.Panel or Target.Toggle;
+    public static bool SwallowsClick(Target target) => target is Target.Panel or Target.Toggle or Target.Avatar;
 
     /// <summary>
     /// True when a click on the open panel must dismiss it: the panel itself (and nothing
-    /// else). A click on the panel's own switch toggles and leaves the panel open.
+    /// else). A click on the panel's own switch toggles and leaves the panel open; the profile
+    /// bubble opens the profile card and leaves the panel open.
     /// </summary>
     public static bool DismissesPanel(Target target) => target == Target.Panel;
 
