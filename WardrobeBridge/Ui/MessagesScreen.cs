@@ -164,7 +164,7 @@ internal sealed class MessagesScreen
 
     public void Draw(Vector2 contentPos, Vector2 contentSize, float scale)
     {
-        PumpGifDownloads();
+        PumpGifDecodes();
         // Keep the friend cache warm while the Messages screen is open: Get() refreshes at most
         // once per FriendListService.CacheSeconds, so the picker always opens on near-fresh data
         // instead of forcing a game read at open time.
@@ -1410,14 +1410,33 @@ internal sealed class MessagesScreen
             return existing;
         if (_gifTried.Contains(key))
             return null;
-        byte[]? data = null;
         if (File.Exists(key))
         {
-            try { data = File.ReadAllBytes(key); } catch { data = null; }
+            // Read + decode off the draw thread: GIF decode is the expensive half (LZW +
+            // compositing), and a local file can be just as large as a downloaded one. The
+            // _gifDownloading gate prevents rescheduling while the task runs.
+            if (!_gifDownloading.ContainsKey(key))
+            {
+                _gifDownloading[key] = DateTime.UtcNow;
+                var path = key;
+                _ = Task.Run(() =>
+                {
+                    byte[]? bytes = null;
+                    try { bytes = File.ReadAllBytes(path); } catch { bytes = null; }
+                    var img = bytes is null ? null : GifDecoder.Decode(bytes);
+                    lock (_gifCache)
+                    {
+                        _decodedGifs.Add((path, img));
+                    }
+                });
+            }
+            return null;
         }
         else if (key.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
         {
-            // Don't block the draw thread: fetch once in the background, cache on success.
+            // Don't block the draw thread: fetch AND decode in the background, upload the
+            // decoded frames on the framework thread (CreateFromRaw is the part that must
+            // stay on it). Cache on success; a decode failure lands in _gifFailed.
             if (!_gifDownloading.ContainsKey(key))
             {
                 _gifDownloading[key] = DateTime.UtcNow;
@@ -1425,31 +1444,49 @@ internal sealed class MessagesScreen
                 _ = Task.Run(() =>
                 {
                     var bytes = RemoteFetch.TryGetBytes(_http, url, UrlValidator.DownloadKind.Image, out var err);
+                    var img = bytes is null ? null : GifDecoder.Decode(bytes);
                     lock (_gifCache)
                     {
-                        if (bytes is not null) _pendingGifBytes[url] = bytes;
+                        if (img is not null) _decodedGifs.Add((url, img));
                         else _gifFailed.Add(url);
                     }
                 });
             }
             return null;
         }
-        if (data is null)
-        {
-            _gifTried.Add(key);
-            return null;
-        }
-        return BuildGifFrames(key, data);
+        // Neither an existing file nor an allowlisted https url: give up (stays tried).
+        _gifTried.Add(key);
+        return null;
     }
 
-    private readonly Dictionary<string, byte[]> _pendingGifBytes = new(StringComparer.Ordinal);
+    /// <summary>Decoded-but-not-yet-uploaded GIFs (key, decoded image). Produced off-thread by
+    /// LoadGif's background tasks; consumed on the framework thread by PumpGifDecodes.</summary>
+    private readonly List<(string Key, GifDecoder.Image? Image)> _decodedGifs = new();
+
     private readonly HashSet<string> _gifFailed = new(StringComparer.Ordinal);
 
-    private GifFrames? BuildGifFrames(string key, byte[] data)
+    /// <summary>Uploads background-decoded GIF frames into textures (call once a frame);
+    /// CreateFromRaw stays on the framework thread, decode no longer does.</summary>
+    private void PumpGifDecodes()
+    {
+        List<(string Key, GifDecoder.Image? Image)>? ready = null;
+        lock (_gifCache)
+        {
+            if (_decodedGifs.Count == 0) return;
+            ready = _decodedGifs;
+            _decodedGifs.Clear();
+        }
+        foreach (var (key, img) in ready)
+        {
+            if (img is null) continue;
+            BuildGifFrames(key, img);
+        }
+    }
+
+    private GifFrames? BuildGifFrames(string key, GifDecoder.Image img)
     {
         _gifTried.Add(key);
-        var img = GifDecoder.Decode(data);
-        if (img is null || img.Frames.Count == 0)
+        if (img.Frames.Count == 0)
             return null;
         try
         {
@@ -1469,20 +1506,6 @@ internal sealed class MessagesScreen
             _log.Warning(e, "Atelier: GIF texture upload failed");
             return null;
         }
-    }
-
-    /// <summary>Promotes any background-finished GIF downloads into textures (call once a frame).</summary>
-    private void PumpGifDownloads()
-    {
-        List<(string Key, byte[] Data)>? ready = null;
-        lock (_gifCache)
-        {
-            if (_pendingGifBytes.Count == 0) return;
-            ready = _pendingGifBytes.Select(kv => (kv.Key, kv.Value)).ToList();
-            _pendingGifBytes.Clear();
-        }
-        foreach (var (key, data) in ready)
-            BuildGifFrames(key, data);
     }
 
     private static IDalamudTextureWrap? CurrentGifFrame(GifFrames g)
