@@ -80,8 +80,12 @@ public sealed class Plugin : IDalamudPlugin
         // Headless for now: no panels are registered. Future UI modules call _ui.Add(panel).
         // The Settings "Messaging" switch is read live on every hook/tick (no restart needed).
         Messenger = new Ui.MessengerService(Log, () => _configuration.MessagingEnabled);
+        // The Radio service runs its own stream/decode/playback task; the Settings "Radio"
+        // switch gates it through RadioGate on every play request and toggle flip.
+        var radio = new Radio.RadioService(_configuration, Log, Radio.RadioService.TryGetAudioProvider(PluginInterface, Log));
+        Radio.RadioService.RadioLog = Log;
         _ui = new UiHost();
-        _tablet = new TabletPanel(_penumbra, _folders, _meta, _configuration, Log, Textures, Messenger);
+        _tablet = new TabletPanel(_penumbra, _folders, _meta, _configuration, Log, Textures, Messenger, radio);
         _ui.Add(_tablet);
         // Once-per-version "what's new" card; the version comes from the assembly, the save
         // callback persists the seen version (same Save call as ToggleTablet below).
@@ -164,6 +168,7 @@ public sealed class Plugin : IDalamudPlugin
         _bridge.Dispose();
         _penumbra.Dispose();
         _tablet.Messages.DisposeAtlas();
+        _tablet.DisposeRadio();
         Messenger?.Dispose();
     }
 }

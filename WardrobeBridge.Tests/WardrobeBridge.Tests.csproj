@@ -48,6 +48,9 @@
     <Compile Include="../WardrobeBridge/Security/OutfitStore.cs" Link="OutfitStore.cs" />
     <Compile Include="../WardrobeBridge/Security/WhatsNew.cs" Link="WhatsNew.cs" />
     <Compile Include="../WardrobeBridge/Security/MessagingGate.cs" Link="MessagingGate.cs" />
+    <!-- Radio pure logic: station constants, status parser, state machine, gates. -->
+    <Compile Include="../WardrobeBridge/Security/RadioCore.cs" Link="RadioCore.cs" />
+    <Compile Include="../WardrobeBridge/Security/RadioGate.cs" Link="RadioGate.cs" />
     <!-- Tablet remote images: WebP decode (ImageSharp) for post pictures and avatars. Pure. -->
     <Compile Include="../WardrobeBridge/Security/WebpDecoder.cs" Link="WebpDecoder.cs" />
   </ItemGroup>

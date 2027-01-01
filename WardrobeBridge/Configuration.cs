@@ -241,6 +241,15 @@ public sealed class Configuration : IPluginConfiguration
     /// hides the tile, closes an open Messages screen and stops all message polling/sending.</summary>
     public bool MessagingEnabled { get; set; } = Security.MessagingGate.DefaultEnabled;
 
+    /// <summary>The tablet Radio feature: the Settings switch is an opt-out that hides the Radio
+    /// home tile, closes an open Radio screen and stops an active stream (see
+    /// <see cref="Security.RadioGate"/>). Playback state, volume and tile position persist.</summary>
+    public bool RadioEnabled { get; set; } = Security.RadioGate.DefaultEnabled;
+
+    /// <summary>Radio volume 0..1 (clamped on read through <see cref="Security.RadioCore.ClampVolume"/>);
+    /// persists across sessions, matching the desktop app's player default.</summary>
+    public float RadioVolume { get; set; } = Security.RadioCore.DefaultVolume;
+
     /// <summary>Device shape of the tablet UI: Tablet (landscape 760×520 base, side nav) or
     /// Phone (portrait 342×612 base, narrow-screen layouts). Persists so the chosen shape
     /// survives reloads; the Size slider scales whichever shape is active.</summary>

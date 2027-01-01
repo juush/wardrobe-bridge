@@ -37,7 +37,7 @@ public sealed class TabletPanel : IUiPanel
     /// <summary>When on, the mod list only shows mods that have an update.</summary>
     private bool _onlyUpdates;
 
-    private enum Screen { Home, Mods, Detail, Folders, Settings, AetherLens, Kupo, Messages }
+    private enum Screen { Home, Mods, Detail, Folders, Settings, AetherLens, Kupo, Messages, Radio }
     private Screen _screen = Screen.Home;
     /// <summary>Folder the mod list is filtered to ("" = all folders).</summary>
     private string _folderFilter = string.Empty;
@@ -60,6 +60,7 @@ public sealed class TabletPanel : IUiPanel
     private readonly KupoScreen _kupo;
     private readonly MessagesScreen _messages;
     private readonly ProfileCard _profileCard;
+    private readonly Radio.RadioService? _radio;
     /// <summary>The conversations popped out into their own floating windows (one per peer).</summary>
     private readonly MessagePopout _popout = new();
 
@@ -91,7 +92,7 @@ public sealed class TabletPanel : IUiPanel
     /// so screens can read it without a config dependency.</summary>
     internal static bool NarrowLayout { get; private set; }
 
-    internal TabletPanel(Penumbra penumbra, ModFolders folders, ModMeta meta, Configuration config, IPluginLog log, ITextureProvider textures, MessengerService? messenger = null)
+    internal TabletPanel(Penumbra penumbra, ModFolders folders, ModMeta meta, Configuration config, IPluginLog log, ITextureProvider textures, MessengerService? messenger = null, Radio.RadioService? radio = null)
     {
         _penumbra = penumbra;
         _folders = folders;
@@ -100,6 +101,7 @@ public sealed class TabletPanel : IUiPanel
         _log = log;
         _textures = textures;
         _messenger = messenger;
+        _radio = radio;
         _aetherLens = new AetherLensScreen(textures, log, config);
         _kupo = new KupoScreen(textures, log, config);
         _messages = new MessagesScreen(textures, log, config, messenger);
@@ -118,8 +120,11 @@ public sealed class TabletPanel : IUiPanel
         _profileCard = new ProfileCard(textures, log);
     }
 
-    /// <summary>The peers floating in their own windows, in the order they were popped out.</summary>
+    /// <summary>Peers floating in their own windows, in the order they were popped out.</summary>
     public IReadOnlyList<string> PoppedPeers => _config.MessagingEnabled ? _popout.Peers : Array.Empty<string>();
+
+    /// <summary>Stops the radio service (plugin teardown). Null-safe for tests.</summary>
+    public void DisposeRadio() => _radio?.Dispose();
 
     /// <summary>True when the given peer's chat is floating in its own window.</summary>
     public bool IsPoppedOut(string peer) => _config.MessagingEnabled && _popout.Shows(peer);
@@ -183,8 +188,11 @@ public sealed class TabletPanel : IUiPanel
 
     public void Draw()
     {
+        if (RadioStateMachine.IsActive(_radio?.State ?? RadioState.Idle)) _radio?.Stop();
         if (!_config.MessagingEnabled)
             ApplyMessagingGate();
+        if (!_config.RadioEnabled)
+            ApplyRadioGate();
         if (!_config.TabletOpen)
             return;
 
@@ -398,6 +406,7 @@ public sealed class TabletPanel : IUiPanel
                     case Screen.AetherLens: _aetherLens.Draw(contentPos, contentSize, scale); break;
                     case Screen.Kupo: _kupo.Draw(contentPos, contentSize, scale); break;
                     case Screen.Messages: _messages.Draw(contentPos, contentSize, scale); break;
+                    case Screen.Radio: DrawRadio(contentPos, contentSize, scale); break;
                     case Screen.Folders: DrawFolders(contentSize, scale); break;
                     default: DrawModList(contentSize, scale); break;
                 }
@@ -422,6 +431,7 @@ public sealed class TabletPanel : IUiPanel
                     : _screen == Screen.AetherLens ? "aetherlens"
                     : _screen == Screen.Kupo ? "kupo!"
                     : _screen == Screen.Messages ? "messages"
+                    : _screen == Screen.Radio ? "radio"
                     : null;
                 _statusBar.Draw(new Vector2(screenPos.X, screenPos.Y - statusH), screenSize.X, scale,
                     tabletTop + new Vector2(TabletChrome.Bezel), tabletTop + baseSize - new Vector2(TabletChrome.Bezel));
@@ -952,6 +962,9 @@ public sealed class TabletPanel : IUiPanel
         // re-appends the tile at its configured cell (SetMessagingEnabled clears the cached list).
         if (MessagingGate.ShouldShowTile(MessagingGate.AppId, _config.MessagingEnabled))
             _apps.Add(Tile(MessagingGate.AppId, "Messages", "M", AppTheme.Wardrobe.Accent, 0, 1));
+        // Same pattern for the Radio tile (Settings "Radio" switch, opt-out).
+        if (RadioGate.ShouldShowTile(RadioGate.AppId, _config.RadioEnabled) && _radio is not null)
+            _apps.Add(Tile(RadioGate.AppId, "Radio", "R", AppTheme.AetherLens.Accent, 1, 1));
 
         if (migrated)
             _config.Save(Plugin.PluginInterface);
@@ -978,6 +991,46 @@ public sealed class TabletPanel : IUiPanel
         if (!enabled)
             _popout.CloseAll();
     }
+
+    /// <summary>The Settings "Radio" switch changed: hide/show the tile and stop an active
+    /// stream when the feature goes off. Saves through the standard config save.</summary>
+    private void SetRadioEnabled(bool enabled)
+    {
+        _config.RadioEnabled = enabled;
+        _config.Save(Plugin.PluginInterface);
+        _apps = null;
+        ApplyRadioGate();
+    }
+
+    /// <summary>Enforces the Radio switch on the shell: the Radio screen must not stay open
+    /// while the feature is disabled, and an active stream stops with the feature.</summary>
+    private void ApplyRadioGate()
+    {
+        var enabled = _config.RadioEnabled;
+        if (RadioGate.ShouldLeaveRadioScreen(enabled, _screen == Screen.Radio))
+            CloseApp();
+        if (!enabled)
+        {
+            if (RadioStateMachine.IsActive(_radio?.State ?? RadioState.Idle))
+                _radio?.Stop();
+        }
+    }
+
+    /// <summary>The Radio app window's content: the styled player card (state, now-playing,
+    /// play/pause, volume). The service owns everything behind it.</summary>
+    private void DrawRadio(Vector2 contentPos, Vector2 contentSize, float scale)
+    {
+        if (_radio is null)
+        {
+            var dl = ImGui.GetWindowDrawList();
+            dl.AddText(contentPos, TabletChrome.GuiColor(TabletChrome.Muted), "Radio is unavailable in this build.");
+            return;
+        }
+        _radioScreen ??= new RadioScreen(_radio);
+        _radioScreen.Draw(contentPos, contentSize, scale);
+    }
+
+    private RadioScreen? _radioScreen;
 
     private void SaveAppPositions()
     {
@@ -1018,6 +1071,12 @@ public sealed class TabletPanel : IUiPanel
             // messages screen with nothing to drive it.
             if (MessagingGate.ShouldShowTile(MessagingGate.AppId, _config.MessagingEnabled))
                 _screen = Screen.Messages;
+        }
+        else if (id == RadioGate.AppId)
+        {
+            // The Radio switch is the only way in (mirrors the Messenger gate above).
+            if (RadioGate.ShouldShowTile(RadioGate.AppId, _config.RadioEnabled) && _radio is not null)
+                _screen = Screen.Radio;
         }
     }
 
@@ -1221,6 +1280,32 @@ public sealed class TabletPanel : IUiPanel
         if (msgHit)
             SetMessagingEnabled(!_config.MessagingEnabled);
         y += msgCardH + 26f * scale;
+
+        // --- Section: Radio (own card in Features, mirroring the Messaging row) ---
+        // The master switch for the Radio feature: off hides the Radio tile, closes an open
+        // Radio screen and stops an active stream (see SetRadioEnabled/ApplyRadioGate).
+        var radRowH = 56f * scale;
+        var radCardH = radRowH + 8f * scale;
+        dl.AddRectFilled(new Vector2(x, y), new Vector2(x + w, y + radCardH), TabletChrome.GuiColor(TabletChrome.Surface), 16f * scale);
+        ImGui.SetCursorScreenPos(new Vector2(x + 8f * scale, y + 4f * scale));
+        var radHit = ImGui.InvisibleButton("##settings-radio", new Vector2(w - 16f * scale, radRowH));
+        if (ImGui.IsItemHovered())
+            dl.AddRectFilled(new Vector2(x + 8f * scale, y + 4f * scale), new Vector2(x + w - 8f * scale, y + 4f * scale + radRowH), TabletChrome.GuiColor(TabletChrome.RowHover), 12f * scale);
+        dl.AddText(new Vector2(x + 24f * scale, y + 4f * scale + 10f * scale), TabletChrome.GuiColor(TabletChrome.Text), "Radio");
+        var radSub = _config.RadioEnabled
+            ? "On — Radio app plays Pyre Radio in game"
+            : "Off — Radio app hidden, no playback";
+        var radSubMaxW = w - 24f * scale - 44f * scale;
+        while (radSub.Length > 4 && ImGui.CalcTextSize(radSub).X > radSubMaxW)
+            radSub = radSub[..^4] + "...";
+        dl.AddText(new Vector2(x + 24f * scale, y + 4f * scale + 32f * scale), TabletChrome.GuiColor(TabletChrome.Muted), radSub);
+        var radLh = ImGui.GetTextLineHeight();
+        ImGui.SetCursorScreenPos(new Vector2(x + w - 92f * scale, y + 4f * scale + (radRowH - radLh) * 0.5f));
+        if (TabletChrome.Toggle("##settings-radio-toggle", _config.RadioEnabled))
+            SetRadioEnabled(!_config.RadioEnabled);
+        if (radHit)
+            SetRadioEnabled(!_config.RadioEnabled);
+        y += radCardH + 26f * scale;
 
         // --- Section: Size ---
         // REMOVED: the free size slider. Scaling the whole UI down shrank text without

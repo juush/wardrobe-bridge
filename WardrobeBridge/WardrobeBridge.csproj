@@ -19,6 +19,11 @@
   <ItemGroup>
     <PackageReference Include="Glamourer.Api" Version="2.8.2" />
     <PackageReference Include="Penumbra.Api" Version="5.19.2" />
+    <!-- Radio app: MP3 frame parsing/decompression for the live Icecast stream (Security/
+         RadioCore.cs holds the station constants; Radio/RadioService.cs feeds Dalamud's
+         PlayLive with PCM16). NLayer is a fully managed MPEG decoder (no Windows ACM), the
+         same stack Aetherphone ships in game. -->
+    <PackageReference Include="NLayer.NAudioSupport" Version="2.0.0" />
     <!-- WebP decode for remote tablet pictures/avatars (Security/WebpDecoder.cs): Dalamud's
          texture loader cannot decode WebP and the desktop app uploads WebP for PNG/WebP
          sources, so the tablet decodes those itself. Pure managed, no extra dependencies. -->
@@ -27,8 +32,7 @@
 
   <ItemGroup>
     <!-- Default tablet wallpaper, shipped inside the plugin assembly. -->
-    <EmbeddedResource Include="Assets/Tokyo_Pink.png" LogicalName="WardrobeBridge.Tokyo_Pink.png" />
-    <!-- Kupo! like icon (cat with a red balloon). PNG as well as the original webp:
+    <EmbeddedResource Include="Assets/Tokyo_Pink.png" LogicalName="WardrobeBridge.Tokyo_Pink.png" />    <!-- Kupo! like icon (cat with a red balloon). PNG as well as the original webp:
          Dalamud's texture loader does not decode webp, so the PNG is what gets drawn. -->
     <EmbeddedResource Include="Assets/kupo.webp" LogicalName="WardrobeBridge.kupo.webp" />
     <EmbeddedResource Include="Assets/kupo.png" LogicalName="WardrobeBridge.kupo.png" />

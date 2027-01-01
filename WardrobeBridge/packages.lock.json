@@ -20,6 +20,16 @@
         "resolved": "2.8.2",
         "contentHash": "+mEzejUhvJLcpTjv4Hk6ap22WiEPyEa9wg1EECFwDJim1B+fKy3l4iWlvjaoEFlfp+nB67BZp8KBiHclsEBQQw=="
       },
+      "NLayer.NAudioSupport": {
+        "type": "Direct",
+        "requested": "[2.0.0, )",
+        "resolved": "2.0.0",
+        "contentHash": "tFARZX6KyiWoABz7JfN+eq7AiILb7krSTNoZqzJKu2Ugbj+ugsCImhMC30DbC+0MExbaXomfWo3odfMeTolWDw==",
+        "dependencies": {
+          "NAudio.Core": "2.0.0",
+          "NLayer": "2.0.0"
+        }
+      },
       "Penumbra.Api": {
         "type": "Direct",
         "requested": "[5.19.2, )",
@@ -80,6 +90,16 @@
         "type": "Transitive",
         "resolved": "9.0.0",
         "contentHash": "N3qEBzmLMYiASUlKxxFIISP4AiwuPTHF5uCh+2CWSwwzAJiIYx0kBJsS30cp1nvhSySFAVi30jecD307jV+8Kg=="
+      },
+      "NAudio.Core": {
+        "type": "Transitive",
+        "resolved": "2.0.0",
+        "contentHash": "knmGOIYbzn9ZGkFcVs5d3zEYvi50jVriyEirVtAHjkcDoo2ziK32bZb7KkFARLD4lhCGkqp6uT0+0fc4JIfQcw=="
+      },
+      "NLayer": {
+        "type": "Transitive",
+        "resolved": "2.0.0",
+        "contentHash": "Yp6RONATwisTuH1bwZAY7SDZUzAfN2znaHSUM5pLYkMBgY/WhN2jn6LtLLec0MFQG5gZf02gDploNC7jH1A11g=="
       },
       "System.IO.Hashing": {
         "type": "Transitive",
