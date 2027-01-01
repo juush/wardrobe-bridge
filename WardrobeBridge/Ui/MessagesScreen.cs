@@ -1632,9 +1632,12 @@ internal sealed class MessagesScreen
         var accent = dim ? TabletChrome.WithAlpha(TabletChrome.Accent, 0.5f) : TabletChrome.Accent;
         var btnBg = pressed ? TabletChrome.WithAlpha(TabletChrome.Accent, 0.65f) : dim ? accent : hovered ? TabletChrome.WithAlpha(TabletChrome.Accent, 0.95f) : accent;
         dl.AddRectFilled(btnMin, btnMax, FadeCol(TabletChrome.GuiColor(btnBg), alpha), (btnMax.Y - btnMin.Y) * 0.35f);
-        // Button label in the CURRENT theme's font colour (same ink as body text everywhere
-        // else on the tablet — the button's fill carries the accent, the text stays on-theme).
-        var ink = FadeCol(TabletChrome.GuiColor(TabletChrome.Text), alpha);
+        // Button label in the CURRENT theme's font colour, sampled from the LIVE style stack
+        // (ImGuiCol.Text as pushed by TabletChrome.PushColors for the active app) — the exact
+        // ink every other widget on this screen renders with. Sampling the stack rather than
+        // TabletChrome.Text guarantees the label can never drift from the theme actually in
+        // force at draw time (per-app palettes, the custom theme, dimmed states).
+        var ink = FadeCol(LiveTextColor(), alpha);
         var bl = ImGui.CalcTextSize(btnLabel).X;
         var bw = btnMax.X - btnMin.X;
         dl.AddText(new Vector2(btnMin.X + (bw - bl) * 0.5f, btnMin.Y + (btnMax.Y - btnMin.Y - ImGui.GetTextLineHeight()) * 0.5f), ink, btnLabel);
@@ -1663,6 +1666,22 @@ internal sealed class MessagesScreen
 
     /// <summary>Stable id token for the card's widgets (derived from the URL, stable per link).</summary>
     private static string MessageIdForId(in ChipView v) => v.Link.Url.GetHashCode().ToString("x8");
+
+    /// <summary>The LIVE text colour from ImGui's style stack (what TabletChrome.PushColors
+    /// pushed for the active app) — the exact ink every widget on the current screen renders
+    /// with. Falls back to the static theme when the stack cannot be read.</summary>
+    private static unsafe uint LiveTextColor()
+    {
+        try
+        {
+            var p = ImGui.GetStyleColorVec4(ImGuiCol.Text);
+            return p is not null ? ImGui.ColorConvertFloat4ToU32(*p) : TabletChrome.GuiColor(TabletChrome.Text);
+        }
+        catch
+        {
+            return TabletChrome.GuiColor(TabletChrome.Text);
+        }
+    }
 
     /// <summary>The fullscreen image preview as a TOP-LEVEL ImGui window: child-window draw
     /// lists are clipped to the app card and z-ordered beneath later chrome, so the old
