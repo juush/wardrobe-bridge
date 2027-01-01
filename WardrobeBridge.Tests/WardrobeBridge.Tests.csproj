@@ -25,6 +25,7 @@
   <ItemGroup>
     <Compile Include="../WardrobeBridge/Security/DeviceLayout.cs" Link="DeviceLayout.cs" />
     <Compile Include="../WardrobeBridge/Security/HomeGrid.cs" Link="HomeGrid.cs" />
+    <Compile Include="../WardrobeBridge/Security/AppIcon.cs" Link="AppIcon.cs" />
     <Compile Include="../WardrobeBridge/Security/BridgeGuard.cs" Link="BridgeGuard.cs" />
     <Compile Include="../WardrobeBridge/Security/ModsWatch.cs" Link="ModsWatch.cs" />
     <Compile Include="../WardrobeBridge/Security/Jobs.cs" Link="Jobs.cs" />

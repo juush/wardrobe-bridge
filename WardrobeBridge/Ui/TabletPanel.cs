@@ -1257,8 +1257,14 @@ public sealed class TabletPanel : IUiPanel
 
             var ip = p + new Vector2((tileW - iconS) * 0.5f, 10f * scale);
             dl.AddRectFilled(ip, ip + new Vector2(iconS, iconS), ImGui.ColorConvertFloat4ToU32(app.IconColor), 12f);
-            var gs = ImGui.CalcTextSize(app.Glyph);
-            dl.AddText(ip + new Vector2((iconS - gs.X) * 0.5f, (iconS - gs.Y) * 0.5f), ImGui.ColorConvertFloat4ToU32(TabletChrome.Text), app.Glyph);
+            // Per-app icon: apps with a line icon (AppIcon, pure geometry) get the crisp vector
+            // face stroked in a colour resolved against the tile's own fill; the rest keep the
+            // centred glyph they shipped with.
+            if (!DrawLineIcon(dl, app, ip, iconS, scale))
+            {
+                var gs = ImGui.CalcTextSize(app.Glyph);
+                dl.AddText(ip + new Vector2((iconS - gs.X) * 0.5f, (iconS - gs.Y) * 0.5f), ImGui.ColorConvertFloat4ToU32(TabletChrome.Text), app.Glyph);
+            }
 
             var ls = ImGui.CalcTextSize(app.Label);
             dl.AddText(new Vector2(p.X + (tileW - ls.X) * 0.5f, ip.Y + iconS + 6f * scale), ImGui.ColorConvertFloat4ToU32(TabletChrome.Text), app.Label);
@@ -1271,6 +1277,53 @@ public sealed class TabletPanel : IUiPanel
                 OpenApp(app.Id);
             }
         }
+    }
+
+    /// <summary>
+    /// Draws the app's line icon (AppIcon, pure unit-square geometry) onto the tile's icon box
+    /// <paramref name="iconPos"/>/<paramref name="iconSize"/>, returned true when the icon exists
+    /// (the caller then skips the legacy glyph). Stroke colour comes from the tile's OWN fill
+    /// (IconStrokeColor.Resolve picks a pole that contrasts with it, tinted toward the current
+    /// accent); line weight is AppIcon.BaseStrokeWidth scaled to the icon's drawn edge so the
+    /// phone's 42-unit icon and the tablet's 46-unit one look equally weighted.
+    /// </summary>
+    private bool DrawLineIcon(ImDrawListPtr dl, HomeApp app, Vector2 iconPos, float iconSize, float scale)
+    {
+        var def = AppIcon.For(app.Id);
+        if (def is null)
+            return false;
+        // Reduce-motion or any other state never affects a static icon; no animation, no toasts.
+        var stroke = IconStrokeColor.Resolve(app.IconColor, TabletChrome.Accent);
+        var color = TabletChrome.GuiColor(stroke);
+        // The whisker threshold is a design decision on the unscaled icon edge (phone 42, tablet
+        // 46), not a side effect of how large the tablet is drawn on screen.
+        var strokes = AppIcon.StrokesFor(def, iconSize / MathF.Max(scale, 0.0001f));
+        foreach (var s in strokes)
+        {
+            var pts = s.Points;
+            Vector2 At(Vector2 u) => iconPos + new Vector2(u.X * iconSize, u.Y * iconSize);
+            var w = MathF.Max(1f, AppIcon.BaseStrokeWidth * s.WidthScale * iconSize / AppIcon.StrokeReferenceSize);
+            switch (s.Kind)
+            {
+                case AppIconStrokeKind.Line:
+                    dl.AddLine(At(pts[0]), At(pts[1]), color, w);
+                    break;
+                case AppIconStrokeKind.Bezier:
+                    dl.AddBezierCubic(At(pts[0]), At(pts[1]), At(pts[2]), At(pts[3]), color, w);
+                    break;
+                case AppIconStrokeKind.QuadBezier:
+                    dl.AddBezierQuadratic(At(pts[0]), At(pts[1]), At(pts[2]), color, w);
+                    break;
+                case AppIconStrokeKind.Circle:
+                    dl.AddCircle(At(pts[0]), MathF.Max(1.5f, s.Radius * iconSize), color, 24, w);
+                    break;
+                case AppIconStrokeKind.Dot:
+                    // A filled dot reads as a crisp eye at every size; never a stroked ring.
+                    dl.AddCircleFilled(At(pts[0]), MathF.Max(1.5f, s.Radius * iconSize), color);
+                    break;
+            }
+        }
+        return true;
     }
 
     /// <summary>True when another tile (not <paramref name="selfId"/>) occupies the cell.</summary>
