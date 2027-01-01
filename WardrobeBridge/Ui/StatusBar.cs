@@ -732,10 +732,16 @@ internal sealed class StatusBar
         }
         y = shapeRowMax.Y + 8f * scale;
 
-        // Rows spaced comfortably across the panel's full height (fixed 4-row capacity as before).
-        // Each row's rect is recorded for the click routing: a DM row (Peer set) opens that
-        // conversation in the tablet's Messages app; rows without a peer are inert.
-        var rowH = MathF.Max(30f * scale, (max.Y - y - 10f * scale) / 4f);
+        // Uniform rows: every row is the same fixed height (actor line + 2 wrapped text lines,
+        // NotifyRows.RowHeight) and rows stack from the top — a long notification wraps onto
+        // the next line (clamped with an ellipsis) instead of stretching the row or spilling
+        // out of the panel. Each row's rect is recorded for the click routing: a DM row (Peer
+        // set) opens that conversation in the tablet's Messages app; rows without a peer are
+        // inert.
+        var textLh = ImGui.GetTextLineHeight();
+        var rowH = NotifyRows.RowHeight(textLh, scale);
+        var rowGap = NotifyRows.RowGap(scale);
+        var textWidth = (max.X - min.X) - pad * 2f;
         var shown = Math.Min(4, items.Length);
         _rowMins.Clear();
         _rowMaxs.Clear();
@@ -755,9 +761,13 @@ internal sealed class StatusBar
             {
                 dl.AddRectFilled(rowMin, rowMax, Col(ImGui.ColorConvertFloat4ToU32(TabletChrome.RowHover)), 6f * scale, ImDrawFlags.RoundCornersAll);
             }
-            dl.AddText(new Vector2(min.X + pad, y), textCol, n.Actor);
-            dl.AddText(new Vector2(min.X + pad, y + 14f * scale), mutedCol, n.Text);
-            y += rowH;
+            // The actor line is a single line, clamped with an ellipsis when too long.
+            var actor = NotifyRows.WrapClamped(n.Actor, textWidth, w => ImGui.CalcTextSize(w).X, 1);
+            dl.AddText(new Vector2(min.X + pad, y + 5f * scale), textCol, actor);
+            // The body wraps to at most two lines and clamps with an ellipsis.
+            var body = NotifyRows.WrapClamped(n.Text, textWidth, w => ImGui.CalcTextSize(w).X, NotifyRows.MaxTextLines);
+            dl.AddText(new Vector2(min.X + pad, y + 5f * scale + textLh + 1f * scale), mutedCol, body);
+            y += rowH + rowGap;
         }
     }
 

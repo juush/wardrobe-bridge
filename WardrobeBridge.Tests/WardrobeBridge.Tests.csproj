@@ -121,6 +121,8 @@
     <Compile Include="../WardrobeBridge/Security/SyncPrompt.cs" Link="SyncPrompt.cs" />
     <!-- Home-tile raster icon rules: extraction path, staleness decision, PNG signature. Pure. -->
     <Compile Include="../WardrobeBridge/Security/AppTileIcon.cs" Link="AppTileIcon.cs" />
+    <!-- Notifications side-panel uniform-row layout rules: wrap + clamp. Pure. -->
+    <Compile Include="../WardrobeBridge/Security/NotifyRows.cs" Link="NotifyRows.cs" />
   </ItemGroup>
 
 </Project>
