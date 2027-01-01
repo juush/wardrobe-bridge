@@ -32,6 +32,12 @@ public sealed class SyncInbox
     /// friendlier reading of a session restart anyway.</summary>
     private readonly Dictionary<string, DateTime> _requestedAt = new(StringComparer.Ordinal);
 
+    /// <summary>Canonical → ORIGINAL-cased peer key, remembered from the first transition that
+    /// touched the peer. Expiry must report the ORIGINAL casing to the caller: the messenger's
+    /// conversation keys are case-sensitive ordinal, and a lowercased key would fork a SECOND
+    /// conversation (system notes landing on a duplicate row).</summary>
+    private readonly Dictionary<string, string> _displayKeys = new(StringComparer.Ordinal);
+
     /// <summary>Raised whenever persisted state changed (the UI listens to refresh its
     /// request/approve affordances). Fires after the store save returns.</summary>
     public event Action? Changed;
@@ -98,7 +104,8 @@ public sealed class SyncInbox
                 _peers.Remove(peer);
                 _requestedAt.Remove(peer);
                 if (SyncEnvelope.TryBuild(SyncEnvelope.KindSyncCancel, null, out var env))
-                    expired.Add((peer, env));
+                    expired.Add((_displayKeys.TryGetValue(peer, out var display) ? display : peer, env));
+                _displayKeys.Remove(peer);
             }
             if (overdue.Count > 0)
             {
@@ -177,7 +184,9 @@ public sealed class SyncInbox
         if (string.IsNullOrWhiteSpace(peer) || peer.Length > MaxPeerKeyLength || peer.Contains('\n'))
             return null;
         // One canonical key form everywhere: lowercased (the store normalizes to lowercase on
-        // persistence, so lookups must match that or reloaded rows would be invisible).
+        // persistence, so lookups must match that or reloaded rows would be invisible). The
+        // ORIGINAL casing is kept for reporting back (see _displayKeys).
+        var display = peer.Trim();
         peer = NormKey(peer);
         lock (_gate)
         {
@@ -187,10 +196,17 @@ public sealed class SyncInbox
             var (newState, replyKind) = SyncPairs.Transition(state, evt, weActed, approve);
             if (newState == state && replyKind is null)
                 return null; // stale/duplicate: don't touch storage, don't notify
+            // First-touch wins: remember the ORIGINAL casing under the same lock as every
+            // other read/write of the map (ExpireOverdue runs on the caller's thread). Only a
+            // transition that actually lands a row records it, so stale/duplicate no-ops above
+            // cannot leak a display key for a peer with no row.
+            if (newState != SyncPairs.PairState.None && !_displayKeys.ContainsKey(peer))
+                _displayKeys[peer] = display;
             if (newState == SyncPairs.PairState.None)
             {
                 _peers.Remove(peer);
                 _requestedAt.Remove(peer);
+                _displayKeys.Remove(peer);
             }
             else
             {

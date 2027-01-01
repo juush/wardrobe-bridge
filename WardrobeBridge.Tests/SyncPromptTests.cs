@@ -77,7 +77,11 @@ public class SyncRequestTimeoutTests
             Assert.Equal(0, inbox.SecondsLeft("Slow@S"));
             var expired = inbox.ExpireOverdue();
             Assert.Single(expired);
-            Assert.Equal("slow@s", expired[0].Peer);
+            // Expiry reports the ORIGINAL casing ("Slow@S"), never the lowercased canonical
+            // key: the messenger's conversation dictionary is case-sensitive ordinal, so a
+            // lowercased peer would fork a SECOND conversation row for the same friend (the
+            // "you revoked" system line landing on a duplicate "slow@s" row).
+            Assert.Equal("Slow@S", expired[0].Peer);
             Assert.True(SyncEnvelope.TryParse(expired[0].Envelope, out var kind, out _));
             Assert.Equal(SyncEnvelope.KindSyncCancel, kind);
             Assert.Equal(SyncPairs.PairState.None, inbox.StateOf("Slow@S"));
@@ -102,6 +106,54 @@ public class SyncRequestTimeoutTests
             Assert.Null(inbox.SecondsLeft("Fast@S")); // no pending request anymore
             Assert.Empty(inbox.ExpireOverdue());
             Assert.Equal(SyncPairs.PairState.Paired, inbox.StateOf("Fast@S")); // pairs never expire
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    [Fact]
+    public void Expiry_reports_the_peer_key_in_its_original_casing()
+    {
+        // End-to-end case story: request "Coy Fae@Coeurl", let it expire, and the caller
+        // must get back the SAME casing it used — the messenger keys conversations with
+        // ordinal comparison, so anything else forks a duplicate row ("Coy Fae@Coeurl" vs
+        // "coy fae@coeurl").
+        var dir = Dir();
+        try
+        {
+            var t = new DateTime(2027, 1, 1, 12, 0, 0, DateTimeKind.Utc);
+            var inbox = new SyncInbox(dir) { Clock = () => t };
+            Assert.NotNull(inbox.LocalAction("Coy Fae@Coeurl", SyncPairs.Event.LocalRequest, false));
+            Assert.Equal(SyncPairs.PairState.Requested, inbox.StateOf("Coy Fae@Coeurl"));
+
+            t += TimeSpan.FromSeconds(31);
+            var expired = inbox.ExpireOverdue();
+            Assert.Single(expired);
+            Assert.Equal("Coy Fae@Coeurl", expired[0].Peer);
+            Assert.NotEqual(expired[0].Peer, expired[0].Peer.ToLowerInvariant());
+            Assert.Equal(SyncPairs.PairState.None, inbox.StateOf("Coy Fae@Coeurl"));
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    [Fact]
+    public void Re_request_after_expiry_reports_the_casing_of_the_new_request()
+    {
+        // Display key is dropped with the expired row, so a later request repopulates it with
+        // whatever casing the fresh call used (no stale casing carried over).
+        var dir = Dir();
+        try
+        {
+            var t = new DateTime(2027, 1, 1, 12, 0, 0, DateTimeKind.Utc);
+            var inbox = new SyncInbox(dir) { Clock = () => t };
+            Assert.NotNull(inbox.LocalAction("Coy Fae@Coeurl", SyncPairs.Event.LocalRequest, false));
+            t += TimeSpan.FromSeconds(31);
+            Assert.Single(inbox.ExpireOverdue());
+
+            Assert.NotNull(inbox.LocalAction("COY FAE@Coeurl", SyncPairs.Event.LocalRequest, false));
+            t += TimeSpan.FromSeconds(31);
+            var expired = inbox.ExpireOverdue();
+            Assert.Single(expired);
+            Assert.Equal("COY FAE@Coeurl", expired[0].Peer);
         }
         finally { Directory.Delete(dir, true); }
     }
