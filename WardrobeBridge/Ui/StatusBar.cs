@@ -355,6 +355,8 @@ internal sealed class StatusBar
         // (a hidden panel must leave no stale toggle rect for the routing to pick up).
         _hasToggleRect = false;
         _hasAvatarRect = false;
+        _rowMins.Clear();
+        _rowMaxs.Clear();
         NotificationsProvider.Instance.SetToggleRect(default, default, false);
         if (panelVisible)
         {
@@ -389,7 +391,8 @@ internal sealed class StatusBar
             _bubbleMin, _bubbleMax,
             headerSlots, headerVisible,
             _hasToggleRect, _toggleMin, _toggleMax,
-            _hasAvatarRect, _avatarMin, _avatarMax);
+            _hasAvatarRect, _avatarMin, _avatarMax,
+            _rowMins, _rowMaxs);
 
         // Swallow: a click on the OPEN panel belongs to the panel alone — it dismisses the panel
         // and must reach nothing underneath (no CloseApp, no app widget, no drag, no profile
@@ -411,6 +414,7 @@ internal sealed class StatusBar
             notify.ClicksSwallowedThisFrame = HeaderClickRouting.SwallowsClick(clickTarget);
             _headerPressTarget = clickTarget;
             _headerPressId = HeaderClickRouting.ResolveAction(clickTarget, headerSlots, headerVisible, mousePos);
+            _panelPressRow = HeaderClickRouting.ResolveRow(clickTarget, mousePos, _rowMins, _rowMaxs);
             if (clickTarget == HeaderClickRouting.Target.Panel)
                 notify.BubbleOpen = false; // swallowed + dismisses the panel
             else if (clickTarget == HeaderClickRouting.Target.Outside)
@@ -419,6 +423,8 @@ internal sealed class StatusBar
                 ToggleAlerts(); // swallowed like the panel, but the switch flips and the panel stays open
             else if (clickTarget == HeaderClickRouting.Target.Avatar)
                 OpenOwnProfileCard(); // swallowed, panel stays open: the card opens over the tablet
+            else if (clickTarget == HeaderClickRouting.Target.Row)
+                OpenRowConversation(_panelPressRow); // swallowed, panel stays open: DM rows jump to Messages
             // Target.Chip: the chip's own InvisibleButton already toggled BubbleOpen above.
             // Target.Action: armed — fired below when the pill reports the click completes.
         }
@@ -442,6 +448,7 @@ internal sealed class StatusBar
         {
             _headerPressTarget = HeaderClickRouting.Target.Underneath;
             _headerPressId = null;
+            _panelPressRow = -1;
         }
 
         // One-shot header requests: the app's provider may ask for an action to fire this frame
@@ -510,6 +517,14 @@ internal sealed class StatusBar
     /// click opens the user's own profile card instead of dismissing the panel.</summary>
     private Vector2 _avatarMin, _avatarMax;
     private bool _hasAvatarRect;
+    /// <summary>The notification rows' hit rects this frame, newest first, index-aligned with
+    /// the panel's drawn rows — the routing resolves Target.Row and the bar fires the row's
+    /// action (a DM row opens the conversation in the tablet).</summary>
+    private readonly List<Vector2> _rowMins = new();
+    private readonly List<Vector2> _rowMaxs = new();
+    /// <summary>The row index the PRESS claimed (ResolveRow on the press frame); the release
+    /// fires the same index — the same press-latch pattern the header actions use.</summary>
+    private int _panelPressRow = -1;
 
     /// <summary>Opens the signed-in user's own profile card (the profile-bubble click): the
     /// card is drawn by TabletPanel over everything else in the tablet; ProfileStore.Open with
@@ -519,6 +534,27 @@ internal sealed class StatusBar
         var id = ProfileAvatar.UserId;
         if (id.Length > 0)
             ProfileStore.Open(id);
+    }
+
+    /// <summary>Event raised when a DM notification row is clicked, carrying the peer key
+    /// ("Name@World"). Plugin wires it to the tablet's OpenConversation so the row click opens
+    /// that conversation in the tablet's Messages app (the panel closes to give way).</summary>
+    public event Action<string>? ConversationRequested;
+
+    /// <summary>Fires the pressed notification row's action: rows carrying a peer key raise
+    /// ConversationRequested; rows without one (app-pushed notices) are inert — the click is
+    /// still swallowed so nothing underneath reacts.</summary>
+    private void OpenRowConversation(int rowIndex)
+    {
+        if (rowIndex < 0 || rowIndex >= _rowMins.Count)
+            return;
+        var peer = NotificationsProvider.Instance.Items[rowIndex].Peer;
+        if (!string.IsNullOrWhiteSpace(peer))
+        {
+            // The user asked to read the message: the panel gives way to the conversation.
+            NotificationsProvider.Instance.BubbleOpen = false;
+            ConversationRequested?.Invoke(peer);
+        }
     }
 
     /// <summary>True when the point lies on the panel (kept name; also used by the shell).</summary>
@@ -563,7 +599,7 @@ internal sealed class StatusBar
         var eased = 1f - (1f - t) * (1f - t);
         // Slow fade-in curve: the panel only reaches full opacity near the end of the slide.
         var alpha = t * t;
-        var items = NotificationsProvider.Instance.Items;
+        var items = NotificationsProvider.Instance.Snapshot();
 
         // Slide-out panel geometry: ~1/4 of the screen width, FULL screen height, docked to the
         // screen's right edge. The X eases from just off the right edge to the docked position;
@@ -631,8 +667,12 @@ internal sealed class StatusBar
         y = rowTop;
 
         // Rows spaced comfortably across the panel's full height (fixed 4-row capacity as before).
+        // Each row's rect is recorded for the click routing: a DM row (Peer set) opens that
+        // conversation in the tablet's Messages app; rows without a peer are inert.
         var rowH = MathF.Max(30f * scale, (max.Y - y - 10f * scale) / 4f);
-        var shown = Math.Min(4, items.Count);
+        var shown = Math.Min(4, items.Length);
+        _rowMins.Clear();
+        _rowMaxs.Clear();
         if (shown == 0)
         {
             dl.AddText(new Vector2(min.X + pad, y), mutedCol, "No notifications");
@@ -641,6 +681,14 @@ internal sealed class StatusBar
         for (var i = 0; i < shown; i++)
         {
             var n = items[i];
+            var rowMin = new Vector2(min.X, y);
+            var rowMax = new Vector2(max.X, y + rowH);
+            _rowMins.Add(rowMin);
+            _rowMaxs.Add(rowMax);
+            if (n.Peer is { } peer && ImGui.IsMouseHoveringRect(rowMin, rowMax))
+            {
+                dl.AddRectFilled(rowMin, rowMax, Col(ImGui.ColorConvertFloat4ToU32(TabletChrome.RowHover)), 6f * scale, ImDrawFlags.RoundCornersAll);
+            }
             dl.AddText(new Vector2(min.X + pad, y), textCol, n.Actor);
             dl.AddText(new Vector2(min.X + pad, y + 14f * scale), mutedCol, n.Text);
             y += rowH;
@@ -696,7 +744,27 @@ internal sealed class NotificationsProvider : IStatusProvider
     public static readonly NotificationsProvider Instance = new();
     private readonly List<NotificationItem> _items = new();
 
-    public IReadOnlyList<NotificationItem> Items => _items;
+    /// <summary>Guards <see cref="_items"/>/<see cref="_parked"/>/<see cref="AlertsEnabled"/>:
+    /// the HTTP bridge's worker threads push notifications (<c>/notify</c> -> Set, and a DM
+    /// arrival -> Add) while the draw thread reads the list every frame, so the list must never
+    /// be mutated under a draw. Every mutation and every read takes this lock; the draw-side
+    /// readers use <see cref="Snapshot"/> so they iterate a private copy and never hold the lock
+    /// across ImGui.</summary>
+    private readonly object _gate = new();
+
+    /// <summary>A copy of the current rows for the draw thread (newest first).</summary>
+    public NotificationItem[] Snapshot()
+    {
+        lock (_gate) return _items.ToArray();
+    }
+
+    /// <summary>Read-only view: callers that iterate must take <see cref="Snapshot"/> first
+    /// (a live list can be replaced by the bridge thread mid-iteration). Kept for the cheap
+    /// single-element reads (e.g. the row click looking up one index).</summary>
+    public IReadOnlyList<NotificationItem> Items
+    {
+        get { lock (_gate) return _items.ToArray(); }
+    }
     public bool BubbleOpen { get; set; }
 
     /// <summary>
@@ -797,28 +865,34 @@ internal sealed class NotificationsProvider : IStatusProvider
     {
         // While alerts are muted a new push is parked, not shown (the panel history stays as it
         // was); the parked rows join the feed when alerts come back on.
-        if (!NotifyAlerts.AdmitsNew(AlertsEnabled))
+        lock (_gate)
         {
-            foreach (var item in items)
-                if (_parked.Count < 4) _parked.Add(item);
-            return;
+            if (!NotifyAlerts.AdmitsNew(AlertsEnabled))
+            {
+                foreach (var item in items)
+                    if (_parked.Count < 4) _parked.Add(item);
+                return;
+            }
+            _items.Clear();
+            _items.AddRange(items.Take(4));
         }
-        _items.Clear();
-        _items.AddRange(items.Take(4));
     }
 
     /// <summary>Prepends one notification (newest first), keeping at most 4 — used by the tablet
     /// messenger so a new-message popup doesn't wipe the app-pushed notifications.</summary>
     public void Add(NotificationItem item)
     {
-        if (!NotifyAlerts.AdmitsNew(AlertsEnabled))
+        lock (_gate)
         {
-            if (_parked.Count < 4) _parked.Add(item);
-            return;
+            if (!NotifyAlerts.AdmitsNew(AlertsEnabled))
+            {
+                if (_parked.Count < 4) _parked.Add(item);
+                return;
+            }
+            _items.Insert(0, item);
+            while (_items.Count > 4)
+                _items.RemoveAt(_items.Count - 1);
         }
-        _items.Insert(0, item);
-        while (_items.Count > 4)
-            _items.RemoveAt(_items.Count - 1);
     }
 
     /// <summary>The panel's "Alerts" switch (NotifyAlerts.Label), persisted as
@@ -840,13 +914,16 @@ internal sealed class NotificationsProvider : IStatusProvider
     public void SetAlertsEnabled(bool enabled)
     {
         var changed = AlertsEnabled != enabled;
-        AlertsEnabled = enabled;
-        if (enabled && _parked.Count > 0)
+        lock (_gate)
         {
-            var revived = _parked.ToArray();
-            _parked.Clear();
-            for (var i = revived.Length - 1; i >= 0; i--)
-                Add(revived[i]);
+            AlertsEnabled = enabled;
+            if (enabled && _parked.Count > 0)
+            {
+                var revived = _parked.ToArray();
+                _parked.Clear();
+                for (var i = revived.Length - 1; i >= 0; i--)
+                    Add(revived[i]);
+            }
         }
         if (changed) AlertsChanged?.Invoke(enabled);
     }
@@ -866,7 +943,9 @@ internal sealed class NotificationsProvider : IStatusProvider
     }
 }
 
-internal sealed record NotificationItem(string Actor, string Text);
+/// <summary>One row in the notifications panel. <see cref="Peer"/> is set only on DM rows: the
+/// row click opens that conversation in the tablet's Messages app (null = inert row).</summary>
+internal sealed record NotificationItem(string Actor, string Text, string? Peer = null);
 
 /// <summary>Mod-updates state: count of mods with an available update, pushed in by the app/bridge.
 /// (No longer shown as a chip; kept for the Penumbra "update available" filter.)</summary>

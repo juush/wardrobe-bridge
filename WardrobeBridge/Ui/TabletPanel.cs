@@ -145,6 +145,10 @@ public sealed class TabletPanel : IUiPanel
         };
         // The status pill's "×" chip (shown only while an app is open) closes the app -> home.
         _statusBar.CloseAppRequested += CloseApp;
+        // A DM notification row click in the sidebar opens that conversation in Messages: the
+        // bar owns the click (Target.Row); the tablet routes it like any other open request
+        // (opens the tablet, enters Messages, selects the conversation).
+        _statusBar.ConversationRequested += OpenConversation;
         // Dynamic status bar pilot: the Messages app's header actions (Security/AppHeader.cs).
         // The provider is app-agnostic from the bar's point of view — it asks the registry by
         // the open app's id; this app's callbacks are the tablet's own methods.

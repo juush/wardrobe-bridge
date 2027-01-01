@@ -32,6 +32,10 @@ public static class NotifyPanelHit
         /// <summary>The panel's profile-picture bubble (top-right): swallowed like the panel,
         /// does NOT dismiss it — the click opens the user's own profile card instead.</summary>
         Avatar,
+        /// <summary>A notification row inside the panel: swallowed like the panel, does NOT
+        /// dismiss it — the row's own action fires (e.g. a DM row opens the conversation).
+        /// <see cref="RowIndex(Vector2, System.Collections.Generic.IReadOnlyList{System.Numerics.Vector2}, System.Collections.Generic.IReadOnlyList{System.Numerics.Vector2})"/> names the row.</summary>
+        Row,
         /// <summary>Anywhere else while the panel is open: dismisses the panel only.</summary>
         Outside,
     }
@@ -87,25 +91,32 @@ public static class NotifyPanelHit
     }
 
     /// <summary>
-    /// The same resolution WITH the panel's profile-picture bubble rect (top-right): the bubble
-    /// is tested after the switch (they never overlap) and before the panel rect — a click on
-    /// it belongs to the bubble alone (swallowed like the panel so nothing underneath reacts,
-    /// but it opens the profile card and the panel stays open). <paramref name="hasAvatarRect"/>
-    /// is false when the bubble was not drawn this frame.
+    /// The same resolution WITH the panel's profile-picture bubble rect (top-right) and the
+    /// notification rows' rects: the bubble and each row are tested after the switch (they never
+    /// overlap) and before the panel rect — a click on one belongs to it alone (swallowed like
+    /// the panel so nothing underneath reacts, but it fires its own action and the panel stays
+    /// open). Rect-alignment note: mins[i]/maxs[i] must be row i's rect; a row past either
+    /// list's end is not hittable.
     /// </summary>
     public static Target Resolve(bool panelOpen, bool panelVisible, bool hasPanelRect,
         Vector2 mouse, Vector2 chipMin, Vector2 chipMax, bool hasChip,
         Vector2 panelMin, Vector2 panelMax,
         bool hasToggleRect, Vector2 toggleMin, Vector2 toggleMax,
-        bool hasAvatarRect, Vector2 avatarMin, Vector2 avatarMax)
-        => ResolveCore(panelOpen, panelVisible, hasPanelRect, mouse, chipMin, chipMax, hasChip,
-            panelMin, panelMax, hasToggleRect, toggleMin, toggleMax, hasAvatarRect, avatarMin, avatarMax);
+        bool hasAvatarRect, Vector2 avatarMin, Vector2 avatarMax,
+        IReadOnlyList<Vector2>? rowMins = null, IReadOnlyList<Vector2>? rowMaxs = null)
+    {
+        var hasRows = rowMins is { Count: > 0 } && rowMaxs is { Count: > 0 };
+        return ResolveCore(panelOpen, panelVisible, hasPanelRect, mouse, chipMin, chipMax, hasChip,
+            panelMin, panelMax, hasToggleRect, toggleMin, toggleMax,
+            hasAvatarRect, avatarMin, avatarMax, hasRows, rowMins, rowMaxs);
+    }
 
     private static Target ResolveCore(bool panelOpen, bool panelVisible, bool hasPanelRect,
         Vector2 mouse, Vector2 chipMin, Vector2 chipMax, bool hasChip,
         Vector2 panelMin, Vector2 panelMax,
         bool hasToggleRect, Vector2 toggleMin, Vector2 toggleMax,
-        bool hasAvatarRect, Vector2 avatarMin, Vector2 avatarMax)
+        bool hasAvatarRect, Vector2 avatarMin, Vector2 avatarMax,
+        bool hasRows, IReadOnlyList<Vector2>? rowMins, IReadOnlyList<Vector2>? rowMaxs)
     {
         if (hasChip && InRect(mouse, chipMin, chipMax))
             return Target.Chip;
@@ -116,6 +127,9 @@ public static class NotifyPanelHit
                 return Target.Toggle;
             if (hasAvatarRect && InRect(mouse, avatarMin, avatarMax))
                 return Target.Avatar;
+            if (hasRows && rowMins is not null && rowMaxs is not null
+                       && RowIndex(mouse, rowMins, rowMaxs) >= 0)
+                return Target.Row;
             if (InRect(mouse, panelMin, panelMax))
                 return Target.Panel;
         }
@@ -126,6 +140,20 @@ public static class NotifyPanelHit
         return Target.Underneath;
     }
 
+    /// <summary>Index of the notification row containing <paramref name="mouse"/> (the same
+    /// inclusive geometry as <see cref="InRect"/>), or -1 when none. Caller-supplied rects are
+    /// aligned index-for-index (mins[i]/maxs[i] is row i, laid out newest first); rows past the
+    /// end of either list are ignored, so a null/default entry never traps a click.</summary>
+    public static int RowIndex(Vector2 mouse,
+        IReadOnlyList<Vector2> rowMins, IReadOnlyList<Vector2> rowMaxs)
+    {
+        var count = Math.Min(rowMins.Count, rowMaxs.Count);
+        for (var i = 0; i < count; i++)
+            if (InRect(mouse, rowMins[i], rowMaxs[i]))
+                return i;
+        return -1;
+    }
+
     /// <summary>
     /// True when a click on the panel must be swallowed by the shell — the app/screen widgets
     /// under the panel, the shell's outside-the-card close, the profile card's backdrop dismiss
@@ -134,12 +162,14 @@ public static class NotifyPanelHit
     /// switch click is the bar's (it toggles); an outside dismiss is NOT swallowed (it is the
     /// normal click-through the app has always got from the strip around the notification bar).
     /// </summary>
-    public static bool SwallowsClick(Target target) => target is Target.Panel or Target.Toggle or Target.Avatar;
+    public static bool SwallowsClick(Target target)
+        => target is Target.Panel or Target.Toggle or Target.Avatar or Target.Row;
 
     /// <summary>
     /// True when a click on the open panel must dismiss it: the panel itself (and nothing
     /// else). A click on the panel's own switch toggles and leaves the panel open; the profile
-    /// bubble opens the profile card and leaves the panel open.
+    /// bubble opens the profile card and leaves the panel open; a notification row fires its
+    /// own action and leaves the panel open.
     /// </summary>
     public static bool DismissesPanel(Target target) => target == Target.Panel;
 

@@ -102,21 +102,32 @@ public sealed class Plugin : IDalamudPlugin
             () => _configuration.Save(PluginInterface),
             typeof(Plugin).Assembly.GetName().Version));
         _ui.Add(new Ui.FloatingChatPanel(_tablet));
-        // DM arrivals surface IN the tablet's notifications sidebar (user request): each new
-        // tell/DM becomes a notification row (sender + one-line preview) instead of the old
-        // floating bubble over the game window. Rows are skipped while that conversation is
-        // already on screen (open in the tablet or popped out) — no noise while you chat.
-        // MessengerService gates Inbound on the Messaging switch, so an opted-out user gets
-        // neither rows nor recordings.
+        // DM arrivals surface IN the tablet: when the tablet is open, a new tell/DM becomes a
+        // notification row (sender + one-line preview) in the notifications sidebar; when the
+        // tablet is closed or minimised, the sender's pop-out chat window opens instead — the
+        // floating window shows the tell AND the stored history with that person (the shared
+        // chat view), and can be popped back into the tablet with its "-" button. Rows/floats
+        // are skipped while that conversation is already on screen. MessengerService gates
+        // Inbound on the Messaging switch, so an opted-out user gets neither.
         Messenger.Inbound += (conv, msg) =>
         {
             if (string.Equals(_tablet.SelectedPeer, conv.Peer, StringComparison.Ordinal)
                 || _tablet.IsPoppedOut(conv.Peer))
                 return;
-            NotificationsProvider.Instance.Add(new Ui.NotificationItem(
-                string.IsNullOrWhiteSpace(conv.Name) ? Ui.MessengerService.NameOnly(conv.Peer) : conv.Name,
-                Ui.MessengerService.TruncatePreview(Ui.MessengerTranscript.Flatten(msg.Body))));
+            if (_configuration.TabletOpen && !_configuration.TabletMinimized)
+            {
+                NotificationsProvider.Instance.Add(new Ui.NotificationItem(
+                    string.IsNullOrWhiteSpace(conv.Name) ? Ui.MessengerService.NameOnly(conv.Peer) : conv.Name,
+                    Ui.MessengerService.TruncatePreview(Security.MessengerTranscript.Flatten(msg.Body)),
+                    Peer: conv.Peer));
+            }
+            else
+            {
+                _tablet.PopOut(conv.Peer); // idempotent: no-op when the peer already floats
+            }
         };
+        // A DM row click in the sidebar opens that conversation in the tablet's Messages app.
+        // (Routed through the tablet so the row click also opens the tablet itself if needed.)
         PluginInterface.UiBuilder.Draw += _ui.Draw;
         PluginInterface.UiBuilder.OpenConfigUi += ToggleTablet;
         PluginInterface.UiBuilder.OpenMainUi += ToggleTablet;

@@ -173,6 +173,82 @@ public class NotifyToggleTests
         Assert.False(AvMin.X < ChipMax.X && AvMax.X > ChipMin.X && AvMin.Y < ChipMax.Y && AvMax.Y > ChipMin.Y);
     }
 
+    // ---- notification rows -----------------------------------------------------------------
+
+    /// <summary>Two notification rows filling the panel's body, index-aligned (as DrawNotificationsPanel
+    /// records them): the row rects span the panel width, stacked from the header down.</summary>
+    private static readonly Vector2 Row0Min = new(560f, 80f);
+    private static readonly Vector2 Row0Max = new(755f, 130f);
+    private static readonly Vector2 Row1Min = new(560f, 130f);
+    private static readonly Vector2 Row1Max = new(755f, 180f);
+
+    private static NotifyPanelHit.Target ResolveRows(Vector2 mouse, bool hasRows = true)
+    {
+        var mins = hasRows ? new[] { Row0Min, Row1Min } : Array.Empty<Vector2>();
+        var maxs = hasRows ? new[] { Row0Max, Row1Max } : Array.Empty<Vector2>();
+        return NotifyPanelHit.Resolve(panelOpen: true, panelVisible: true, hasPanelRect: true,
+            mouse, ChipMin, ChipMax, hasChip: true, PanelMin, PanelMax,
+            hasToggleRect: true, ToggleMin, ToggleMax,
+            hasAvatarRect: true, AvMin, AvMax,
+            mins, maxs);
+    }
+
+    [Fact]
+    public void A_click_on_a_notification_row_is_its_own_target_and_fires_but_does_not_dismiss()
+    {
+        var target = ResolveRows(new(650f, 100f));
+        Assert.Equal(NotifyPanelHit.Target.Row, target);
+        Assert.True(NotifyPanelHit.SwallowsClick(target));   // the app underneath must not react
+        Assert.False(NotifyPanelHit.DismissesPanel(target)); // …and the panel stays open
+    }
+
+    [Fact]
+    public void RowIndex_names_the_row_the_click_lands_on()
+    {
+        var mins = new[] { Row0Min, Row1Min };
+        var maxs = new[] { Row0Max, Row1Max };
+        Assert.Equal(0, NotifyPanelHit.RowIndex(new(650f, 100f), mins, maxs));
+        Assert.Equal(1, NotifyPanelHit.RowIndex(new(650f, 150f), mins, maxs));
+        // Adjacent rows share an edge; a point on row 0's bottom edge still hits row 0.
+        Assert.Equal(0, NotifyPanelHit.RowIndex(new(650f, 129.5f), mins, maxs));
+        // Outside both rows but inside the panel: a plain panel click.
+        Assert.Equal(-1, NotifyPanelHit.RowIndex(new(650f, 400f), mins, maxs));
+        // Misaligned lists: rows past the shorter list's end are never hittable.
+        Assert.Equal(-1, NotifyPanelHit.RowIndex(new(650f, 150f), mins, new[] { Row0Max }));
+    }
+
+    [Fact]
+    public void A_row_rect_that_was_not_recorded_leaves_a_plain_panel_click()
+    {
+        Assert.Equal(NotifyPanelHit.Target.Panel, ResolveRows(new(650f, 100f), hasRows: false));
+    }
+
+    [Fact]
+    public void Rows_are_tested_after_the_specials_but_before_the_panel()
+    {
+        // Precedence stays total: chip > toggle > avatar > row > panel > outside.
+        Assert.Equal(NotifyPanelHit.Target.Row, ResolveRows(new(650f, 100f)));
+        Assert.Equal(NotifyPanelHit.Target.Avatar, ResolveRows(MidAvatar));
+        Assert.Equal(NotifyPanelHit.Target.Toggle, ResolveRows(MidToggle));
+    }
+
+    [Fact]
+    public void The_row_routing_composes_through_the_header_route_to_the_same_target()
+    {
+        var mins = new[] { Row0Min, Row1Min };
+        var maxs = new[] { Row0Max, Row1Max };
+        var target = HeaderClickRouting.Resolve(
+            panelOpen: true, panelVisible: true, hasPanelRect: true,
+            new(650f, 100f), ChipMin, ChipMax, hasChip: true, PanelMin, PanelMax,
+            slots: Array.Empty<AppHeader.Slot>(), visibleCount: 0,
+            hasToggleRect: true, ToggleMin, ToggleMax,
+            hasAvatarRect: true, AvMin, AvMax, mins, maxs);
+        Assert.Equal(HeaderClickRouting.Target.Row, target);
+        Assert.True(HeaderClickRouting.SwallowsClick(target));
+        Assert.Equal(1, HeaderClickRouting.ResolveRow(target, new(650f, 150f), mins, maxs));
+        Assert.Equal(-1, HeaderClickRouting.ResolveRow(HeaderClickRouting.Target.Panel, new(650f, 100f), mins, maxs));
+    }
+
     [Fact]
     public void The_toggle_pill_geometry_sits_inside_the_panel_header()
     {

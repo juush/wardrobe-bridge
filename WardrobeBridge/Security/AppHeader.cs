@@ -492,6 +492,9 @@ public static class HeaderClickRouting
         /// <summary>The open panel's profile-picture bubble: swallowed like the panel, the
         /// click opens the user's own profile card, the panel stays open.</summary>
         Avatar,
+        /// <summary>A notification row in the panel: swallowed like the panel, the row's own
+        /// action fires (<see cref="ResolveRow"/> names the index), the panel stays open.</summary>
+        Row,
         /// <summary>Anywhere else while the panel is open: dismisses the panel only.</summary>
         Outside,
         /// <summary>A header action (the bar's own): <see cref="ResolveAction"/> names it.</summary>
@@ -546,6 +549,7 @@ public static class HeaderClickRouting
                 NotifyPanelHit.Target.Panel => Target.Panel,
                 NotifyPanelHit.Target.Toggle => Target.Toggle,
                 NotifyPanelHit.Target.Avatar => Target.Avatar,
+                NotifyPanelHit.Target.Row => Target.Row,
                 _ => Target.Outside,
             };
 
@@ -556,30 +560,39 @@ public static class HeaderClickRouting
     }
 
     /// <summary>
-    /// The same composition WITH the open panel's profile-picture bubble rect (top-right): a
-    /// click on it is <see cref="Target.Avatar"/> — swallowed (nothing underneath reacts) and
-    /// the panel stays open; the bar opens the user's own profile card instead.
+    /// The same composition WITH the open panel's profile-picture bubble rect (top-right) and
+    /// the notification rows' rects: a click on the bubble is <see cref="Target.Avatar"/> (the
+    /// bar opens the user's own profile card); a click on a row is <see cref="Target.Row"/>
+    /// (<see cref="ResolveRow"/> names the index, the bar fires that row's action). Both are
+    /// swallowed and leave the panel open. Rect-alignment note: mins[i]/maxs[i] must be row i's
+    /// rect (newest first, as laid out).
     /// </summary>
     public static Target Resolve(bool panelOpen, bool panelVisible, bool hasPanelRect,
         Vector2 mouse, Vector2 chipMin, Vector2 chipMax, bool hasChip,
         Vector2 panelMin, Vector2 panelMax,
         IReadOnlyList<AppHeader.Slot> slots, int visibleCount,
         bool hasToggleRect, Vector2 toggleMin, Vector2 toggleMax,
-        bool hasAvatarRect, Vector2 avatarMin, Vector2 avatarMax)
-        => ResolveCore(panelOpen, panelVisible, hasPanelRect, mouse, chipMin, chipMax, hasChip,
+        bool hasAvatarRect, Vector2 avatarMin, Vector2 avatarMax,
+        IReadOnlyList<Vector2>? rowMins = null, IReadOnlyList<Vector2>? rowMaxs = null)
+    {
+        var hasRows = rowMins is { Count: > 0 } && rowMaxs is { Count: > 0 };
+        return ResolveCore(panelOpen, panelVisible, hasPanelRect, mouse, chipMin, chipMax, hasChip,
             panelMin, panelMax, slots, visibleCount, hasToggleRect, toggleMin, toggleMax,
-            hasAvatarRect, avatarMin, avatarMax);
+            hasAvatarRect, avatarMin, avatarMax, hasRows, rowMins, rowMaxs);
+    }
 
     private static Target ResolveCore(bool panelOpen, bool panelVisible, bool hasPanelRect,
         Vector2 mouse, Vector2 chipMin, Vector2 chipMax, bool hasChip,
         Vector2 panelMin, Vector2 panelMax,
         IReadOnlyList<AppHeader.Slot> slots, int visibleCount,
         bool hasToggleRect, Vector2 toggleMin, Vector2 toggleMax,
-        bool hasAvatarRect, Vector2 avatarMin, Vector2 avatarMax)
+        bool hasAvatarRect, Vector2 avatarMin, Vector2 avatarMax,
+        bool hasRows, IReadOnlyList<Vector2>? rowMins, IReadOnlyList<Vector2>? rowMaxs)
     {
         var panelTarget = NotifyPanelHit.Resolve(panelOpen, panelVisible, hasPanelRect,
             mouse, chipMin, chipMax, hasChip, panelMin, panelMax,
-            hasToggleRect, toggleMin, toggleMax, hasAvatarRect, avatarMin, avatarMax);
+            hasToggleRect, toggleMin, toggleMax, hasAvatarRect, avatarMin, avatarMax,
+            rowMins, rowMaxs);
         if (panelTarget != NotifyPanelHit.Target.Underneath)
             return panelTarget switch
             {
@@ -587,6 +600,7 @@ public static class HeaderClickRouting
                 NotifyPanelHit.Target.Panel => Target.Panel,
                 NotifyPanelHit.Target.Toggle => Target.Toggle,
                 NotifyPanelHit.Target.Avatar => Target.Avatar,
+                NotifyPanelHit.Target.Row => Target.Row,
                 _ => Target.Outside,
             };
 
@@ -595,6 +609,18 @@ public static class HeaderClickRouting
 
         return Target.Underneath;
     }
+
+    /// <summary>
+    /// The notification row a click lands on when the target is <see cref="Target.Row"/>: the
+    /// row index into the rect lists the press was resolved against (newest first), or -1 when
+    /// the target is not a row. Beside <see cref="Resolve"/> so the press frame already knows
+    /// what it owns — the release frame fires the same index.
+    /// </summary>
+    public static int ResolveRow(Target target, Vector2 mouse,
+        IReadOnlyList<Vector2>? rowMins, IReadOnlyList<Vector2>? rowMaxs)
+        => target == Target.Row && rowMins is { Count: > 0 } && rowMaxs is { Count: > 0 }
+            ? NotifyPanelHit.RowIndex(mouse, rowMins, rowMaxs)
+            : -1;
 
     /// <summary>
     /// The action a click lands on when the target is <see cref="Target.Action"/>: the slot id
@@ -614,7 +640,8 @@ public static class HeaderClickRouting
     /// got. A switch click is the bar's own (like a header action) yet swallowed — nothing
     /// underneath reacts and the panel stays open.
     /// </summary>
-    public static bool SwallowsClick(Target target) => target is Target.Panel or Target.Toggle or Target.Avatar;
+    public static bool SwallowsClick(Target target)
+        => target is Target.Panel or Target.Toggle or Target.Avatar or Target.Row;
 
     /// <summary>True when the click dismisses the open panel: the panel itself only. The
     /// switch (Toggle) fires and keeps the panel open.</summary>
