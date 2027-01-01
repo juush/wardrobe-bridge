@@ -19,6 +19,13 @@ public static class OgParser
     /// <summary>Cap on the og:title length (the chip is single-line anyway).</summary>
     public const int MaxTitleChars = 120;
 
+    /// <summary>How far into the page <see cref="Parse"/> looks for meta tags (characters). OG
+    /// tags live in the document head, which on every allowed marketplace sits well within the
+    /// first few kilobytes; scanning to the document end on a hostile page of endless unterminated
+    /// "&lt;meta" runs is quadratic (audit F-13). 16k chars is ~10x generous and bounds the regex
+    /// work to a fraction of the 256 KiB page cap.</summary>
+    public const int ScanLimit = 16 * 1024;
+
     /// <summary>A &lt;meta&gt; tag: attributes in either order, single or double quotes, optional
     /// trailing slash. Tolerant: stops at the next '&gt;' (no nested quotes support needed
     /// beyond the quoted content). Case-insensitive.</summary>
@@ -43,6 +50,8 @@ public static class OgParser
         string? image = null;
         foreach (Match tag in MetaTag.Matches(html))
         {
+            if (tag.Index >= ScanLimit)
+                break;
             var text = tag.Value;
             var prop = FirstGroup(PropertyAttr.Match(text));
             if (prop.Length == 0)

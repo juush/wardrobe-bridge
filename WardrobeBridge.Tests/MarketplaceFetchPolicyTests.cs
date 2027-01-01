@@ -131,6 +131,16 @@ public class OgParserTests
         Assert.Equal(new OgParser.OgMeta(null, null), OgParser.Parse(null));
     }
 
+    /// Bounded scan (audit F-13): a page stuffed with unterminated "&lt;meta" runs must not
+    /// drive quadratic regex work — matches are only considered within the head scan limit.
+    [Fact]
+    public void Parse_scans_only_within_the_head_limit()
+    {
+        var hostile = new string('<', 300_000);
+        var timed = OgParser.Parse(hostile + "<meta property=\"og:title\" content=\"Too Far\">");
+        Assert.Null(timed.Title);
+    }
+
     [Fact]
     public void Title_is_capped_at_120_chars_with_an_ellipsis()
     {
