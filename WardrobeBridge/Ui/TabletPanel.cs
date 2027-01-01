@@ -190,7 +190,11 @@ public sealed class TabletPanel : IUiPanel
 
     public void Draw()
     {
-        if (RadioStateMachine.IsActive(_radio?.State ?? RadioState.Idle)) _radio?.Stop();
+        // NOTE: the radio is deliberately not touched here. Playback belongs to the service, not
+        // to the tablet's visibility: it keeps playing while the tablet is closed or minimised
+        // into the mini phone, and stops only through the Settings switch (ApplyRadioGate) or
+        // plugin teardown (DisposeRadio). A stop tied to Draw() would kill the stream on the
+        // frame after Play was pressed.
         if (!_config.MessagingEnabled)
             ApplyMessagingGate();
         if (!_config.RadioEnabled)
