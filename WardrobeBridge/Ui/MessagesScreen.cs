@@ -501,17 +501,19 @@ internal sealed class MessagesScreen
 
         // Header row: the "Messages" title pill and the "+" new-message pill are GONE — the
         // status bar's header strip carries the app name and the "+" now (the app must not
-        // duplicate them inside its card). The band's height is kept as a small spacer so the
-        // list's first row keeps its old breathing room; the friend picker still anchors to
-        // the (invisible) top-right corner where the "+" used to sit.
-        var headerH = ImGui.GetFrameHeight() * PillShrink(scale);
-        var pillW = headerH + 8f * scale;
+        // duplicate them inside its card). The old header band's height is NOT kept as a
+        // spacer (user: "slim that gap at the top to match the gap at the bottom"): leaving it
+        // in put the first row noticeably farther from the card's top than the bottom padding
+        // below the last row. The list now starts at the content top, so the child's own
+        // WindowPadding is the WHOLE top gap — the same padding that shows below the last
+        // row. The friend picker still anchors to the top-right corner where the "+" used to sit.
+        var pillW = ImGui.GetFrameHeight() * PillShrink(scale) + 8f * scale;
         var pillP = new Vector2(x + size.X - pillW - 2f * scale, y);
         var pillClicked = false; // the "+" lives in the status bar; the picker opens from there
 
-        // The list always starts right under the header and keeps its full height: the friend
-        // dropdown is a pure overlay drawn after the rows, so opening it never shifts the list.
-        var listY = y + headerH + 4f * scale;
+        // The list starts at the content top and keeps its full height: the friend dropdown is
+        // a pure overlay drawn after the rows, so opening it never shifts the list.
+        var listY = y;
         var listH = MathF.Max(20f, pos.Y + size.Y - listY);
         ImGui.SetCursorScreenPos(new Vector2(x, listY));
         ImGui.PushStyleColor(ImGuiCol.ChildBg, TabletChrome.GuiColor(TabletChrome.WithAlpha(TabletChrome.Surface, 0f)));
