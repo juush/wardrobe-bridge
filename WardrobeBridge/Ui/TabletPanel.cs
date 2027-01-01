@@ -638,8 +638,10 @@ public sealed class TabletPanel : IUiPanel
                         from = new Vector2((winMin.X + winMax.X) * 0.5f, (winMin.Y + winMax.Y) * 0.5f);
                         _appOpenFrom = from;
                     }
-                    // Interpolate the window rect between the tile's centre (tiny) and the full window.
-                    var s = 0.15f + 0.85f * easedOpen;
+                    // Interpolate the window rect between the icon's centre (tiny) and the full
+                    // window; the start is a near-point so the zoom reads as growing out of the
+                    // clicked icon itself.
+                    var s = 0.04f + 0.96f * easedOpen;
                     var cx = from.X + ((winMin.X + winMax.X) * 0.5f - from.X) * easedOpen;
                     var cy = from.Y + ((winMin.Y + winMax.Y) * 0.5f - from.Y) * easedOpen;
                     var w2 = (winMax.X - winMin.X) * 0.5f * s;
@@ -1369,8 +1371,9 @@ public sealed class TabletPanel : IUiPanel
             // A click (press+release without moving to another cell) opens the app.
             if (released && !app.DragMoved)
             {
-                // Remember the tile's centre so the app window can zoom out of it.
-                _appOpenFrom = p + new Vector2(tileW, tileH) * 0.5f;
+                // Remember the icon's centre so the app window can zoom out of it (not the
+                // whole tile's centre — the icon is what the eye is on when clicking).
+                _appOpenFrom = ip + new Vector2(iconS, iconS) * 0.5f;
                 OpenApp(app.Id);
             }
         }
