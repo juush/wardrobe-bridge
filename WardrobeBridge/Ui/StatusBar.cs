@@ -353,29 +353,48 @@ internal sealed class StatusBar
         // card backdrop dismiss). The flag is re-latched on every left-click frame (the press
         // frame sets it and the release frame keeps/sets it again, because the release frame's
         // IsMouseClicked is what the shell's handlers check); a frame with no click clears it.
+        //
+        // HEADER PILLS: ImGui's InvisibleButton reports a click on the RELEASE frame (its
+        // default PressedOnClickRelease) while IsMouseClicked is true only on the PRESS frame —
+        // the two never coincide in one frame. The routing decision is therefore taken at the
+        // PRESS (Resolve/ResolveAction via HeaderClickRouting) and REMEMBERED; the action fires
+        // when the widget reports its completed click on the release frame, and only if the
+        // press owned that same action (HeaderClickRouting.FiresOnRelease — a press while the
+        // notifications panel is open dismissed the panel and must NOT fire). Previously the
+        // fire lived inside the IsMouseClicked branch and required headerHitId from the same
+        // frame: nothing ever fired ("none of the status bar buttons do anything").
         if (ImGui.IsMouseClicked(ImGuiMouseButton.Left))
         {
             notify.ClicksSwallowedThisFrame = HeaderClickRouting.SwallowsClick(clickTarget);
+            _headerPressTarget = clickTarget;
+            _headerPressId = HeaderClickRouting.ResolveAction(clickTarget, headerSlots, headerVisible, mousePos);
             if (clickTarget == HeaderClickRouting.Target.Panel)
                 notify.BubbleOpen = false; // swallowed + dismisses the panel
             else if (clickTarget == HeaderClickRouting.Target.Outside)
                 notify.BubbleOpen = false; // the panel's dismiss-on-outside-click, unchanged
-            else if (clickTarget == HeaderClickRouting.Target.Action && headerHitId is not null)
-            {
-                // The action the widget reported owns the click: fire it when enabled. The
-                // widget is the same rect the routing hit-tested, so a click on a disabled
-                // action is a no-op that still holds its zone (nothing falls through).
-                var action = FindHeaderAction(headerSlots, headerHitId);
-                if (action is { Enabled: true })
-                    action.Invoked?.Invoke();
-            }
             // Target.Chip: the chip's own InvisibleButton already toggled BubbleOpen above.
+            // Target.Action: armed — fired below when the pill reports the click completes.
         }
         else if (ImGui.IsMouseDown(ImGuiMouseButton.Left) && !HeaderClickRouting.SwallowsClick(clickTarget))
         {
             // A held button that is not on the panel (the next reader is a handler later this
             // frame): never left claiming the swallow.
             notify.ClicksSwallowedThisFrame = false;
+        }
+        // The widget's completed click (release frame): fire when the press was this action's.
+        if (headerHitId is not null
+            && HeaderClickRouting.FiresOnRelease(_headerPressTarget, _headerPressId, headerHitId))
+        {
+            var action = FindHeaderAction(headerSlots, headerHitId);
+            if (action is { Enabled: true })
+                action.Invoked?.Invoke();
+        }
+        // Consume the press once the button is up (or the press was a fast click that also
+        // released this frame), so a later stray release can never fire a stale action.
+        if (!ImGui.IsMouseDown(ImGuiMouseButton.Left) || ImGui.IsMouseReleased(ImGuiMouseButton.Left))
+        {
+            _headerPressTarget = HeaderClickRouting.Target.Underneath;
+            _headerPressId = null;
         }
 
         // One-shot header requests: the app's provider may ask for an action to fire this frame
@@ -416,6 +435,12 @@ internal sealed class StatusBar
         => enabled && tone == AppHeader.ActionTone.Emphasised
             ? TabletChrome.Accent
             : TabletChrome.OutlineFor().Stroke;
+
+    /// <summary>The press-frame routing decision for the header pills (see Draw): ImGui reports
+    /// the click on release, so the press's target + action id are latched here and consumed by
+    /// <see cref="HeaderClickRouting.FiresOnRelease"/> when the widget reports the click.</summary>
+    private HeaderClickRouting.Target _headerPressTarget = HeaderClickRouting.Target.Underneath;
+    private string? _headerPressId;
 
     /// <summary>The action for a fired header widget id, or null (slots are in resolved order).</summary>
     private static AppHeader.AppHeaderAction? FindHeaderAction(IReadOnlyList<AppHeader.Slot> slots, string id)

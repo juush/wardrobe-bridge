@@ -587,6 +587,35 @@ public class AppHeaderTests
     }
 
     [Fact]
+    public void A_header_click_fires_on_the_release_only_when_the_press_owned_the_same_action()
+    {
+        // ImGui's InvisibleButton reports the click on the RELEASE frame while IsMouseClicked is
+        // true only on the PRESS frame; the shell latches the press's decision and fires when
+        // the widget completes. These are the exact cases the shell feeds it.
+        // 1. Press on "pop-out" with no panel open, the same pill completes the click -> fires.
+        Assert.True(HeaderClickRouting.FiresOnRelease(
+            HeaderClickRouting.Target.Action, "pop-out", "pop-out"));
+        // 2. Press on "pop-out" but a DIFFERENT pill completes the click -> no fire.
+        Assert.False(HeaderClickRouting.FiresOnRelease(
+            HeaderClickRouting.Target.Action, "pop-out", "new-message"));
+        // 3. Press while the notifications panel was open (head press was Outside) -> no fire,
+        //    even though the release lands on the pill (the panel dismissal owns the click).
+        Assert.False(HeaderClickRouting.FiresOnRelease(
+            HeaderClickRouting.Target.Outside, null, "pop-out"));
+        // 4. Press off the strip (Underneath) -> never fires.
+        Assert.False(HeaderClickRouting.FiresOnRelease(
+            HeaderClickRouting.Target.Underneath, null, "pop-out"));
+        // 5. A release with no widget id (nothing completed) -> no fire.
+        Assert.False(HeaderClickRouting.FiresOnRelease(
+            HeaderClickRouting.Target.Action, "pop-out", null));
+        // 6. The end-to-end shape: resolve at the press, latch the id, the pill reports on release.
+        var slots = SlotsFor(AppHeader.Resolve(Pilot()));
+        var pressTarget = Route(slots[2].Centre, slots, slots.Count);
+        var pressId = HeaderClickRouting.ResolveAction(pressTarget, slots, slots.Count, slots[2].Centre);
+        Assert.True(HeaderClickRouting.FiresOnRelease(pressTarget, pressId, "pop-out"));
+    }
+
+    [Fact]
     public void A_click_off_the_strip_and_chip_stays_underneath()
     {
         var slots = SlotsFor(AppHeader.Resolve(Pilot()));

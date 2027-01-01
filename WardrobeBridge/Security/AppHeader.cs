@@ -547,4 +547,19 @@ public static class HeaderClickRouting
     /// is open keeps its old click-through the app has always got.
     /// </summary>
     public static bool SwallowsClick(Target target) => target == Target.Panel;
+
+    /// <summary>
+    /// Whether a completed click on a header widget fires its action. ImGui reports a button
+    /// click (InvisibleButton's default press-on-click-release) on the RELEASE frame, while
+    /// <see cref="Resolve"/> is evaluated on the PRESS frame (IsMouseClicked) — the two live in
+    /// different frames, so the shell remembers the press's decision and this decides the fire.
+    /// Fire only when the PRESS owned an action (<see cref="Target.Action"/>, id from
+    /// <see cref="ResolveAction"/>) and the widget that completed the click is that same
+    /// action — a press while the notifications panel was open dismissed the panel
+    /// (<see cref="Target.Outside"/>) and must NOT fire, even if the release lands on the pill.
+    /// </summary>
+    public static bool FiresOnRelease(Target pressTarget, string? pressActionId, string? releasedActionId)
+        => pressTarget == Target.Action
+           && !string.IsNullOrEmpty(pressActionId)
+           && string.Equals(pressActionId, releasedActionId, StringComparison.Ordinal);
 }
