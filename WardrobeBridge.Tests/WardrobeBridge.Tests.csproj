@@ -123,6 +123,8 @@
     <Compile Include="../WardrobeBridge/Security/AppTileIcon.cs" Link="AppTileIcon.cs" />
     <!-- Notifications side-panel uniform-row layout rules: wrap + clamp. Pure. -->
     <Compile Include="../WardrobeBridge/Security/NotifyRows.cs" Link="NotifyRows.cs" />
+    <!-- Phone chat top-right peer label: text + world-first truncation + alignment. Pure. -->
+    <Compile Include="../WardrobeBridge/Security/PhonePeerLabel.cs" Link="PhonePeerLabel.cs" />
   </ItemGroup>
 
 </Project>

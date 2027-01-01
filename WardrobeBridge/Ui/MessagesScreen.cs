@@ -1182,16 +1182,38 @@ internal sealed class MessagesScreen
         // the name and name@world text") — and the row was only ever there for those texts, so
         // the band's height is reclaimed too: the chat starts clean at the top (headerH = 0,
         // DrawChatView drops its reserved band and the message area gains that height).
-        // The phone keeps the row (the tiny screen needs the name).
+        // The phone keeps the row (the tiny screen needs the name), with the peer key as a
+        // smaller muted annotation at the TOP RIGHT of the message window (Security/PhonePeerLabel
+        // owns the text/truncation rules): the name line stays left, the Name@World label reads
+        // as a header annotation level with it instead of sharing its line.
         var showTitleRow = TabletPanel.NarrowLayout;
         var headerH = showTitleRow ? ImGui.GetFrameHeight() * PillShrink(scale) : 0f;
         if (showTitleRow)
         {
             var name = conv is null || string.IsNullOrWhiteSpace(conv.Name) ? MessengerService.NameOnly(peer) : conv.Name;
             dl.AddText(new Vector2(pos.X + 4f * scale, pos.Y + 2f * scale), TabletChrome.GuiColor(TabletChrome.Text), name);
-            var peerText = $"{peer}";
-            dl.AddText(new Vector2(pos.X + 4f * scale + ImGui.CalcTextSize(name).X + 8f * scale, pos.Y + 2f * scale),
-                TabletChrome.GuiColor(TabletChrome.Muted), peerText);
+            var peerLabel = PhonePeerLabel.Text(peer);
+            if (peerLabel.Length > 0)
+            {
+                // Smaller than the name (half the scale, the header-pill font ratio), muted.
+                // Same measure trick as DrawHeaderPill: CalcTextSize at the base size, scaled.
+                var s = PillShrink(scale);
+                var labelFontSize = ImGui.GetFontSize() * s;
+                var labelLineH = ImGui.GetTextLineHeight() * s;
+                float Measure(string w) => ImGui.CalcTextSize(w).X * s;
+                var nameRight = pos.X + 4f * scale + ImGui.CalcTextSize(name).X + 6f * scale;
+                var bandRight = pos.X + size.X - 4f * scale;
+                // Fit against the room left of the band edge (after the name), then right-align:
+                // the label is an annotation, so the name always wins the header line.
+                var label = PhonePeerLabel.Fit(peerLabel, MathF.Max(0f, bandRight - nameRight), Measure);
+                if (label.Length > 0)
+                {
+                    var lx = PhonePeerLabel.X(bandRight, Measure(label), minX: nameRight);
+                    var ly = PhonePeerLabel.Y(pos.Y, headerH, labelLineH);
+                    dl.AddText(ImGui.GetFont(), labelFontSize, new Vector2(lx, ly),
+                        TabletChrome.GuiColor(TabletChrome.WithAlpha(TabletChrome.Muted, 0.85f)), label);
+                }
+            }
         }
 
         // That chat is floating in its own window: show a muted placeholder instead of the
