@@ -356,8 +356,8 @@ internal sealed class MessagesScreen
         // right. The chat bubble's left edge flows out of the selected conversation row like a
         // speech balloon rooted at that row. No fills — outlines only, over the wallpaper.
         // Phone shape: no side-by-side split. The list fills the whole screen until a
-        // conversation is opened, then the chat takes over full-screen with a "< Messages"
-        // back pill (phone navigation pattern); no speech-balloon edge.
+        // conversation is opened, then the chat takes over full-screen; back to the list is the
+        // status bar's "<" header action (no in-app pill); no speech-balloon edge.
         const float gapScale = 10f;                       // gap between the two bubbles
         // The app-window card: BeginAppContent hands us the card's padded inner rect, so the
         // card itself is AppPadding bigger on every side. The outlines hug the CARD edge (not
@@ -391,10 +391,10 @@ internal sealed class MessagesScreen
             }
 
             // Full-screen chat: drawn inside the plain outline above (the balloon edge needs a
-            // list to root at). Its chat view gets a top inset so the avatar row sits below the
-            // "< Messages" pill, which is painted last so it stays on top.
+            // list to root at). No in-app back pill: the status bar's "<" header action is the
+            // in-app back (MessagesScreen.CloseConversationOrBack), so the phone keeps no
+            // duplicated back-to-list pill of its own.
             DrawChatFull(full + new Vector2(inset), fullSize - new Vector2(inset * 2f), scale, _peer);
-            DrawPhoneBackPill(full, fullSize.X, scale);
             // Friend picker (status bar "+") over the phone chat: the list column (which hosts
             // the picker) is not drawn when the phone shows a full-screen chat, so the picker is
             // anchored to the top-right of the phone's content area here.
@@ -1097,46 +1097,12 @@ internal sealed class MessagesScreen
     }
 
     /// <summary>
-    /// Phone-mode back pill: floats over the chat's top-left ("&lt; Messages"). Shares its line
-    /// with the "Pop out" pill (top-right). Both pills are the same fixed height (scaled from
-    /// the shared font metrics) regardless of their label, so the pair reads as one uniform
-    /// row. Click clears the selected conversation; Pop out moves the chat into its own
-    /// floating window. Drawn after the chat so it stays on top; its height (plus margins) is
-    /// the top strip the chat's own header is pushed below.
-    /// </summary>
-    private void DrawPhoneBackPill(Vector2 chatPos, float chatW, float scale)
-    {
-        var h = ImGui.GetFrameHeight() * PillShrink(scale);
-        var dl = ImGui.GetWindowDrawList();
-        var backW = ImGui.CalcTextSize("< Messages").X * PillShrink(scale) + 10f * scale;
-        var p = new Vector2(chatPos.X + 10f * scale, chatPos.Y + 10f * scale);
-
-        // The phone's in-app "< Messages" pill stays (it clears the selected conversation — the
-        // way BACK TO THE LIST, distinct from the status bar's back-to-home). The "Pop out" pill
-        // is gone: the status bar's header strip carries pop out / pop in now.
-        ImGui.SetCursorScreenPos(p);
-        if (ImGui.InvisibleButton("##msgs-phone-back", new Vector2(backW, h)))
-        {
-            _peer = null;
-            return;
-        }
-        var backHovered = ImGui.IsItemHovered();
-        DrawHeaderPill(dl, p, backW, h, "< Messages", scale, backHovered, accent: false);
-    }
-
-    /// <summary>Vertical space the phone header pills occupy at the top of the full-screen chat
-    /// (their top margin + shrunk pill height + a small gap below). A pure inset on the chat's
-    /// own content: the header moves below the pills, list and composer lose the same height.</summary>
-    private static float PhoneBackInset(float scale)
-        => 10f * scale + ImGui.GetFrameHeight() * PillShrink(scale) + 6f * scale;
-
-    /// <summary>
-    /// Full-screen chat for the phone shape: the same header (name, peer, pop-out button) and
-    /// chat view the bubble draws, inset below the "&lt; Messages" back pill. The single outline
-    /// bubble is drawn by the caller.
+    /// Full-screen chat for the phone shape: the same chat view the bubble draws, with no top
+    /// inset for a back pill (there is none — the status bar's "&lt;" is the in-app back). The
+    /// single outline bubble is drawn by the caller.
     /// </summary>
     private void DrawChatFull(Vector2 pos, Vector2 size, float scale, string peer)
-        => DrawChat(pos + new Vector2(0f, PhoneBackInset(scale)), size - new Vector2(0f, PhoneBackInset(scale)), scale, peer);
+        => DrawChat(pos, size, scale, peer);
 
     /// <summary>
     /// Draws the open chat as a speech balloon whose left edge flows out of the selected
