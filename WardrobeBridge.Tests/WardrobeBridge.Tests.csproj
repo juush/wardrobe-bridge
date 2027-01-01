@@ -116,6 +116,7 @@
     <Compile Include="../WardrobeBridge/Security/SyncPairStore.cs" Link="SyncPairStore.cs" />
     <Compile Include="../WardrobeBridge/Security/OutfitManifest.cs" Link="OutfitManifest.cs" />
     <Compile Include="../WardrobeBridge/Security/SyncInbox.cs" Link="SyncInbox.cs" />
+    <Compile Include="../WardrobeBridge/Security/RowSlide.cs" Link="RowSlide.cs" />
     <Compile Include="../WardrobeBridge/Security/SyncMenu.cs" Link="SyncMenu.cs" />
     <Compile Include="../WardrobeBridge/Security/SyncPrompt.cs" Link="SyncPrompt.cs" />
   </ItemGroup>

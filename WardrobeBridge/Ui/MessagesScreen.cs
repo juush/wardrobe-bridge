@@ -149,8 +149,9 @@ internal sealed class MessagesScreen
     /// held). The close fires on RELEASE inside the ✕; geometry-resolved clicks have no ImGui
     /// item to own state, so this set is the press memory. Keyed by the per-row ID.</summary>
     private readonly HashSet<uint> _closePressed = new();
-    /// <summary>TEMP diagnostic: one-shot keys already logged (removed with the diagnostics).</summary>
-    private readonly HashSet<string> _diagLogged = new();
+    /// <summary>The ✕ slide-out animation (pure model in Security/RowSlide.cs): a clicked
+    /// conversation slides left and fades, then its row is removed.</summary>
+    private readonly RowSlide _rowSlide = new();
     /// <summary>One-frame latch: the picker was just opened, so its first draw forces a fresh
     /// friend-list read and does not treat the opening click as an outside click.</summary>
     private bool _friendPickerJustOpened;
@@ -822,6 +823,16 @@ internal sealed class MessagesScreen
         // the release is supposed to consume (the first implementation's click-vanishing
         // bug). Per-row stale cleanup below handles abandoned presses.
         var convs = _messenger!.Conversations.ToList();
+        // Slide-out dismissals: advance every running row; finished ones drop from the
+        // conversation list here (in-memory only — history stays on disk).
+        foreach (var gone in _rowSlide.Advance(Math.Clamp(ImGui.GetIO().DeltaTime, 0f, 0.1f)))
+        {
+            _messenger!.Remove(gone);
+            if (string.Equals(_peer, gone, StringComparison.OrdinalIgnoreCase))
+                _peer = null;
+        }
+        // Row count changed (slide finished): rebuild the list and skip drawing ghosts.
+        convs.RemoveAll(c => _rowSlide.IsDone(c.Peer));
         if (convs.Count == 0)
         {
             ImGui.PushStyleColor(ImGuiCol.Text, TabletChrome.GuiColor(TabletChrome.Muted));
@@ -877,7 +888,14 @@ internal sealed class MessagesScreen
 
         foreach (var c in convs)
         {
+            // Sliding rows draw shifted left with fading ink; their hit target shrinks with
+            // them (the row button still occupies the layout slot so the list never reflows
+            // mid-animation — the visual slide reads, the layout is stable until removal).
+            var (slideProg, slideOff, slideAlpha) = _rowSlide.StateOf(c.Peer, scale);
+            var sliding = slideProg > 0f;
             var p = ImGui.GetCursorScreenPos();
+            if (sliding)
+                p = new Vector2(p.X - slideOff, p.Y);
             ImGui.PushID(c.Peer);
             var hit = ImGui.InvisibleButton("##row", new Vector2(rowW, rowH));
             // Layout anchor: the hover close button below submits its OWN item (advancing the
@@ -891,8 +909,11 @@ internal sealed class MessagesScreen
             // Selected rows take the accent wash; popped-out ones (never selected at the same
             // time — popping deselects) get a neutral fill so the two states read distinctly.
             if (isActive || hovered || isPopped)
-                rowDl.AddRectFilled(p, p + new Vector2(rowW, rowH),
-                    TabletChrome.GuiColor(isActive ? TabletChrome.AccentDim : TabletChrome.RowHover), 14f * scale);
+            {
+                var fill = TabletChrome.GuiColor(isActive ? TabletChrome.AccentDim : TabletChrome.RowHover);
+                if (sliding) fill = TabletChrome.GuiColor(TabletChrome.WithAlpha(isActive ? TabletChrome.AccentDim : TabletChrome.RowHover, slideAlpha));
+                rowDl.AddRectFilled(p, p + new Vector2(rowW, rowH), fill, 14f * scale);
+            }
 
             // Record the selected row's on-screen centre so the chat bubble can root there.
             if (isActive)
@@ -953,20 +974,11 @@ internal sealed class MessagesScreen
             var pointerInRow = ConversationRowHit.PointerInRow(ptr, p, rowMax);
             var pointerInClose = ConversationRowHit.PointerInClose(ptr, closeRect.Min, closeRect.Max);
             var closeHoverNow = pointerInClose && pointerInRow;
-            // TEMP DIAGNOSTIC (remove once the ✕ lands): one log line when the pointer sits in
-            // the ✕ rect, telling us which half of the detection chain is live in game.
-            if (pointerInClose && !_diagLogged.Contains($"close|{c.Peer}"))
-            {
-                _diagLogged.Add($"close|{c.Peer}");
-                Plugin.Log.Info($"[xdiag] pointer in close rect of '{c.Peer}': pointerInRow={pointerInRow} " +
-                                $"mousePos=({ptr.X:F0},{ptr.Y:F0}) rect=({closeRect.Min.X:F0},{closeRect.Min.Y:F0})-({closeRect.Max.X:F0},{closeRect.Max.Y:F0})");
-            }
             // Track per-row press state so release fires only when the press began here.
             var pressId = ImGui.GetID("##convclose");
             if (closeHoverNow && ImGui.IsMouseDown(ImGuiMouseButton.Left))
             {
-                if (_closePressed.Add(pressId))
-                    Plugin.Log.Info($"[xdiag] press registered on '{c.Peer}'");
+                _ = _closePressed.Add(pressId);
             }
             var wasPressed = _closePressed.Contains(pressId);
             if (wasPressed && ImGui.IsMouseReleased(ImGuiMouseButton.Left))
@@ -974,13 +986,10 @@ internal sealed class MessagesScreen
                 _closePressed.Remove(pressId);
                 if (closeHoverNow)
                 {
-                    Plugin.Log.Info($"[xdiag] CLOSING '{c.Peer}'");
                     // History stays on disk and comes back when the user opens a chat with
-                    // this peer again. If the hidden chat is the one open in the tablet,
-                    // close that too so nothing dangles off-list.
-                    if (string.Equals(_peer, c.Peer, StringComparison.OrdinalIgnoreCase))
-                        _peer = null;
-                    _messenger!.Remove(c.Peer);
+                    // this peer again. The row SLIDES out first (RowSlide): the removal lands
+                    // when the animation finishes (or snaps under reduced motion).
+                    _rowSlide.Begin(c.Peer, ReducedMotionPolicy.Enabled);
                 }
             }
             else if (!closeHoverNow && !ImGui.IsMouseDown(ImGuiMouseButton.Left))
