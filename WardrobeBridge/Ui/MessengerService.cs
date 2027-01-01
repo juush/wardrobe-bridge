@@ -101,22 +101,20 @@ internal sealed class MessengerService
             return _conversations.TryGetValue(peer, out var c) ? c : null;
     }
 
-    /// <summary>Removes a conversation from memory AND deletes its persisted file (the list's
-    /// hover close button). False when the peer had no conversation. The popout must already be
-    /// closed for this peer (the UI closes it before calling) — a floating chat is a live view,
-    /// not storage.</summary>
+    /// <summary>Removes a conversation from the in-memory list (the list's hover close button).
+    /// The persisted FILE IS KEPT: closing hides the chat, it does not erase it — reopening a
+    /// chat with the same user (GetOrCreate) reloads the full history from disk. Only the
+    /// in-memory copy is dropped. False when the peer had no conversation in memory.</summary>
     public bool Remove(string peer)
     {
         lock (_gate)
-        {
-            if (!_conversations.Remove(peer))
-                return false;
-            try { _store.Delete(peer); } catch (Exception e) { _log.Warning(e, "Atelier: could not delete conversation file"); }
-            return true;
-        }
+            return _conversations.Remove(peer);
     }
 
-    /// <summary>Gets or creates the conversation for a peer key ("Name@World").</summary>
+    /// <summary>Gets or creates the conversation for a peer key ("Name@World"). Remembers a
+    /// previously CLOSED conversation: before creating a fresh one, a persisted history file on
+    /// disk is reloaded (closing a chat in the list hides it without erasing it — the history
+    /// comes straight back when the user opens the chat again).</summary>
     public Conversation GetOrCreate(string peer, string? displayName = null)
     {
         lock (_gate)
@@ -127,7 +125,17 @@ internal sealed class MessengerService
                     existing.Name = displayName!;
                 return existing;
             }
-            var conv = new Conversation { Peer = peer, Name = displayName ?? NameOnly(peer) };
+            var conv = _store.Load(peer);
+            if (conv is not null)
+            {
+                if (!string.IsNullOrWhiteSpace(displayName))
+                    conv.Name = displayName!;
+                else if (string.IsNullOrWhiteSpace(conv.Name))
+                    conv.Name = NameOnly(peer);
+                _conversations[peer] = conv;
+                return conv;
+            }
+            conv = new Conversation { Peer = peer, Name = displayName ?? NameOnly(peer) };
             _conversations[peer] = conv;
             return conv;
         }

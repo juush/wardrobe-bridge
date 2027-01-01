@@ -770,26 +770,26 @@ internal sealed class MessagesScreen
             else
             {
                 var last = c.Messages.Count == 0 ? "" : c.Messages[^1].Body;
-                if (last.Length > 20) last = last[..20] + "…";
+                if (last.Length > 12) last = last[..12] + "…";
                 last = last.Replace('\n', ' ');
                 rowDl.AddText(new Vector2(textX, p.Y + 28f * scale), TabletChrome.GuiColor(TabletChrome.Muted), last);
             }
 
-            // Hover close button, bottom-left of the row (hover-only): removes the conversation
-            // from the list AND its persisted file. InvisibleButton keeps the row's own click
-            // target clean; the ✕ ink is muted and brightens on hover.
+            // Hover close button, on the RIGHT side of the row (hover-only): removes the
+            // conversation from the LIST without deleting its persisted history (closing hides
+            // the chat; reopening the user reloads the file). InvisibleButton keeps the row's
+            // own click target clean; the ✕ ink is muted and brightens on hover.
             if (hovered)
             {
                 var closeD = 16f * scale;
-                var cMin = new Vector2(p.X + 8f * scale, p.Y + rowH - closeD - 6f * scale);
+                var cMin = new Vector2(p.X + rowW - closeD - 8f * scale, p.Y + (rowH - closeD) * 0.5f);
                 ImGui.SetCursorScreenPos(cMin);
                 ImGui.PushID("##close");
                 if (ImGui.InvisibleButton("##convclose", new Vector2(closeD, closeD)))
                 {
-                    // Popping out a conversation being closed would leave a dangling floating
-                    // window; close-in first via the existing pop-in path when needed.
-                    if (IsPoppedOut?.Invoke(c.Peer) == true)
-                        PopInRequested?.Invoke(c.Peer);
+                    // Just remove the row from the list — history stays on disk and comes back
+                    // when the user opens a chat with this peer again. If the hidden chat is the
+                    // one open in the tablet, close that too so nothing dangles off-list.
                     if (_peer == c.Peer)
                         _peer = null;
                     _messenger!.Remove(c.Peer);
