@@ -45,15 +45,57 @@ public class DeviceLayoutTests
     [Fact]
     public void Phone_launcher_columns_fit_the_narrow_screen_at_the_design_size()
     {
-        // Phone base is 342 wide (0.9 × the original 380); with the fixed 72-unit tiles that
-        // yields 3 columns at the design size (the old 380 base gave 4). Whatever the count,
-        // it must fit without overflow.
-        var content = Design*(342f - 2f * 16f); // screen width minus the bezel on each side
+        // Real phone content rect at the design size: 342 - 2 * 16 bezel - 10 content inset.
+        var content = Design * (342f - 2f * 16f) - 10f;
         var cols = DeviceLayout.GridCols(DeviceShapeKind.Phone, Design, content);
-        Assert.True(cols >= 3, $"phone launcher should keep at least 3 columns at design size, got {cols}");
+        Assert.Equal(4, cols); // the 4-column contract: tiles unchanged (72 * scale), tighter gap
         var tile = DeviceLayout.TileSize(DeviceShapeKind.Phone, Design);
         var gap = DeviceLayout.TileGap(DeviceShapeKind.Phone, Design);
         Assert.True(cols * tile.X + (cols - 1) * gap <= content + 0.01f);
+        // Tiles keep their original size: the 4-column fit comes from the gap, not smaller tiles.
+        Assert.Equal(new Vector2(72f, 84f) * Design, tile);
+    }
+
+    [Fact]
+    public void Phone_launcher_needs_4_columns_from_the_design_size_up()
+    {
+        // The grid must keep 4 columns from the 100% design size (1.3) upward so the layout does
+        // not change as the user grows the tablet; below design size 3 columns still fit.
+        var tile = DeviceLayout.TileSize(DeviceShapeKind.Phone, 1f);
+        var gap = DeviceLayout.TileGap(DeviceShapeKind.Phone, 1f);
+        Assert.Equal(new Vector2(72f, 84f), tile);
+        Assert.True(gap < 12f, "the phone gap is reduced from the old 12 units");
+        var min = 1.3f * 0.6f;
+        var max = 1.3f * 1.25f;
+        var scalesAtOrAboveDesign = new[] { Design, Design * 1.1f, Design * 1.25f };
+        foreach (var scale in scalesAtOrAboveDesign)
+        {
+            var content = scale * (342f - 2f * 16f) - 10f;
+            Assert.Equal(4, DeviceLayout.GridCols(DeviceShapeKind.Phone, scale, content));
+        }
+        foreach (var scale in new[] { min, Design })
+        {
+            var content = scale * (342f - 2f * 16f) - 10f;
+            Assert.True(DeviceLayout.GridCols(DeviceShapeKind.Phone, scale, content) >= 3,
+                $"phone grid keeps at least 3 columns at scale {scale}");
+        }
+        var contentMax = max * (342f - 2f * 16f) - 10f;
+        Assert.True(DeviceLayout.GridCols(DeviceShapeKind.Phone, max, contentMax) >= 3);
+    }
+
+    [Fact]
+    public void Phone_grid_has_6_rows_at_the_design_size()
+    {
+        // Content height = 612 - 2 * 16 bezel - 4 top inset - (4 bottom inset + 30 status bar).
+        var contentY = Design * 612f - 2f * 16f - 4f - (4f + 30f * Design);
+        var rows = DeviceLayout.GridRows(DeviceShapeKind.Phone, Design, contentY);
+        Assert.True(rows >= 6, $"phone grid should have at least 6 rows at the design size, got {rows}");
+        var tile = DeviceLayout.TileSize(DeviceShapeKind.Phone, Design);
+        Assert.Equal(new Vector2(72f, 84f) * Design, tile);
+        var gap = DeviceLayout.TileGap(DeviceShapeKind.Phone, Design);
+        var sixRows = 6f * tile.Y + 5f * gap;
+        Assert.True(sixRows <= contentY - 14f * Design + 0.01f,
+            $"six rows ({sixRows}) must fit the content height ({contentY}) below the 14-unit grid top offset");
     }
 
     [Fact]

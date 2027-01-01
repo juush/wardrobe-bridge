@@ -51,9 +51,15 @@ public static class DeviceLayout
             ? new Vector2(72f * scale, 84f * scale)
             : new Vector2(84f * scale, 96f * scale);
 
-    /// <summary>Gap between home-screen tiles.</summary>
+    /// <summary>Gap between home-screen tiles. The phone gap is tight (3.5 units vs the tablet's
+    /// 14) so four 72-wide tiles fit across the phone content rect while the tiles keep their
+    /// size: at the design size (1.3) the grid uses 4 * 93.6 + 3 * 4.55 = 388.05 of 402.6 content
+    /// width (the bare max gap is 7.23); at scale 1.0 the grid is 4 * 72 + 3 * 3.5 = 298.5 of 300
+    /// (the bare max gap there is 4.0, so 3.5 keeps a little float slack). The same gap lets six
+    /// 84-tall rows fit the phone height — 6 * 109.2 + 5 * 4.55 = 678.0 of 716.6 at design size,
+    /// plus the 14 * scale grid top offset (696.15 used of 716.6).</summary>
     public static float TileGap(DeviceShapeKind shape, float scale)
-        => (shape == DeviceShapeKind.Phone ? 12f : 14f) * scale;
+        => (shape == DeviceShapeKind.Phone ? 3.5f : 14f) * scale;
 
     /// <summary>Size of the square app icon inside a tile.</summary>
     public static float IconSize(DeviceShapeKind shape, float scale)
