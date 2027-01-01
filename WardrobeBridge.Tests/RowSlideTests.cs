@@ -67,10 +67,11 @@ public class RowSlideTests
         var s = new RowSlide();
         s.Begin("A@S", false);
         s.Begin("B@S", false);
-        s.Advance(10f); // way past the duration: both clamp to done, no infinite growth
+        var done = s.Advance(10f); // way past the duration: both clamp to done, no infinite growth
         // The finishing Advance itself reports them; a second call finds nothing pending.
-        var done = s.Advance(0.001f);
-        Assert.Empty(done);
+        Assert.Equal(new[] { "A@S", "B@S" }, done);
+        var followUp = s.Advance(0.001f);
+        Assert.Empty(followUp);
         Assert.Equal((0f, 0f, 1f), s.StateOf("A@S", 1f));
         Assert.Equal((0f, 0f, 1f), s.StateOf("B@S", 1f));
     }
