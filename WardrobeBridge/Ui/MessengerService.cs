@@ -139,7 +139,8 @@ internal sealed class MessengerService
     /// <summary>Gets or creates the conversation for a peer key ("Name@World"). Remembers a
     /// previously CLOSED conversation: before creating a fresh one, a persisted history file on
     /// disk is reloaded (closing a chat in the list hides it without erasing it — the history
-    /// comes straight back when the user opens the chat again).</summary>
+    /// comes straight back when the user opens the chat again). Reopening also CLEARS the
+    /// closed flag and saves it, so the chat is back on the list without waiting for a message.</summary>
     public Conversation GetOrCreate(string peer, string? displayName = null)
     {
         lock (_gate)
@@ -157,6 +158,14 @@ internal sealed class MessengerService
                     conv.Name = displayName!;
                 else if (string.IsNullOrWhiteSpace(conv.Name))
                     conv.Name = NameOnly(peer);
+                // Deliberately reopening a closed chat from the picker brings it back to the
+                // list — the user chose it, so it should not stay hidden waiting for activity.
+                if (conv.Closed)
+                {
+                    conv.Closed = false;
+                    lock (_saveGate)
+                        _store.Save(conv);
+                }
                 _conversations[peer] = conv;
                 return conv;
             }
