@@ -284,6 +284,9 @@ public sealed class HttpBridge : IDisposable
             handler = () => Task.FromResult(Unauthorized());
             return true;
         }
+        // Same heartbeat touch as the sync path: an admitted async request (Glamourer routes)
+        // also proves the app is alive.
+        AppHeartbeat.Touch();
 
         if (req.Method == "GET" && req.Path == "/glamourer/state")
         {
@@ -314,6 +317,9 @@ public sealed class HttpBridge : IDisposable
         // apart from a Host/Origin refusal and re-read the token file.
         if (_admissionStatus(req) == 401)
             return Unauthorized();
+        // Admitted request -> the desktop app is talking to us right now. The messenger reads
+        // this heartbeat so link chips render their waiting state when the app is away.
+        AppHeartbeat.Touch();
 
         if (req.Method == "GET" && req.Path == "/token")
             return new(200, new { token = _token ?? string.Empty });
@@ -427,6 +433,22 @@ public sealed class HttpBridge : IDisposable
             }
             catch { /* ignore malformed body */ }
             return new(200, new { ok = true });
+        }
+        // Messenger marketplace links clicked on the tablet -> the desktop app drains them,
+        // opens each in the built-in Browser and acks the ids it consumed. Same shape as the
+        // /kupo/pending pair: GET returns a COPY (polling never drains), POST /ack removes.
+        if (req.Method == "GET" && req.Path == "/links/pending")
+            return new(200, new { links = Ui.PendingLinks.Snapshot() });
+        if (req.Method == "POST" && req.Path == "/links/pending/ack")
+        {
+            try
+            {
+                var doc = JObject.Parse(req.Body ?? "{}");
+                var ids = (doc["ids"] as JArray)?.Select(t => t.ToString()).Where(s => s.Length > 0) ?? Enumerable.Empty<string>();
+                Ui.PendingLinks.Ack(ids);
+                return new(200, new { ok = true });
+            }
+            catch { return new(400, new { error = "Invalid JSON body." }); }
         }
         if (req.Method == "GET" && req.Path == "/outfits")
             return HandleOutfitsList();
