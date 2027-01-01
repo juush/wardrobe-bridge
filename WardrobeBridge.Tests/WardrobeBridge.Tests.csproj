@@ -65,6 +65,8 @@
     <Compile Include="../WardrobeBridge/Security/ChatFlow.cs" Link="ChatFlow.cs" />
     <!-- Tablet open/close zoom: eased rect lerp, content fade, reduced-motion snap. Pure. -->
     <Compile Include="../WardrobeBridge/Security/ZoomTransition.cs" Link="ZoomTransition.cs" />
+    <!-- Tablet draw-state precedence: full tablet vs zooming tablet vs mini device. Pure. -->
+    <Compile Include="../WardrobeBridge/Security/TabletDrawMode.cs" Link="TabletDrawMode.cs" />
     <!-- Home-feed tie-stable ordering: (createdAt desc, id desc) total key. Pure. -->
     <Compile Include="../WardrobeBridge/Security/FeedOrder.cs" Link="FeedOrder.cs" />
     <!-- Enabled-mod override summary: game-path category mapping + grouping. Pure. -->
