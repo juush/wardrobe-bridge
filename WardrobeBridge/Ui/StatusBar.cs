@@ -169,9 +169,10 @@ internal sealed class StatusBar
             }
         }
 
-        // Notifications speech bubble: fades in in place, clipped to the tablet screen. Drawn on
-        // the foreground draw list so it paints above child-window content (home icons, etc.),
-        // which the parent window's own draw list renders underneath.
+        // Notifications panel: SLIDES OUT from the RIGHT EDGE of the device screen (replaces the
+        // old speech bubble under the chip): eases its X from just off-screen to docked, spanning
+        // the full screen height and ~1/4 of the screen width. Drawn on the foreground draw list
+        // so it paints above child-window content; clipped to the device screen bounds.
         var target = NotificationsProvider.Instance.BubbleOpen ? 1f : 0f;
         var dt = ImGui.GetIO().DeltaTime;
         if (_bubbleT < target) _bubbleT = Math.Min(target, _bubbleT + dt / 0.38f);
@@ -180,99 +181,83 @@ internal sealed class StatusBar
         {
             var bubbleDl = ImGui.GetForegroundDrawList();
             if (hasBounds) bubbleDl.PushClipRect(boundsMin, boundsMax, true);
-            DrawNotificationsBubble(bubbleDl, chipMin, chipMax, width, scale, _bubbleT, boundsMin, boundsMax, hasBounds);
+            DrawNotificationsPanel(bubbleDl, chipMin, chipMax, width, scale, _bubbleT, boundsMin, boundsMax, hasBounds);
             if (hasBounds) bubbleDl.PopClipRect();
         }
 
-        // Clicking anywhere outside the open bubble dismisses it; the existing fade-out runs
+        // Clicking anywhere outside the open panel dismisses it; the existing slide-out runs
         // from BubbleOpen = false. The chip itself is excluded so its click still toggles.
         if (NotificationsProvider.Instance.BubbleOpen && ImGui.IsMouseClicked(ImGuiMouseButton.Left))
         {
             var mouse = ImGui.GetIO().MousePos;
             var inChip = haveChip && mouse.X >= chipMin.X && mouse.X <= chipMax.X && mouse.Y >= chipMin.Y && mouse.Y <= chipMax.Y;
-            var inBubble = (_bubbleT > 0.001f) && InBubble(mouse);
-            if (!inChip && !inBubble)
+            var inPanel = (_bubbleT > 0.001f) && InBubble(mouse);
+            if (!inChip && !inPanel)
                 NotificationsProvider.Instance.BubbleOpen = false;
         }
     }
 
     private float _bubbleT;
     private Vector2 _bubbleMin, _bubbleMax;
-    private Vector2 _bubbleTailMin, _bubbleTailMax;
 
-    /// <summary>True when the point lies on the bubble body or its tail.</summary>
+    /// <summary>True when the point lies on the panel (kept name; also used by the shell).</summary>
     private bool InBubble(Vector2 p)
     {
-        if (p.X >= _bubbleMin.X && p.X <= _bubbleMax.X && p.Y >= _bubbleMin.Y && p.Y <= _bubbleMax.Y)
-            return true;
-        return p.X >= _bubbleTailMin.X && p.X <= _bubbleTailMax.X && p.Y >= _bubbleTailMin.Y && p.Y <= _bubbleTailMax.Y;
+        return p.X >= _bubbleMin.X && p.X <= _bubbleMax.X && p.Y >= _bubbleMin.Y && p.Y <= _bubbleMax.Y;
     }
 
-    private void DrawNotificationsBubble(ImDrawListPtr dl, Vector2 chipMin, Vector2 chipMax, float width, float scale, float t, Vector2 boundsMin, Vector2 boundsMax, bool hasBounds)
+    private void DrawNotificationsPanel(ImDrawListPtr dl, Vector2 chipMin, Vector2 chipMax, float width, float scale, float t, Vector2 boundsMin, Vector2 boundsMax, bool hasBounds)
     {
         var eased = 1f - (1f - t) * (1f - t);
-        // Slow fade-in curve: the bubble only reaches full opacity near the end of the slide.
+        // Slow fade-in curve: the panel only reaches full opacity near the end of the slide.
         var alpha = t * t;
         var items = NotificationsProvider.Instance.Items;
 
-        // Fixed bubble size, measured so "user has commented on your status" always fits.
-        var sample = "user has commented on your status";
-        var bubbleW = MathF.Max(250f * scale, ImGui.CalcTextSize(sample).X + 28f * scale);
-        var rowH = 30f * scale;
-        var shown = Math.Min(4, items.Count);
-        var bubbleH = 4 * rowH + 12f * scale; // fixed height for 4 rows
-
-        // Resting position: tucked under the chip and inside the screen bounds.
-        var margin = 10f * scale;
-        var finalMaxX = chipMax.X;
-        var finalMinY = chipMax.Y + 10f * scale;
-        if (hasBounds)
-        {
-            finalMaxX = MathF.Min(finalMaxX, boundsMax.X - margin);
-            finalMinY = MathF.Min(finalMinY, boundsMax.Y - margin - bubbleH);
-        }
-        var finalMinX = finalMaxX - bubbleW;
-        if (hasBounds)
-            finalMinX = MathF.Max(finalMinX, boundsMin.X + margin);
-
-        var min = new Vector2(finalMinX, finalMinY);
-        var max = new Vector2(min.X + bubbleW, min.Y + bubbleH);
+        // Slide-out panel geometry: ~1/4 of the screen width, FULL screen height, docked to the
+        // screen's right edge. The X eases from just off the right edge to the docked position;
+        // Y is fixed. House rule: no behaviour changes beyond the requested redesign — the same
+        // notification rows render, same dismiss rules, same toggle.
+        var screenW = hasBounds ? boundsMax.X - boundsMin.X : width;
+        var screenH = hasBounds ? boundsMax.Y - boundsMin.Y : 300f * scale;
+        var panelW = MathF.Max(180f * scale, screenW * 0.25f);
+        var restMinX = boundsMax.X - panelW - 6f * scale;
+        var offMinX = boundsMax.X + 2f;
+        var minX = offMinX + (restMinX - offMinX) * eased;
+        var min = new Vector2(minX, boundsMin.Y);
+        var max = new Vector2(boundsMax.X, boundsMax.Y);
         _bubbleMin = min;
         _bubbleMax = max;
 
         var A = (uint)(int)Math.Clamp(alpha * 255f, 0f, 255f) << 24;
         uint Col(uint rgb) => (rgb & 0x00FFFFFFu) | A;
 
-        // Shadow, body.
+        // Panel body: rounded on the LEFT side only (right edge docks flush against the screen
+        // edge). No tail — the panel slides in from the edge instead of pointing at the chip.
         var bodyCol = Col(ImGui.ColorConvertFloat4ToU32(TabletChrome.Surface));
-        dl.AddRectFilled(min + new Vector2(0f, 3f * scale), max + new Vector2(0f, 3f * scale), Col(0x000000), 12f * scale);
-        dl.AddRectFilled(min, max, bodyCol, 12f * scale);
+        dl.AddRectFilled(min, max, bodyCol, 14f * scale, ImDrawFlags.RoundCornersLeft);
+        dl.AddRect(min, max, Col(ImGui.ColorConvertFloat4ToU32(TabletChrome.OutlineFor().Stroke)), 14f * scale, ImDrawFlags.RoundCornersLeft, 1.5f * scale);
 
-        // Speech-bubble tail pointing up at the chip.
-        var tailX = max.X - 18f * scale;
-        _bubbleTailMin = new Vector2(tailX - 7f * scale, min.Y - 8f * scale);
-        _bubbleTailMax = new Vector2(tailX + 7f * scale, min.Y);
-        var tail = new[]
-        {
-            new Vector2(tailX - 7f * scale, min.Y + 1f),
-            new Vector2(tailX, min.Y - 8f * scale),
-            new Vector2(tailX + 7f * scale, min.Y + 1f),
-        };
-        dl.AddTriangleFilled(tail[0], tail[1], tail[2], bodyCol);
-
+        // Header: small title so the panel reads as a menu, then the notification rows.
         var textCol = Col(ImGui.ColorConvertFloat4ToU32(TabletChrome.Text));
         var mutedCol = Col(ImGui.ColorConvertFloat4ToU32(TabletChrome.Muted));
-        var y = min.Y + 6f * scale;
+        var pad = 12f * scale;
+        var y = min.Y + 10f * scale;
+        dl.AddText(new Vector2(min.X + pad, y), mutedCol, "Notifications");
+        y += ImGui.GetTextLineHeight() + 8f * scale;
+
+        // Rows spaced comfortably across the panel's full height (fixed 4-row capacity as before).
+        var rowH = MathF.Max(30f * scale, (max.Y - y - 10f * scale) / 4f);
+        var shown = Math.Min(4, items.Count);
         if (shown == 0)
         {
-            dl.AddText(new Vector2(min.X + 12f * scale, y), mutedCol, "No notifications");
+            dl.AddText(new Vector2(min.X + pad, y), mutedCol, "No notifications");
             return;
         }
         for (var i = 0; i < shown; i++)
         {
             var n = items[i];
-            dl.AddText(new Vector2(min.X + 12f * scale, y), textCol, n.Actor);
-            dl.AddText(new Vector2(min.X + 12f * scale, y + 14f * scale), mutedCol, n.Text);
+            dl.AddText(new Vector2(min.X + pad, y), textCol, n.Actor);
+            dl.AddText(new Vector2(min.X + pad, y + 14f * scale), mutedCol, n.Text);
             y += rowH;
         }
     }
@@ -280,8 +265,8 @@ internal sealed class StatusBar
 
 /// <summary>
 /// Notifications chip: reflects the signed-in user's recent notifications pushed in from the app
-/// (list of 4 most recent). Clicking it toggles a speech-bubble panel that slides down from the
-/// chip and fades in.
+/// (list of 4 most recent). Clicking it toggles a panel that slides out from the screen's right
+/// edge (~1/4 screen width, full height) with an eased slide and fade.
 /// </summary>
 internal sealed class NotificationsProvider : IStatusProvider
 {
