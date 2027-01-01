@@ -236,14 +236,19 @@ internal static class TabletChrome
             // inset for screen-corner clearance, plus APP_WINDOW_MARGIN — the user wants a
             // visibly smaller card so its themed outline never hugs the screen edges.
             // VERTICAL CENTRING: the card used to hang from just under the status bar with a
-            // fixed 37px bottom gap (top-heavy). It now sits EXACTLY centred on the screen —
-            // the gap above the card equals the gap below it — while keeping the same card
-            // size, so app layouts don't reflow. The card height is unchanged (available space
-            // under the status bar minus the old 27+10 bottom allowances).
+            // fixed 37px bottom gap (top-heavy). The STATUS BAR keeps its FIXED home at the
+            // screen top (screenMin + ScreenContentInset — identical on the home screen, so the
+            // clock/notifications never move when apps open; TabletPanel now draws it there
+            // explicitly instead of deriving it from the card rect), and the card is centred
+            // EXACTLY in the remaining space: the gap between the bar and the card's top edge
+            // equals the gap between the card's bottom edge and the screen bottom. Card size
+            // unchanged, so app layouts don't reflow.
             float appMarginX = TabletPanel.NarrowLayout ? 7f : 10f;
-            var cardH = System.MathF.Max(50f, screenSize.Y - topInset - contentInset.Y - 27f - 10f);
-            var topGap = System.MathF.Max(0f, (screenSize.Y - cardH) * 0.5f);
-            contentPos = screenMin + new System.Numerics.Vector2(12f + appMarginX, topGap);
+            var barStripH = contentInset.Y + topInset;   // fixed bar strip: inset 4 + status bar height
+            var availH = System.MathF.Max(60f, screenSize.Y - barStripH);
+            var cardH = System.MathF.Max(50f, availH - 27f - 10f);
+            var sideGap = System.MathF.Max(0f, (availH - cardH) * 0.5f);
+            contentPos = screenMin + new System.Numerics.Vector2(12f + appMarginX, barStripH + sideGap);
             contentSize = new System.Numerics.Vector2(screenSize.X - 24f - 2f * appMarginX, cardH);
         }
         else
