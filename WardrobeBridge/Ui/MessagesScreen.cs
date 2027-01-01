@@ -149,6 +149,8 @@ internal sealed class MessagesScreen
     /// held). The close fires on RELEASE inside the ✕; geometry-resolved clicks have no ImGui
     /// item to own state, so this set is the press memory. Keyed by the per-row ID.</summary>
     private readonly HashSet<uint> _closePressed = new();
+    /// <summary>TEMP diagnostic: one-shot keys already logged (removed with the diagnostics).</summary>
+    private readonly HashSet<string> _diagLogged = new();
     /// <summary>One-frame latch: the picker was just opened, so its first draw forces a fresh
     /// friend-list read and does not treat the opening click as an outside click.</summary>
     private bool _friendPickerJustOpened;
@@ -951,16 +953,28 @@ internal sealed class MessagesScreen
             var pointerInRow = ConversationRowHit.PointerInRow(ptr, p, rowMax);
             var pointerInClose = ConversationRowHit.PointerInClose(ptr, closeRect.Min, closeRect.Max);
             var closeHoverNow = pointerInClose && pointerInRow;
+            // TEMP DIAGNOSTIC (remove once the ✕ lands): one log line when the pointer sits in
+            // the ✕ rect, telling us which half of the detection chain is live in game.
+            if (pointerInClose && !_diagLogged.Contains($"close|{c.Peer}"))
+            {
+                _diagLogged.Add($"close|{c.Peer}");
+                Plugin.Log.Info($"[xdiag] pointer in close rect of '{c.Peer}': pointerInRow={pointerInRow} " +
+                                $"mousePos=({ptr.X:F0},{ptr.Y:F0}) rect=({closeRect.Min.X:F0},{closeRect.Min.Y:F0})-({closeRect.Max.X:F0},{closeRect.Max.Y:F0})");
+            }
             // Track per-row press state so release fires only when the press began here.
             var pressId = ImGui.GetID("##convclose");
             if (closeHoverNow && ImGui.IsMouseDown(ImGuiMouseButton.Left))
-                _closePressed.Add(pressId);
+            {
+                if (_closePressed.Add(pressId))
+                    Plugin.Log.Info($"[xdiag] press registered on '{c.Peer}'");
+            }
             var wasPressed = _closePressed.Contains(pressId);
             if (wasPressed && ImGui.IsMouseReleased(ImGuiMouseButton.Left))
             {
                 _closePressed.Remove(pressId);
                 if (closeHoverNow)
                 {
+                    Plugin.Log.Info($"[xdiag] CLOSING '{c.Peer}'");
                     // History stays on disk and comes back when the user opens a chat with
                     // this peer again. If the hidden chat is the one open in the tablet,
                     // close that too so nothing dangles off-list.
