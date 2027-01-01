@@ -76,6 +76,8 @@
     <Compile Include="../WardrobeBridge/Security/NotifyPanelHit.cs" Link="NotifyPanelHit.cs" />
     <!-- Status bar app-header actions: per-app contract, slot layout + hit test, panel composing. Pure. -->
     <Compile Include="../WardrobeBridge/Security/AppHeader.cs" Link="AppHeader.cs" />
+    <!-- Tablet font picker policy: default Geist, Legacy fallback, precedence + toggle. Pure. -->
+    <Compile Include="../WardrobeBridge/Security/TabletFontPolicy.cs" Link="TabletFontPolicy.cs" />
     <!-- Messages pilot header provider: pure action-list decisions (in-app back, pop-out glyph). Pure. -->
     <Compile Include="../WardrobeBridge/Ui/MessagesHeaderProvider.cs" Link="MessagesHeaderProvider.cs" />
   </ItemGroup>

@@ -15,11 +15,6 @@ namespace WardrobeBridge.Ui;
 /// </summary>
 internal static class TabletFont
 {
-    // TEMP PREVIEW: user wants to see Geist Sans on the tablet — revert to null to restore app-synced fonts.
-    // When non-null, BOTH Request() and EnsureBaseFont() route to this family (weight 500),
-    // reusing the existing Google Fonts download/cache/atlas machinery and emoji merge untouched.
-    private const string? PreviewFamilyOverride = "Geist";
-
     private static readonly HttpClient Http = WardrobeBridge.Security.RemoteFetch.NewClient(TimeSpan.FromSeconds(20));
     private static readonly object Gate = new();
 
@@ -29,18 +24,54 @@ internal static class TabletFont
     private static string? _dir;
     private static bool _baseRequested;
 
-    /// <summary>The registered font, or null when neither the app-synced nor the startup base
-    /// font has been built yet (use Dalamud's default).</summary>
+    /// <summary>The user's Settings "Font" pick: a config value ("geist" / "legacy") or null for
+    /// the default (Geist). Resolved through Security/TabletFontPolicy.Decide; set at startup
+    /// (from the config) and whenever the Settings row changes it (SetUserFont).</summary>
+    private static string? _userPick;
+
+    /// <summary>The app-synced family + weight from the last tablet_font beacon, remembering what
+    /// the app wants so switching back to Legacy re-applies it without waiting for the next sync.</summary>
+    private static (string Family, int Weight)? _appSync;
+
+    /// <summary>The registered font, or null when neither the default nor the startup base font
+    /// has been built yet (use Dalamud's default).</summary>
     public static IFontHandle? Handle => _handle;
 
     public static string? Directory { set => _dir = value; }
 
-    /// <summary>Pushes the synced font for the tablet draw; dispose the result to pop it.
-    /// Returns null when no synced font is available (Dalamud's default font stays in use).</summary>
+    /// <summary>Pushes the current font for the tablet draw; dispose the result to pop it.
+    /// Returns null when no font is available (Dalamud's default font stays in use).</summary>
     public static IDisposable? Push()
     {
         var h = _handle;
         return h is not null && h.Available ? h.Push() : null;
+    }
+
+    /// <summary>The stored user pick (config value or null = default Geist).</summary>
+    public static string? UserPick
+    {
+        get => _userPick;
+        set => _userPick = value;
+    }
+
+    /// <summary>The Settings "Font" pick changed: store it, then apply immediately — Geist loads
+    /// the Geist face, Legacy restores the app-synced font (if the app synced one) or the
+    /// Dalamud-default base font. A failed download leaves the previous font in place.</summary>
+    public static void SetUserFont(Security.TabletFontChoice choice)
+    {
+        _userPick = Security.TabletFontPolicy.ToConfigValue(choice);
+        switch (choice)
+        {
+            case Security.TabletFontChoice.Geist:
+                _ = Task.Run(() => LoadAsync(GeistKey, Security.TabletFontPolicy.GeistFamily, Security.TabletFontPolicy.GeistWeight));
+                break;
+            case Security.TabletFontChoice.Legacy:
+                if (_appSync is { } a)
+                    _ = Task.Run(() => LoadAsync(KeyOf(a.Family, a.Weight), a.Family, a.Weight));
+                else
+                    _ = Task.Run(LoadBaseAsync);
+                break;
+        }
     }
 
     /// <summary>Called from the HTTP thread with the app's computed font family and weight.</summary>
@@ -53,25 +84,28 @@ internal static class TabletFont
         if (first.Length == 0)
             return;
         weight = Math.Clamp(weight <= 0 ? 500 : weight, 100, 900);
-        // TEMP PREVIEW: substitute the override family before keying/loading.
-        if (PreviewFamilyOverride is { } preview)
-            first = preview;
-        var key = $"{first}|{weight}";
-        lock (Gate)
+        _appSync = (first, weight);
+        switch (Security.TabletFontPolicy.Decide(_userPick, isAppSync: true, needsLegacyBase: false))
         {
-            if (_currentKey == key || _pendingKey == key)
-                return;
-            _pendingKey = key;
+            case Security.TabletFontSource.Geist:
+                // A user pick of Geist wins over the app's sync: load Geist (weight 500).
+                _ = Task.Run(() => LoadAsync(GeistKey, Security.TabletFontPolicy.GeistFamily, Security.TabletFontPolicy.GeistWeight));
+                break;
+            case Security.TabletFontSource.AppSync:
+                _ = Task.Run(() => LoadAsync(KeyOf(first, weight), first, weight));
+                break;
+            default:
+                break;
         }
-        _ = Task.Run(() => LoadAsync(key, first, weight));
     }
 
     /// <summary>
-    /// Called once at plugin startup: builds a base tablet font (Dalamud's default face + the
-    /// BMP emoji merge) so the tablet — and the messenger's emoji and shortcodes — render even
-    /// when the desktop app is not running and never syncs a font. Without this the tablet only
-    /// got a font after an app /notify, and until then fell back to Dalamud's default face, which
-    /// has no emoji glyphs: every emoji drew as a box. A synced app font replaces this handle.
+    /// Called once at plugin startup: builds a base tablet font so the tablet — and the
+    /// messenger's emoji and shortcodes — render even when the desktop app is not running and
+    /// never syncs a font. With the default Geist pick this is the Geist Sans face via the same
+    /// Google Fonts download/cache/atlas machinery (weight 500, emoji merge kept); with the
+    /// Legacy pick it is Dalamud's default face + the BMP emoji merge. A synced app font
+    /// replaces this handle (Legacy) — a Geist pick always wins over a sync.
     /// </summary>
     public static void EnsureBaseFont()
     {
@@ -81,29 +115,21 @@ internal static class TabletFont
                 return;
             _baseRequested = true;
         }
-        // TEMP PREVIEW: when the override is set, route the base font through LoadAsync for the
-        // override family (same download/cache/atlas/emoji machinery) instead of the default face.
-        if (PreviewFamilyOverride is { } preview)
+        switch (Security.TabletFontPolicy.Decide(_userPick, isAppSync: false, needsLegacyBase: true))
         {
-            const int previewWeight = 500;
-            var previewKey = $"{preview}|{previewWeight}";
-            bool skip;
-            lock (Gate)
-            {
-                if (_currentKey == previewKey || _pendingKey == previewKey)
-                    skip = true;
-                else
-                {
-                    _pendingKey = previewKey;
-                    skip = false;
-                }
-            }
-            if (!skip)
-                _ = Task.Run(() => LoadAsync(previewKey, preview, previewWeight));
-            return;
+            case Security.TabletFontSource.Geist:
+                _ = Task.Run(() => LoadAsync(GeistKey, Security.TabletFontPolicy.GeistFamily, Security.TabletFontPolicy.GeistWeight));
+                break;
+            case Security.TabletFontSource.BaseDefault:
+                _ = Task.Run(LoadBaseAsync);
+                break;
+            default:
+                break;
         }
-        _ = Task.Run(() => LoadBaseAsync());
     }
+
+    private static string GeistKey => KeyOf(Security.TabletFontPolicy.GeistFamily, Security.TabletFontPolicy.GeistWeight);
+    private static string KeyOf(string family, int weight) => $"{family}|{weight}";
 
     private static async Task LoadBaseAsync()
     {

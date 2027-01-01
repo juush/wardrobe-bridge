@@ -51,8 +51,12 @@ public sealed class Plugin : IDalamudPlugin
     {
         _configuration = PluginInterface.GetPluginConfig() as Configuration ?? new Configuration();
         Ui.TabletFont.Directory = PluginInterface.ConfigDirectory.FullName;
-        // Build a base tablet font (Dalamud's default face + BMP emoji merge) so the tablet and
-        // the messenger's emoji work before/without the desktop app syncing a font.
+        // The user's Settings "Font" pick (null = default Geist Sans) decides the tablet font;
+        // a pick wins over the app's font sync (Security/TabletFontPolicy.cs).
+        Ui.TabletFont.UserPick = _configuration.TabletFontFamily;
+        // Build a base tablet font so the tablet and the messenger's emoji work before/without
+        // the desktop app syncing a font: Geist Sans by default, Dalamud default + emoji merge
+        // when the user picked Legacy.
         Ui.TabletFont.EnsureBaseFont();
         ApplyDefaultWallpaper();
         Ui.AppTheme.Custom = Ui.AppTheme.FromHex(

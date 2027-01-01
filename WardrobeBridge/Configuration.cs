@@ -260,6 +260,13 @@ public sealed class Configuration : IPluginConfiguration
     /// 1.3 is the tablet's design size and is displayed as 100% in the settings slider.</summary>
     public float TabletSize { get; set; } = 1.3f;
 
+    /// <summary>The tablet/phone font the user picked in Settings: null/empty = the default Geist
+    /// Sans ("geist"), "legacy" = the pre-experiment behaviour (the desktop app's synced font,
+    /// else Dalamud's default face + emoji merge). Stored as a family name so more curated
+    /// choices can be added later without a migration. Read by TabletFont through
+    /// Security.TabletFontPolicy. A pick wins over the app's font sync.</summary>
+    public string? TabletFontFamily { get; set; }
+
     /// <summary>The plugin version whose "what's new" card the user has already seen (normalised
     /// assembly version, e.g. "0.1.58"); null/empty = never acknowledged yet. The card shows on
     /// the first load after an update and writes this on close, so a version only ever pops
