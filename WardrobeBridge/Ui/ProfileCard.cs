@@ -13,6 +13,14 @@ namespace WardrobeBridge.Ui;
 /// </summary>
 internal sealed class ProfileCard
 {
+    /// <summary>
+    /// Card-surface opacity for the liquid and glass card styles. Lifted to match KupoScreen's
+    /// modal recipe: the original card-level alphas (0.46 / 0.58) wash out over busy game
+    /// scenery, so the floating profile card reads like the Kupo post modal instead.
+    /// </summary>
+    private const float LiquidCardAlpha = 0.74f;
+    private const float GlassCardAlpha = 0.84f;
+
     private readonly System.Net.Http.HttpClient _http = WardrobeBridge.Security.RemoteFetch.NewClient(TimeSpan.FromSeconds(15));
     /// <summary>The card's avatar picture, downloaded once and cached by URL.</summary>
     private readonly RemoteImages _images;
@@ -105,14 +113,15 @@ internal sealed class ProfileCard
             var radius = 16f * scale;
 
             // Shadow + card surface + secondary border (app: bg-primary, border-secondary/50, rounded-2xl).
-            // With the theme's glass card style the card becomes a translucent pane; the liquid
-            // style adds the refractive sheen + rim highlights from the app's CSS.
+            // With the theme's glass card style the card is a translucent pane at GlassCardAlpha;
+            // the liquid style uses LiquidCardAlpha plus the refractive sheen + rim highlights
+            // from the app's CSS. Both alphas are lifted to KupoScreen's modal recipe for legibility.
             var theme = TabletChrome.Theme;
             wdl.AddRectFilled(cardMin + new Vector2(0f, 6f * scale), cardMax + new Vector2(0f, 6f * scale), 0x77000000u, radius);
             if (theme.IsLiquid)
             {
                 var surf = theme.Surface;
-                wdl.AddRectFilled(cardMin, cardMax, ImGui.ColorConvertFloat4ToU32(new Vector4(surf.X, surf.Y, surf.Z, 0.46f)), radius);
+                wdl.AddRectFilled(cardMin, cardMax, ImGui.ColorConvertFloat4ToU32(new Vector4(surf.X, surf.Y, surf.Z, LiquidCardAlpha)), radius);
                 // Subtle dark inner bottom edge and brightened refracting border (no top-left highlight).
                 wdl.AddRect(cardMin + new Vector2(1f, 1f), cardMax - new Vector2(1f, 1f), ImGui.ColorConvertFloat4ToU32(new Vector4(0f, 0f, 0f, 0.22f)), radius, ImDrawFlags.RoundCornersBottom, 1.5f * scale);
                 wdl.AddRect(cardMin, cardMax, ImGui.ColorConvertFloat4ToU32(new Vector4(1f, 1f, 1f, 0.18f)), radius, ImDrawFlags.RoundCornersAll, 1f);
@@ -120,7 +129,7 @@ internal sealed class ProfileCard
             else if (theme.IsGlass)
             {
                 var surf = theme.Surface;
-                wdl.AddRectFilled(cardMin, cardMax, ImGui.ColorConvertFloat4ToU32(new Vector4(surf.X, surf.Y, surf.Z, 0.58f)), radius);
+                wdl.AddRectFilled(cardMin, cardMax, ImGui.ColorConvertFloat4ToU32(new Vector4(surf.X, surf.Y, surf.Z, GlassCardAlpha)), radius);
                 wdl.AddRectFilledMultiColor(cardMin, cardMax,
                     ImGui.ColorConvertFloat4ToU32(new Vector4(1f, 1f, 1f, 0.12f)),
                     ImGui.ColorConvertFloat4ToU32(new Vector4(1f, 1f, 1f, 0.06f)),
