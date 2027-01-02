@@ -49,6 +49,15 @@ public static class AppHeader
         Close,
     }
 
+    /// <summary>Which anchor group an action belongs to (see <see cref="AppHeaderAction.Anchor"/>):
+    /// None = the classic left-to-right flow after the app-name pill.</summary>
+    public enum Anchor
+    {
+        None,
+        Left,
+        Right,
+    }
+
     /// <summary>
     /// The SEMANTIC tone of an action's glyph/label — never a colour. Apps express intent
     /// (normal, destructive, emphasised); the renderer maps each tone to a theme token at
@@ -112,14 +121,18 @@ public static class AppHeader
         /// app's font colour). Default <see cref="ActionTone.Normal"/>.</summary>
         public ActionTone Tone { get; init; } = ActionTone.Normal;
 
-        /// <summary>True when the action belongs to the strip's RIGHT-ANCHORED tail: the flow
-        /// side (<see cref="Layout"/>'s <c>rightLimitX</c> parameter) lays the anchored group
-        /// right-aligned to the strip's right limit instead of chaining it rightward after the
-        /// app-name pill. The anchored group keeps its relative order (Order-sorted) and ends
-        /// exactly at the limit — e.g. Messages anchors "Send mod" plus the sync/transfer pills
-        /// so they hug the bar's right edge beside the clock side instead of trailing off the
-        /// app-name pill with dead space to their right. Default false (the classic flow).</summary>
-        public bool AnchorRight { get; init; }
+        /// <summary>Which side of the strip the action is ANCHORED to instead of flowing after
+        /// the app-name pill. <see cref="Anchor.None"/> (default) is the classic flow.
+        /// <see cref="Anchor.Left"/>: laid out in <see cref="Layout"/>'s left-anchored group
+        /// (the <c>leftLimitX</c> parameter — the x just right of the bar's clock pill), which
+        /// STARTS exactly at that limit and grows rightward; the group keeps its relative order
+        /// (Order-sorted) and its end is clamped to at most the centre pill's left edge minus a
+        /// gap so anchored pills never overlap the app-name pill (or the home close capsule
+        /// when one exists). <see cref="Anchor.Right"/> mirrors it at the strip's right limit
+        /// (<c>rightLimitX</c>): the group ends exactly at the limit, clamped to stay right of
+        /// the flow cursor. E.g. Messages anchors "Send mod" plus the sync/transfer pills to
+        /// the LEFT so they sit right of the clock pill at the bar's left side.</summary>
+        public Anchor Anchor { get; init; } = Anchor.None;
 
         /// <summary>The single display string the renderer draws (glyph, or glyph + space +
         /// label). Empty when the action is iconless — the renderer still draws the pill.</summary>
@@ -257,11 +270,14 @@ public static class AppHeader
     /// original right-only layout): any left-designated action then just flows right, so a
     /// caller that has no pill-left geometry degrades to the old behaviour.
     ///
-    /// <paramref name="rightLimitX"/> is the strip's right limit (the bar's right inset). When
-    /// finite, actions flagged <see cref="AppHeaderAction.AnchorRight"/> form a right-anchored
-    /// tail starting so the group ends exactly at that limit (clamped to stay right of the flow
-    /// cursor on a narrow bar); positive infinity (the default) means "no anchoring" and
-    /// reproduces the classic geometry byte-for-byte.
+    /// <paramref name="leftLimitX"/> is the strip's LEFT anchor point (the x just right of the
+    /// bar's clock pill): actions with <see cref="Anchor.Left"/> form a group that STARTS
+    /// exactly at that limit and grows rightward; the group's end is clamped to at most the
+    /// centre pill's left edge minus a gap (<c>centreMinX - gap</c>). <paramref name="rightLimitX"/>
+    /// is the strip's RIGHT anchor point (the bar's right inset): actions with
+    /// <see cref="Anchor.Right"/> form a group that ENDS exactly at that limit, clamped to stay
+    /// right of the flow cursor. Positive infinity (the default for both) means "no anchoring
+    /// on that side" and reproduces the classic geometry byte-for-byte.
     /// </summary>
     public static IReadOnlyList<Slot> Layout(
         IReadOnlyList<AppHeaderAction> actions,
@@ -274,7 +290,33 @@ public static class AppHeader
         float pillPad,
         float gap,
         string? leftId = null,
+        float leftLimitX = float.PositiveInfinity,
         float rightLimitX = float.PositiveInfinity)
+        => Layout(actions, textWidths, barTop, barHeight, centreMinX, centreMaxX, pillH, pillPad, gap,
+            leftId, leftLimitX, rightLimitX, capsuleLeftMinX: float.PositiveInfinity);
+
+    /// <summary>
+    /// The anchor layout WITH the home-screen close capsule's left edge: when a close segment
+    /// exists (<paramref name="capsuleLeftMinX"/> is its left edge) the LEFT-anchored group's
+    /// START is clamped to stay right of it plus a gap, so the pills can never overlap the ✖
+    /// square even if the anchored group has to slide left to fit before the app-name pill.
+    /// While an app is open the close segment does not exist and the caller passes positive
+    /// infinity (the plain limit layout).
+    /// </summary>
+    public static IReadOnlyList<Slot> Layout(
+        IReadOnlyList<AppHeaderAction> actions,
+        IReadOnlyList<float> textWidths,
+        float barTop,
+        float barHeight,
+        float centreMinX,
+        float centreMaxX,
+        float pillH,
+        float pillPad,
+        float gap,
+        string? leftId,
+        float leftLimitX,
+        float rightLimitX,
+        float capsuleLeftMinX)
     {
         var result = new List<Slot>(actions.Count);
         if (actions.Count == 0)
@@ -296,11 +338,13 @@ public static class AppHeader
 
         // The right cursor starts just past the pill; the left cursor just before it. Left
         // actions fill from the pill outward (reverse walk), then we emit in action order.
-        // RIGHT-ANCHORED actions (AnchorRight, and only when a finite rightLimitX is given)
-        // are a separate group: they keep their relative order and the group's right edge sits
-        // exactly at rightLimitX, so the tail hugs the bar's right edge instead of trailing
-        // off the app-name pill. Without a limit the anchored flag is inert (old geometry).
-        var anchorGroup = !float.IsPositiveInfinity(rightLimitX) && !float.IsNaN(rightLimitX);
+        // ANCHORED actions (Anchor.Left / Anchor.Right) are separate groups, inert unless the
+        // matching limit is finite: the LEFT group STARTS exactly at leftLimitX and grows
+        // rightward (clamped to end at most at centreMinX - gap); the RIGHT group ENDS exactly
+        // at rightLimitX (clamped to start at least at the flow cursor). Both keep the
+        // resolved (Order) order. Without limits the anchors are inert (old geometry).
+        var haveLeftAnchor = !float.IsPositiveInfinity(leftLimitX) && !float.IsNaN(leftLimitX);
+        var haveRightAnchor = !float.IsPositiveInfinity(rightLimitX) && !float.IsNaN(rightLimitX);
         var xRight = centreMaxX + gap;
         var xLeftRightEdge = haveLeft ? centreMinX - gap : 0f;
         var placed = new Slot[actions.Count];
@@ -308,35 +352,75 @@ public static class AppHeader
         for (var i = 0; i < actions.Count; i++)
         {
             if (haveLeft && IsLeftSide(actions[i].Id, leftId)) continue;
-            if (anchorGroup && actions[i].AnchorRight) continue;
+            if (haveLeftAnchor && actions[i].Anchor == Anchor.Left) continue;
+            if (haveRightAnchor && actions[i].Anchor == Anchor.Right) continue;
             var min = new Vector2(xRight, y);
             var max = min + new Vector2(widths[i], pillH);
             placed[i] = new Slot(actions[i], min, max, SlotSide.Right);
             have[i] = true;
             xRight = max.X + gap;
         }
-        if (anchorGroup)
+        if (haveLeftAnchor)
         {
-            // Total width of the anchored group (pill widths plus the inter-pill gaps), then
-            // place left-to-right ending exactly at rightLimitX.
+            // Place the left-anchored group left-to-right starting at leftLimitX (the clock
+            // side), keeping the resolved order. Clamp the group's END to at most the centre
+            // pill's left edge minus a gap: if the group would cross it, slide the group left
+            // so the last pill stops there — anchored pills never overlap the app-name pill.
             var anchorW = 0f;
             var anchorCount = 0;
             for (var i = 0; i < actions.Count; i++)
             {
-                if ((haveLeft && IsLeftSide(actions[i].Id, leftId)) || !actions[i].AnchorRight) continue;
+                if ((haveLeft && IsLeftSide(actions[i].Id, leftId)) || actions[i].Anchor != Anchor.Left) continue;
+                if (anchorCount > 0) anchorW += gap;
                 anchorW += widths[i];
                 anchorCount++;
             }
             if (anchorCount > 0)
             {
-                // Never cross the app-name pill: if the anchored group would start left of the
-                // end of the flow cursor, clamp it there (a narrow bar then shows the flow and
-                // the front of the anchored tail; the overflow prefix logic hides the rest).
+                var xAnchor = leftLimitX;
+                if (haveLeft)
+                {
+                    var maxEnd = centreMinX - gap;
+                    xAnchor = MathF.Min(xAnchor, maxEnd - anchorW);
+                }
+                // The home-screen close (✖) capsule square: never let the group's start
+                // overlap it. (While an app is open the segment does not exist — the caller
+                // passes +inf — and the clock-anchored start is already right of the clock.)
+                if (!float.IsPositiveInfinity(capsuleLeftMinX) && !float.IsNaN(capsuleLeftMinX))
+                    xAnchor = MathF.Max(xAnchor, capsuleLeftMinX + gap);
+                for (var i = 0; i < actions.Count; i++)
+                {
+                    var left = haveLeft && IsLeftSide(actions[i].Id, leftId);
+                    if (left || actions[i].Anchor != Anchor.Left) continue;
+                    var min = new Vector2(xAnchor, y);
+                    var max = min + new Vector2(widths[i], pillH);
+                    placed[i] = new Slot(actions[i], min, max, SlotSide.Right);
+                    have[i] = true;
+                    xAnchor = max.X + gap;
+                }
+            }
+        }
+        if (haveRightAnchor)
+        {
+            // Place the right-anchored group so its END sits exactly at rightLimitX.
+            var anchorW = 0f;
+            var anchorCount = 0;
+            for (var i = 0; i < actions.Count; i++)
+            {
+                if ((haveLeft && IsLeftSide(actions[i].Id, leftId)) || actions[i].Anchor != Anchor.Right) continue;
+                anchorW += widths[i];
+                anchorCount++;
+            }
+            if (anchorCount > 0)
+            {
+                // Never cross the flow: if the group would start left of the end of the flow
+                // cursor, clamp it there (a narrow bar shows the flow and the front of the
+                // anchored tail; the overflow prefix logic hides the rest).
                 var xAnchor = MathF.Max(xRight, rightLimitX - anchorW - gap * (anchorCount - 1));
                 for (var i = 0; i < actions.Count; i++)
                 {
                     var left = haveLeft && IsLeftSide(actions[i].Id, leftId);
-                    if (left || !actions[i].AnchorRight) continue;
+                    if (left || actions[i].Anchor != Anchor.Right) continue;
                     var min = new Vector2(xAnchor, y);
                     var max = min + new Vector2(widths[i], pillH);
                     placed[i] = new Slot(actions[i], min, max, SlotSide.Right);

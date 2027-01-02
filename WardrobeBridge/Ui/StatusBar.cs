@@ -109,17 +109,21 @@ internal sealed class StatusBar
 
     /// <summary>
     /// Lays out the app-header action strip for the bar: the side-aware layout with the strip's
-    /// right limit, so right-anchored actions (Send mod + the sync/transfer pills) end exactly
-    /// at <paramref name="rightLimitX"/> (the bar's right inset) instead of trailing off the
-    /// app-name pill. Positive-infinity (or no anchored actions) reproduces the classic flow.
-    /// Pure pass-through to <see cref="AppHeader.Layout"/> so the bar and the tests share it.
+    /// LEFT anchor point, so left-anchored actions (Send mod + the sync/transfer pills) START
+    /// exactly at <paramref name="leftLimitX"/> (just right of the clock pill, the same gap the
+    /// bar uses elsewhere) and grow rightward, clamped so they never reach the app-name pill
+    /// (or the home-screen close capsule, when one exists). Negative-infinity (or no anchored
+    /// actions) reproduces the classic flow. Pure pass-through to <see cref="AppHeader.Layout"/>
+    /// so the bar and the tests share it.
     /// </summary>
     public static IReadOnlyList<AppHeader.Slot> LayoutHeaderActions(
         IReadOnlyList<AppHeader.AppHeaderAction> actions, IReadOnlyList<float> textWidths,
         float barTop, float barHeight, float centreMinX, float centreMaxX,
-        float pillH, float pillPad, float gap, float rightLimitX)
+        float pillH, float pillPad, float gap, float leftLimitX,
+        float capsuleLeftMinX = float.PositiveInfinity)
         => AppHeader.Layout(actions, textWidths, barTop, barHeight, centreMinX, centreMaxX,
-            pillH, pillPad, gap, leftId: null, rightLimitX: rightLimitX);
+            pillH, pillPad, gap, leftId: null, leftLimitX: leftLimitX, rightLimitX: float.PositiveInfinity,
+            capsuleLeftMinX: capsuleLeftMinX);
 
     /// <summary>True when <paramref name="point"/> lies on one of the header-action pills drawn
     /// last frame (the bar's own widgets). App overlays that dismiss on an outside click (the
@@ -335,7 +339,8 @@ internal sealed class StatusBar
             // left edge), the rest flow RIGHT from miniMax.X — the strip reads
             // [<] [app name] [+] [Pop out].
             headerSlots = LayoutHeaderActions(actions, textWidths, pos.Y, h, miniMin.X, miniMax.X,
-                pillH, 14f * scale, 6f * scale, headerRightX);
+                pillH, 14f * scale, 6f * scale, pillMax.X + 6f * scale,
+                hasClose ? leftRect.Item1.X : float.PositiveInfinity);
             // The overflow pill is measured in the same face the action pills use (the
             // renderer draws it with the same pill metrics: max(pillH, text + pad*2)).
             var overflowTextW = ImGui.CalcTextSize(HeaderOverflow.Glyph).X;

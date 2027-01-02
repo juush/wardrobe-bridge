@@ -124,7 +124,7 @@ public class AppHeaderTests
         Assert.DoesNotContain("Vector4", memberNames);
         // The action model's public surface is exactly the contract (no stray colour property).
         Assert.Equal(
-            new[] { "AnchorRight", "Enabled", "Glyph", "Id", "Invoked", "Kind", "Label", "Order", "Text", "Tone", "Tooltip" },
+            new[] { "Anchor", "Enabled", "Glyph", "Id", "Invoked", "Kind", "Label", "Order", "Text", "Tone", "Tooltip" },
             typeof(AppHeader.AppHeaderAction).GetProperties().Select(p => p.Name).OrderBy(x => x, StringComparer.Ordinal).ToArray());
     }
 
@@ -377,103 +377,197 @@ public class AppHeaderTests
         Assert.Equal(0, fired);
     }
 
-    // ---- right-anchored tail -----------------------------------------------------------------
+    // ---- anchored groups (left = clock side; right = bar edge) --------------------------------
 
     private static AppHeader.AppHeaderAction AnchorA(string id, int order, float glyph = 0f, string? label = null,
-        bool anchorRight = true, AppHeader.ActionKind kind = AppHeader.ActionKind.Primary,
+        AppHeader.Anchor anchor = AppHeader.Anchor.Left, AppHeader.ActionKind kind = AppHeader.ActionKind.Primary,
         AppHeader.ActionTone tone = AppHeader.ActionTone.Normal)
         => new()
         {
             Id = id, Order = order, Glyph = "", Label = label, Kind = kind, Tone = tone,
-            AnchorRight = anchorRight,
+            Anchor = anchor,
         };
 
-    private static IReadOnlyList<AppHeader.Slot> SlotsAnchored(IReadOnlyList<AppHeader.AppHeaderAction> actions,
+    /// <summary>The x just right of the bar's clock pill (StatusBar passes pillMax.X + 6f * scale).</summary>
+    private const float ClockRightX = 120f;
+
+    private static IReadOnlyList<AppHeader.Slot> SlotsAnchoredLeft(IReadOnlyList<AppHeader.AppHeaderAction> actions,
+        float[]? widths = null, float leftLimitX = ClockRightX, float capsuleLeftMinX = float.PositiveInfinity)
+    {
+        widths ??= actions.Select(_ => 0f).ToArray();
+        return AppHeader.Layout(actions, widths, BarTop, BarHeight, CentreMinX, CentreMaxX, PillH, PillPad, Gap,
+            leftId: null, leftLimitX: leftLimitX, rightLimitX: float.PositiveInfinity,
+            capsuleLeftMinX: capsuleLeftMinX);
+    }
+
+    private static IReadOnlyList<AppHeader.Slot> SlotsAnchoredRight(IReadOnlyList<AppHeader.AppHeaderAction> actions,
         float[]? widths = null, float rightLimitX = BarRightX)
     {
         widths ??= actions.Select(_ => 0f).ToArray();
         return AppHeader.Layout(actions, widths, BarTop, BarHeight, CentreMinX, CentreMaxX, PillH, PillPad, Gap,
-            rightLimitX: rightLimitX);
+            leftId: null, leftLimitX: float.PositiveInfinity, rightLimitX: rightLimitX,
+            capsuleLeftMinX: float.PositiveInfinity);
     }
 
-    /// <summary>The Messages strip with a conversation open: back, +, cog, pop out in the
-    /// flow and Send mod + sync pills anchored right.</summary>
-    private static AppHeader.AppHeaderAction[] AnchoredPilot() => AppHeader.Resolve(new[]
+    /// <summary>The Messages strip with a conversation open: back, +, cog, pop out in the flow
+    /// and Send mod + sync pills anchored LEFT (right of the bar's clock pill).</summary>
+    private static AppHeader.AppHeaderAction[] AnchoredPilot(bool right = false) => AppHeader.Resolve(new[]
     {
         A(AppHeader.BackId, 10, glyph: "<"),
         A("new-message", 20, glyph: "+"),
         A("messages-settings", 25, glyph: "⚙", kind: AppHeader.ActionKind.Options),
         A("pop-out", 30, label: "Pop out", kind: AppHeader.ActionKind.Toggle),
-        AnchorA("send-mod", 35, label: "Send mod", kind: AppHeader.ActionKind.Toggle),
-        AnchorA("sync-approve", 40, label: "Approve", kind: AppHeader.ActionKind.Toggle),
-        AnchorA("sync-deny", 41, label: "Deny", tone: AppHeader.ActionTone.Destructive),
+        AnchorA("send-mod", 60, label: "Send mod", kind: AppHeader.ActionKind.Toggle,
+            anchor: right ? AppHeader.Anchor.Right : AppHeader.Anchor.Left),
+        AnchorA("sync-approve", 40, label: "Approve", kind: AppHeader.ActionKind.Toggle,
+            anchor: right ? AppHeader.Anchor.Right : AppHeader.Anchor.Left),
+        AnchorA("sync-deny", 41, label: "Deny", tone: AppHeader.ActionTone.Destructive,
+            anchor: right ? AppHeader.Anchor.Right : AppHeader.Anchor.Left),
     }).ToArray();
 
     [Fact]
-    public void AnchorRight_defaults_off_and_an_action_without_it_uses_the_classic_flow()
+    public void Anchor_defaults_to_none_and_an_action_without_it_uses_the_classic_flow()
     {
-        Assert.False(A("x").AnchorRight);
-        Assert.True(AnchorA("y", 1).AnchorRight);
+        Assert.Equal(AppHeader.Anchor.None, A("x").Anchor);
+        Assert.Equal(AppHeader.Anchor.Left, AnchorA("y", 1).Anchor);
+        Assert.Equal(AppHeader.Anchor.Right, AnchorA("z", 2, anchor: AppHeader.Anchor.Right).Anchor);
+        // The enum is a small closed set: None (classic flow), Left (clock side), Right (bar edge).
+        Assert.All(Enum.GetNames(typeof(AppHeader.Anchor)),
+            n => Assert.Contains(n, new[] { "None", "Left", "Right" }));
+        // The old boolean is gone: Anchor is the single anchor-side selector on the model.
+        Assert.Null(typeof(AppHeader.AppHeaderAction).GetProperty("AnchorRight"));
     }
 
     [Fact]
-    public void Anchored_actions_end_exactly_at_the_right_limit_and_keep_their_order()
+    public void Left_anchored_actions_start_at_the_left_limit_grow_rightward_and_keep_their_order()
     {
+        // User order left→right inside the strip: clock → sync pills → send mod (last of the
+        // anchored group, nearest the centre).
         var actions = AnchoredPilot();
-        var slots = SlotsAnchored(actions);
+        var slots = SlotsAnchoredLeft(actions);
 
-        // Returned order is the resolved (Order) order: Send mod precedes the sync pills.
-        Assert.Equal(new[] { "back", "new-message", "messages-settings", "pop-out", "send-mod", "sync-approve", "sync-deny" },
+        // Returned order is the caller/resolved (Order) order: sync pills precede Send mod.
+        Assert.Equal(new[] { "back", "new-message", "messages-settings", "pop-out", "sync-approve", "sync-deny", "send-mod" },
             slots.Select(s => s.Action.Id));
+        var back = slots.Single(s => s.Action.Id == "back");
         var send = slots.Single(s => s.Action.Id == "send-mod");
         var approve = slots.Single(s => s.Action.Id == "sync-approve");
         var deny = slots.Single(s => s.Action.Id == "sync-deny");
 
-        // The anchored group ends exactly at the strip's right limit (the bar's right inset).
-        Assert.Equal(BarRightX, deny.Max.X, 3);
-        // Anchored pills chain left-to-right with the same gap; Send mod is left of the sync pills.
-        Assert.Equal(deny.Min.X - Gap, approve.Max.X, 3);
-        Assert.Equal(approve.Min.X - Gap, send.Max.X, 3);
-        Assert.True(send.Max.X < approve.Min.X, "Send mod must sit left of the sync pills");
+        // The left-anchored group STARTS exactly at the left limit (just right of the clock pill).
+        Assert.Equal(ClockRightX, approve.Min.X, 3);
+        // Pills chain rightward with the same gap; sync approve → sync deny → Send mod last.
+        Assert.Equal(approve.Max.X + Gap, deny.Min.X, 3);
+        Assert.Equal(deny.Max.X + Gap, send.Min.X, 3);
         Assert.True(approve.Max.X < deny.Min.X, "sync pills keep their order");
-        // The anchored group is right of the flow pills (pop out ends before Send mod starts).
-        var pop = slots.Single(s => s.Action.Id == "pop-out");
-        Assert.True(pop.Max.X < send.Min.X, "the anchored tail sits after the flow actions");
-        // All anchored pills carry the Right side and the shared vertical band.
-        foreach (var s in new[] { send, approve, deny })
+        Assert.True(deny.Max.X < send.Min.X, "Send mod must sit right of the sync pills (group's last pill)");
+        // The whole group ends well before the app-name pill's left edge.
+        Assert.True(send.Max.X <= CentreMinX - Gap + 0.001f, "anchored group must stay left of the app-name pill");
+        // The flow pills are unchanged by the anchoring: + starts right after the pill.
+        var plus = slots.Single(s => s.Action.Id == "new-message");
+        Assert.Equal(CentreMaxX + Gap, plus.Min.X, 3);
+        // Back still hugs the name pill's left edge; the clock-side group is to its left.
+        Assert.Equal(AppHeader.SlotSide.Left, back.Side);
+        Assert.Equal(CentreMinX - Gap, back.Max.X, 3);
+        Assert.True(send.Max.X < back.Min.X, "the anchored group ends before the back pill");
+        // Anchored pills carry the Right side and the shared vertical band.
+        foreach (var s in new[] { approve, deny, send })
         {
             Assert.Equal(AppHeader.SlotSide.Right, s.Side);
             Assert.Equal(BarTop + (BarHeight - PillH) * 0.5f, s.Min.Y, 3);
             Assert.Equal(PillH, s.Height, 3);
         }
-        // The flow actions are unchanged by the anchoring: + starts right after the pill.
-        Assert.Equal(CentreMaxX + Gap, slots[1].Min.X, 3);
     }
 
     [Fact]
-    public void Without_a_right_limit_the_anchor_flag_is_inert_and_reproduces_todays_geometry()
+    public void Left_anchored_group_end_is_clamped_to_never_cross_the_app_name_pill()
+    {
+        // Real pill widths: "Approve" 40 → 68, "Deny" 30 → 58, "Send mod" 48 → 76 plus two gaps
+        // = 214 wide. Starting at 120 the natural end is 334, past centreMinX - gap (324); the
+        // clamp (xAnchor = min(leftLimitX, centreMinX - gap - anchorW), anchorW including the
+        // inter-pill gaps) slides the group so its END sits exactly at 324: start = 110.
+        var actions = AnchoredPilot();
+        var widths = new[] { 0f, 0f, 0f, 48f, 40f, 30f, 48f };
+        var slots = SlotsAnchoredLeft(actions, widths);
+        var send = slots.Single(s => s.Action.Id == "send-mod");
+        var approve = slots.Single(s => s.Action.Id == "sync-approve");
+        var deny = slots.Single(s => s.Action.Id == "sync-deny");
+        Assert.Equal(110f, approve.Min.X, 3);
+        Assert.Equal(approve.Max.X + Gap, deny.Min.X, 3);
+        Assert.Equal(deny.Max.X + Gap, send.Min.X, 3);
+        // The end clamp is xAnchor = centreMinX - gap - anchorW (anchorW includes the gaps):
+        // 324 - 214 = 110 → end 324, exactly centreMinX - gap.
+        Assert.InRange(send.Max.X, CentreMinX - Gap - 0.01f, CentreMinX - Gap + 0.01f);
+        Assert.True(110f < ClockRightX);
+        // The chain stays intact: every pill follows the previous one by the gap.
+
+        // With zero text widths the group starts at the clock limit (no clamp needed) and
+        // chains pillH-wide pills with the shared gap.
+        var natural = SlotsAnchoredLeft(actions);
+        var naturalApprove = natural.Single(s => s.Action.Id == "sync-approve");
+        var naturalDeny = natural.Single(s => s.Action.Id == "sync-deny");
+        var naturalSend = natural.Single(s => s.Action.Id == "send-mod");
+        Assert.Equal(ClockRightX, naturalApprove.Min.X, 3);
+        Assert.Equal(naturalApprove.Max.X + Gap, naturalDeny.Min.X, 3);
+        Assert.Equal(naturalDeny.Max.X + Gap, naturalSend.Min.X, 3);
+        Assert.Equal(naturalSend.Max.X, naturalDeny.Max.X + Gap + naturalSend.Width, 3);
+    }
+
+    [Fact]
+    public void Left_anchored_group_start_is_clamped_away_from_a_finite_close_capsule()
     {
         var actions = AnchoredPilot();
-        var plain = SlotsFor(actions);
-        var infinite = SlotsAnchored(actions, rightLimitX: float.PositiveInfinity);
-        var anchored = SlotsAnchored(actions);
-        for (var i = 0; i < actions.Length; i++)
+        var widths = new[] { 0f, 0f, 0f, 48f, 40f, 30f, 48f };
+        // End-clamped start is 110. A capsule at 100 → min start 106 clears it: start stays 110.
+        var noCross = SlotsAnchoredLeft(actions, widths, capsuleLeftMinX: 100f);
+        Assert.Equal(110f, noCross.Single(s => s.Action.Id == "sync-approve").Min.X, 3);
+        Assert.Equal(CentreMinX - Gap, noCross.Single(s => s.Action.Id == "send-mod").Max.X, 3);
+
+        // A capsule at 108 → min start 114 beats the slide-to-110: the group starts at 114.
+        var crossing = SlotsAnchoredLeft(actions, widths, capsuleLeftMinX: 108f);
+        var approve = crossing.Single(s => s.Action.Id == "sync-approve");
+        Assert.Equal(114f, approve.Min.X, 3);
+        Assert.Equal(approve.Max.X + Gap, crossing.Single(s => s.Action.Id == "sync-deny").Min.X, 3);
+        // Positive infinity (no capsule) reproduces the plain end-clamped start 110.
+        var infinite = SlotsAnchoredLeft(actions, widths);
+        Assert.Equal(110f, infinite.Single(s => s.Action.Id == "sync-approve").Min.X, 3);
+    }
+
+    [Fact]
+    public void Without_finite_limits_anchors_are_inert_and_reproduce_todays_geometry()
+    {
+        foreach (var right in new[] { false, true })
         {
-            Assert.Equal(plain[i].Min, infinite[i].Min);
-            Assert.Equal(plain[i].Max, infinite[i].Max);
+            var actions = AnchoredPilot(right);
+            var plain = SlotsFor(actions);
+            var noLimit = AppHeader.Layout(actions, actions.Select(_ => 0f).ToArray(), BarTop, BarHeight,
+                CentreMinX, CentreMaxX, PillH, PillPad, Gap);
+            for (var i = 0; i < actions.Length; i++)
+            {
+                Assert.Equal(plain[i].Min, noLimit[i].Min);
+                Assert.Equal(plain[i].Max, noLimit[i].Max);
+            }
+            // With the matching finite limit the anchored actions move; every FLOW pill is
+            // byte-identical to the plain layout.
+            var anchored = right ? SlotsAnchoredRight(actions) : SlotsAnchoredLeft(actions);
+            for (var i = 0; i < actions.Length; i++)
+            {
+                if (actions[i].Anchor != AppHeader.Anchor.None)
+                    Assert.NotEqual(plain[i].Min, anchored[i].Min);
+                else
+                    Assert.Equal(plain[i].Min, anchored[i].Min);
+            }
+            // In the un-anchored layout the tail chains off the flow, far from both edges.
+            Assert.Equal(plain[plain.Count - 1].Max.X, plain[plain.Count - 2].Max.X + Gap + plain[plain.Count - 1].Width, 3);
+            Assert.True(plain[plain.Count - 1].Max.X < BarRightX - 100f, "un-anchored tail trails far from the right edge");
         }
-        // With a finite limit the anchored actions move to the right edge: every ANCHORED pill
-        // differs from the plain flow, every flow pill is byte-identical to it.
-        for (var i = 0; i < actions.Length; i++)
-        {
-            if (actions[i].AnchorRight)
-                Assert.NotEqual(plain[i].Min, anchored[i].Min);
-            else
-                Assert.Equal(plain[i].Min, anchored[i].Min);
-        }
-        // In the un-anchored layout every right pill chains off the flow: no gap left before the limit.
-        Assert.Equal(plain[plain.Count - 1].Max.X, plain[plain.Count - 2].Max.X + Gap + plain[plain.Count - 1].Width, 3);
-        Assert.True(plain[plain.Count - 1].Max.X < BarRightX - 100f, "un-anchored tail trails far from the right edge");
+        // A limit for the OTHER side leaves the anchor inert: a left limit does not move a
+        // Right-anchored action and vice versa.
+        var leftOnly = AppHeader.Layout(AnchoredPilot(right: true), new float[7], BarTop, BarHeight,
+            CentreMinX, CentreMaxX, PillH, PillPad, Gap, leftId: null, leftLimitX: ClockRightX,
+            rightLimitX: float.PositiveInfinity, capsuleLeftMinX: float.PositiveInfinity);
+        var plainRight = SlotsFor(AnchoredPilot(right: true));
+        for (var i = 0; i < leftOnly.Count; i++) Assert.Equal(plainRight[i].Min, leftOnly[i].Min);
     }
 
     [Fact]
@@ -481,7 +575,7 @@ public class AppHeaderTests
     {
         var actions = AppHeader.Resolve(Pilot());
         var plain = SlotsFor(actions);
-        var limited = SlotsAnchored(actions);
+        var limited = SlotsAnchoredLeft(actions);
         Assert.Equal(plain.Count, limited.Count);
         for (var i = 0; i < plain.Count; i++)
         {
@@ -490,24 +584,65 @@ public class AppHeaderTests
         }
     }
 
+    // ---- right-anchored group (the mirror at the strip's right limit) -------------------------
+
+    [Fact]
+    public void Right_anchored_actions_end_exactly_at_the_right_limit_and_keep_their_order()
+    {
+        var actions = AnchoredPilot(right: true);
+        var slots = SlotsAnchoredRight(actions);
+
+        Assert.Equal(new[] { "back", "new-message", "messages-settings", "pop-out", "sync-approve", "sync-deny", "send-mod" },
+            slots.Select(s => s.Action.Id));
+        var send = slots.Single(s => s.Action.Id == "send-mod");
+        var approve = slots.Single(s => s.Action.Id == "sync-approve");
+        var deny = slots.Single(s => s.Action.Id == "sync-deny");
+
+        // The anchored group ends exactly at the strip's right limit (the bar's right inset).
+        Assert.Equal(BarRightX, send.Max.X, 3);
+        Assert.Equal(send.Min.X - Gap, deny.Max.X, 3);
+        Assert.Equal(deny.Min.X - Gap, approve.Max.X, 3);
+        // The anchored group is right of the flow pills (pop out ends before sync approve starts).
+        var pop = slots.Single(s => s.Action.Id == "pop-out");
+        Assert.True(pop.Max.X < approve.Min.X, "the anchored tail sits after the flow actions");
+        foreach (var s in new[] { send, approve, deny })
+        {
+            Assert.Equal(AppHeader.SlotSide.Right, s.Side);
+            Assert.Equal(BarTop + (BarHeight - PillH) * 0.5f, s.Min.Y, 3);
+            Assert.Equal(PillH, s.Height, 3);
+        }
+        Assert.Equal(CentreMaxX + Gap, slots[1].Min.X, 3);
+    }
+
+    [Fact]
+    public void A_narrow_bar_clamps_the_right_anchored_tail_right_of_the_flow_cursor()
+    {
+        var actions = AnchoredPilot(right: true);
+        var slots = SlotsAnchoredRight(actions, rightLimitX: CentreMaxX + 10f);
+        var flow = slots.Where(s => s.Action.Anchor == AppHeader.Anchor.None && s.Side == AppHeader.SlotSide.Right).ToArray();
+        var anchored = slots.Where(s => s.Action.Anchor == AppHeader.Anchor.Right).ToArray();
+        Assert.NotEmpty(flow);
+        Assert.NotEmpty(anchored);
+        Assert.Equal(flow[^1].Max.X + Gap, anchored[0].Min.X, 3);
+        for (var i = 1; i < anchored.Length; i++)
+            Assert.Equal(anchored[i - 1].Max.X + Gap, anchored[i].Min.X, 3);
+    }
+
     [Fact]
     public void An_anchored_slot_beyond_the_limit_is_not_part_of_the_fitting_prefix()
     {
-        // The anchored group is placed at the limit by construction; a narrower right limit
-        // (the panel/cog geometry) that the group would cross leaves the crossing slots out
-        // of the fitting prefix — FittingCount never splits a slot and never hides a slot that
-        // fits. Anchored slots all fit when placed at the limit they were laid out against.
+        // The left-anchored group fits inside the right inset by construction; a narrower
+        // limit excludes any crossing slot from the fitting prefix (never splits a slot).
         var actions = AnchoredPilot();
-        var slots = SlotsAnchored(actions);
+        var slots = SlotsAnchoredLeft(actions);
         Assert.Equal(slots.Count, AppHeader.FittingCount(slots, BarRightX));
-        // Every slot's Max.X is inside the limit (by construction).
         Assert.All(slots, s => Assert.True(s.Max.X <= BarRightX + 0.001f, $"{s.Action.Id} overflows the limit"));
 
-        // A narrower limit re-lays the anchored group: the group still ends at the new limit,
-        // and every slot still fits inside it. (700: the flow pills end at ~666, so the
-        // anchored group still has room before the cursor clamp.)
-        var narrow = SlotsAnchored(actions, rightLimitX: 700f);
-        Assert.Equal(700f, narrow.Single(s => s.Action.Id == "sync-deny").Max.X, 3);
+        // A narrower limit re-lays the right-anchored group: the group still ends at the new
+        // limit and every slot still fits inside it.
+        var rightActions = AnchoredPilot(right: true);
+        var narrow = SlotsAnchoredRight(rightActions, rightLimitX: 700f);
+        Assert.Equal(700f, narrow.Single(s => s.Action.Id == "send-mod").Max.X, 3);
         Assert.Equal(narrow.Count, AppHeader.FittingCount(narrow, 700f));
         // A slot whose Min.X < limit < Max.X is excluded from the prefix: synthetic geometry
         // (a flow layout whose tail crosses the limit) never counts the crossing slot.
@@ -518,26 +653,12 @@ public class AppHeaderTests
     }
 
     [Fact]
-    public void A_narrow_bar_clamps_the_anchored_tail_right_of_the_flow_cursor()
+    public void The_messages_provider_marks_send_mod_and_the_sync_and_transfer_pills_left_anchored()
     {
-        // When the flow pills themselves reach past the anchored tail's natural start, the
-        // anchored group is clamped to just after the flow so pills never overlap or run backwards.
-        var actions = AnchoredPilot();
-        var slots = SlotsAnchored(actions, rightLimitX: CentreMaxX + 10f);
-        var flow = slots.Where(s => !s.Action.AnchorRight && s.Side == AppHeader.SlotSide.Right).ToArray();
-        var anchored = slots.Where(s => s.Action.AnchorRight).ToArray();
-        Assert.NotEmpty(flow);
-        Assert.NotEmpty(anchored);
-        Assert.Equal(flow[^1].Max.X + Gap, anchored[0].Min.X, 3);
-        for (var i = 1; i < anchored.Length; i++)
-            Assert.Equal(anchored[i - 1].Max.X + Gap, anchored[i].Min.X, 3);
-    }
-
-    [Fact]
-    public void The_messages_provider_marks_send_mod_and_the_sync_and_transfer_pills_right_anchored()
-    {
-        // The user directive: Send mod hugs the right side and the sync button sits right
-        // after it. The provider marks the whole dynamic tail AnchorRight (flow stays classic).
+        // The user directive: the strip reads clock → sync pills → transfer pills → Send mod,
+        // all on the LEFT side of the strip starting right of the clock pill. The provider
+        // marks the whole dynamic tail Anchor.Left (flow stays classic — Anchor.None), with
+        // Send mod renumbered (60) so the resolved order puts it LAST.
         var p = new WardrobeBridge.Ui.MessagesHeaderProvider(new WardrobeBridge.Ui.MessagesHeaderProvider.Callbacks
         {
             SendMod = () => { },
@@ -550,23 +671,37 @@ public class AppHeaderTests
             State = new WardrobeBridge.Ui.MessagesHeaderProvider.State { SelectedPeer = "alice" },
         }));
         var ids = resolved.Select(a => a.Id).ToArray();
-        Assert.Equal(new[] { "back", "new-message", "pop-out", "send-mod",
-            "sync-approve", "sync-deny", "tx-tx-accept", "tx-tx-decline" }, ids);
+        Assert.Equal(new[] { "back", "new-message", "pop-out",
+            "sync-approve", "sync-deny", "tx-tx-accept", "tx-tx-decline", "send-mod" }, ids);
         foreach (var a in resolved)
         {
             var anchored = a.Id == "send-mod" || a.Id.StartsWith("sync-") || a.Id.StartsWith("tx-");
-            Assert.Equal(anchored, a.AnchorRight);
+            Assert.Equal(anchored ? AppHeader.Anchor.Left : AppHeader.Anchor.None, a.Anchor);
         }
-        // Send mod precedes every sync pill in the resolved (and therefore returned) order.
-        Assert.True(Array.IndexOf(ids, "send-mod") < Array.IndexOf(ids, "sync-approve"));
+        // Orders pin the resolved order: sync 40+i, transfer 50+i, Send mod 60 (last).
+        Assert.Equal(40, resolved.Single(a => a.Id == "sync-approve").Order);
+        Assert.Equal(41, resolved.Single(a => a.Id == "sync-deny").Order);
+        Assert.Equal(50, resolved.Single(a => a.Id == "tx-tx-accept").Order);
+        Assert.Equal(51, resolved.Single(a => a.Id == "tx-tx-decline").Order);
+        Assert.Equal(60, resolved.Single(a => a.Id == "send-mod").Order);
+        // Send mod is the LAST resolved action; sync pills precede the transfer pills.
+        Assert.Equal("send-mod", ids[^1]);
         Assert.True(Array.IndexOf(ids, "sync-deny") < Array.IndexOf(ids, "tx-tx-accept"));
 
-        // Laid out against the bar's right inset: the tail ends at the limit, Send mod left of sync.
+        // Laid out against the clock-side left limit: sync starts right of the clock pill,
+        // transfer pills follow, Send mod is the group's last (right-most) pill.
         var slots = AppHeader.Layout(resolved, new float[resolved.Count], BarTop, BarHeight,
-            CentreMinX, CentreMaxX, PillH, PillPad, Gap, rightLimitX: BarRightX);
-        Assert.Equal(BarRightX, slots.Single(s => s.Action.Id == "tx-tx-decline").Max.X, 3);
-        Assert.True(slots.Single(s => s.Action.Id == "send-mod").Max.X
-                    < slots.Single(s => s.Action.Id == "sync-approve").Min.X);
+            CentreMinX, CentreMaxX, PillH, PillPad, Gap, leftId: null, leftLimitX: ClockRightX,
+            rightLimitX: float.PositiveInfinity, capsuleLeftMinX: float.PositiveInfinity);
+        Assert.Equal(ClockRightX, slots.Single(s => s.Action.Id == "sync-approve").Min.X, 3);
+        Assert.Equal(slots.Single(s => s.Action.Id == "sync-deny").Max.X + Gap,
+            slots.Single(s => s.Action.Id == "tx-tx-accept").Min.X, 3);
+        Assert.Equal(slots.Single(s => s.Action.Id == "tx-tx-accept").Max.X + Gap,
+            slots.Single(s => s.Action.Id == "tx-tx-decline").Min.X, 3);
+        Assert.Equal(slots.Single(s => s.Action.Id == "tx-tx-decline").Max.X + Gap,
+            slots.Single(s => s.Action.Id == "send-mod").Min.X, 3);
+        Assert.True(slots.Single(s => s.Action.Id == "send-mod").Max.X <= CentreMinX - Gap + 0.001f,
+            "the whole anchored tail stays left of the app-name pill");
     }
 
     // ---- overflow clamp ----------------------------------------------------------------------
