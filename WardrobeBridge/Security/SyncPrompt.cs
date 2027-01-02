@@ -62,10 +62,10 @@ public static class SyncPrompt
     /// countdown speaks for itself).</summary>
     public static string? TooltipFor(SyncPairs.PairState state) => state switch
     {
-        SyncPairs.PairState.None => "Ask them to sync outfits (they must approve)",
+        SyncPairs.PairState.None => "Ask them to Lucarne (they must approve)",
         SyncPairs.PairState.Requested => "Waiting for their answer — click to withdraw",
         SyncPairs.PairState.Incoming => "Pair with them",
-        SyncPairs.PairState.Paired => "Sync options: block animations, sounds or everything",
+        SyncPairs.PairState.Paired => "Lucarne options: block animations, sounds or everything",
         _ => null,
     };
 
@@ -120,7 +120,7 @@ public static class SyncPrompt
         return state switch
         {
             TransferState.State.OfferedIn => [(IdTxAccept, "Accept"), (IdTxDecline, "Decline")],
-            TransferState.State.OfferedOut => [(IdTxCancel, secondsLeft is { } s && s > 0 ? $"Mod offer {s}s" : "Mod offer")],
+            TransferState.State.OfferedOut => [(IdTxCancel, secondsLeft is { } s && s > 0 ? $"Lucarne offer {s}s" : "Lucarne offer")],
             TransferState.State.Accepted or TransferState.State.Transferring => [(IdTxCancel, "Cancel transfer")],
             _ => [],
         };
@@ -129,9 +129,9 @@ public static class SyncPrompt
     /// <summary>Tooltip for a transfer pill id (null for unknown ids).</summary>
     public static string? TransferTooltip(string pillId) => pillId switch
     {
-        IdTxAccept => "Accept the incoming mod transfer",
-        IdTxDecline => "Decline the mod transfer",
-        IdTxCancel => "Stop the mod transfer",
+        IdTxAccept => "Accept the incoming Lucarne transfer",
+        IdTxDecline => "Decline the Lucarne transfer",
+        IdTxCancel => "Stop the Lucarne transfer",
         _ => null,
     };
 

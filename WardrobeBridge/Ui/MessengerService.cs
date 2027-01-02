@@ -144,7 +144,7 @@ internal sealed class MessengerService
                 tx.Reset();
                 return false;
             }
-            AddMessage(peer, null, outgoing: false, body: "you offered to send mod files", system: true);
+            AddMessage(peer, null, outgoing: false, body: "you offered a Lucarne transfer", system: true);
             return true;
         }
     }
@@ -163,7 +163,7 @@ internal sealed class MessengerService
             if (o.Reply != TransferState.Reply.SendAccept)
                 return false;
             TransferChanged?.Invoke(peer);
-            return SendTxReply(peer, "", SyncEnvelope.KindTxAccept, id, "you accepted the mod transfer");
+            return SendTxReply(peer, "", SyncEnvelope.KindTxAccept, id, "you accepted the Lucarne transfer");
         }
     }
 
@@ -180,7 +180,7 @@ internal sealed class MessengerService
             if (o.Reply != TransferState.Reply.SendDecline)
                 return false;
             TransferChanged?.Invoke(peer);
-            return SendTxReply(peer, "", SyncEnvelope.KindTxDecline, id, "you declined the mod transfer");
+            return SendTxReply(peer, "", SyncEnvelope.KindTxDecline, id, "you declined the Lucarne transfer");
         }
     }
 
@@ -196,7 +196,7 @@ internal sealed class MessengerService
             var o = tx.Cancel(local);
             TransferChanged?.Invoke(peer);
             return o.Reply == TransferState.Reply.SendCancel && TransferEnvelopes.IsValidTransferId(id)
-                && SendTxReply(peer, "", SyncEnvelope.KindTxCancel, id, "mod transfer cancelled");
+                && SendTxReply(peer, "", SyncEnvelope.KindTxCancel, id, "Lucarne transfer cancelled");
         }
     }
 
@@ -219,12 +219,12 @@ internal sealed class MessengerService
         var who = string.IsNullOrWhiteSpace(name) ? "they" : name;
         return s switch
         {
-            TransferState.State.OfferedIn => "offered to send mod files (answer it in the Messages header)",
-            TransferState.State.Accepted => "accepted the mod transfer",
-            TransferState.State.Transferring => "mod transfer started",
-            TransferState.State.Verified => "mod transfer finished",
-            TransferState.State.Cancelled => "mod transfer cancelled",
-            TransferState.State.Failed => "mod transfer failed",
+            TransferState.State.OfferedIn => "offered a Lucarne transfer (answer it in the Messages header)",
+            TransferState.State.Accepted => "accepted the Lucarne transfer",
+            TransferState.State.Transferring => "Lucarne transfer started",
+            TransferState.State.Verified => "Lucarne transfer finished",
+            TransferState.State.Cancelled => "Lucarne transfer cancelled",
+            TransferState.State.Failed => "Lucarne transfer failed",
             _ => null,
         };
     }
@@ -273,25 +273,25 @@ internal sealed class MessengerService
                     if (tx.TransferId != txId) return;
                     var ao = tx.Accept(local: false);
                     if (ao.State != before)
-                        AddMessage(peer, name, outgoing: false, body: "accepted the mod transfer", system: true);
+                        AddMessage(peer, name, outgoing: false, body: "accepted the Lucarne transfer", system: true);
                     break;
                 case SyncEnvelope.KindTxDecline:
                     if (tx.TransferId != txId) return;
                     var dox = tx.Decline();
                     if (dox.State != before)
-                        AddMessage(peer, name, outgoing: false, body: "declined the mod transfer", system: true);
+                        AddMessage(peer, name, outgoing: false, body: "declined the Lucarne transfer", system: true);
                     break;
                 case SyncEnvelope.KindTxCancel:
                     if (tx.TransferId != txId) return;
                     var co = tx.Cancel(local: false);
                     if (co.State != before)
-                        AddMessage(peer, name, outgoing: false, body: "cancelled the mod transfer", system: true);
+                        AddMessage(peer, name, outgoing: false, body: "cancelled the Lucarne transfer", system: true);
                     break;
                 case SyncEnvelope.KindTxDone:
                     if (tx.TransferId != txId) return;
                     var fo = tx.Complete(local: false);
                     if (fo.State != before)
-                        AddMessage(peer, name, outgoing: false, body: "mod transfer finished", system: true);
+                        AddMessage(peer, name, outgoing: false, body: "Lucarne transfer finished", system: true);
                     break;
                 default:
                     return;
@@ -323,9 +323,9 @@ internal sealed class MessengerService
             TransferChanged?.Invoke(peer);
             var id = TransferIdOf(peer);
             if (o.Reply == TransferState.Reply.SendCancel && id is not null)
-                SendTxReply(peer, "", SyncEnvelope.KindTxCancel, id, "mod transfer failed (timed out)");
+                SendTxReply(peer, "", SyncEnvelope.KindTxCancel, id, "Lucarne transfer failed (timed out)");
             else
-                AddMessage(peer, null, outgoing: false, body: "mod transfer failed (timed out)", system: true);
+                AddMessage(peer, null, outgoing: false, body: "Lucarne transfer failed (timed out)", system: true);
         }
     }
 

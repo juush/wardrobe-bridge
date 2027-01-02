@@ -702,8 +702,8 @@ public class TransferPillTests
             SyncPrompt.TransferPills(TransferState.State.OfferedIn).Select(p => p.Id));
         var outPill = SyncPrompt.TransferPills(TransferState.State.OfferedOut, 42).Single();
         Assert.Equal(SyncPrompt.IdTxCancel, outPill.Id);
-        Assert.Equal("Mod offer 42s", outPill.Label);
-        Assert.Equal("Mod offer", SyncPrompt.TransferPills(TransferState.State.OfferedOut).Single().Label);
+        Assert.Equal("Lucarne offer 42s", outPill.Label);
+        Assert.Equal("Lucarne offer", SyncPrompt.TransferPills(TransferState.State.OfferedOut).Single().Label);
         Assert.Equal(SyncPrompt.IdTxCancel, SyncPrompt.TransferPills(TransferState.State.Transferring).Single().Id);
         Assert.NotNull(SyncPrompt.TransferTooltip(SyncPrompt.IdTxAccept));
         Assert.Null(SyncPrompt.TransferTooltip("nope"));
