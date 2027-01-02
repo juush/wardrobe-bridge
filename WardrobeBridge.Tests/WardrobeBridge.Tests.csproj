@@ -207,6 +207,8 @@
     <Compile Include="../WardrobeBridge/Security/TwitchTestRow.cs" Link="TwitchTestRow.cs" />
     <!-- YouTube search pure layer: ytsearch grammar + yt-dlp search print parser. Pure. -->
     <Compile Include="../WardrobeBridge/Security/YtSearch.cs" Link="YtSearch.cs" />
+    <!-- Source-neutral music plan layer: container route + origin for Twitch/YouTube/local. Pure. -->
+    <Compile Include="../WardrobeBridge/Security/MusicSource.cs" Link="MusicSource.cs" />
   </ItemGroup>
 
 </Project>
