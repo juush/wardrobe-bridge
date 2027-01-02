@@ -111,6 +111,9 @@ public sealed class Plugin : IDalamudPlugin
         // queue and sender index (the bridge is constructed before the messenger exists).
         _bridge.AttachMessenger(Messenger);
         Messenger.SetTransferCapProvider(() => _configuration.SyncStorageCapBytes > 0 ? _configuration.SyncStorageCapBytes : Security.BlobStore.DefaultCapBytes);
+        // The mod-send flow hands the exporter a Penumbra mod directory NAME (the GetModList
+        // key): resolve it under Penumbra's mod root, or every send fails "mod folder not found".
+        Messenger.SetModRootProvider(() => _penumbra.ModRoot());
         // Live-mirror capture tick reads these (Glamourer state, C+ profile, heels subset, job).
         Messenger.MirrorCapture = (_glamourer, _customize, _heels, jobTracker);
         // Glamourer change notifications: subscribe once so the capture tick could be driven

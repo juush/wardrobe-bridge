@@ -55,6 +55,11 @@ internal sealed class MessengerService
     /// /sync/modfile route resolves hashes through it).</summary>
     private readonly ModSendStore _modSend = new();
 
+    /// <summary>Penumbra's mod root on disk (live read). The mod-send flow receives a Penumbra
+    /// mod directory NAME and must resolve it under this root before the exporter can walk
+    /// the folder; null → the name can't be resolved ("mod folder not found").</summary>
+    private Func<string?>? _modRoot;
+
     /// <summary>Receiver-side queue of accepted mod offers awaiting the app's data plane
     /// (GET /sync/pending); also the sender's per-tx key/manifest ledger the app reads to
     /// stream an accepted outgoing offer.</summary>
@@ -83,6 +88,10 @@ internal sealed class MessengerService
     /// never silently raises it.</summary>
     private Func<long>? _capBytes;
     public void SetTransferCapProvider(Func<long> capBytes) => _capBytes = capBytes;
+
+    /// <summary>Penumbra's mod root on disk for the mod-send exporter (resolves the Penumbra
+    /// mod directory name the UI hands over to its absolute folder).</summary>
+    public void SetModRootProvider(Func<string?> modRoot) => _modRoot = modRoot;
 
     /// <summary>Per-peer offer details from the last offer either direction: the key, the
     /// summary and the mod name/author the offer envelope carried. Kept for the accepted
@@ -201,13 +210,24 @@ internal sealed class MessengerService
             reject = "offline";
             return false;
         }
-        var exported = ModFolderExporter.Export(modDir, fallbackName, out var exportError);
+        // The caller hands us the Penumbra mod directory NAME (the GetModList key, e.g.
+        // "Halcyon Top" — relative to the mod root), not an absolute folder path: every other
+        // disk read resolves it under Penumbra's mod root (ModMeta.Get, HandleAddMod, CopyMod).
+        // Passing the bare name to the exporter made Directory.Exists() check the plugin's
+        // working directory and fail with "mod folder not found".
+        var resolvedDir = ModFolderExporter.ResolveModDir(_modRoot?.Invoke(), modDir);
+        if (resolvedDir is null)
+        {
+            reject = "mod folder not found";
+            return false;
+        }
+        var exported = ModFolderExporter.Export(resolvedDir, fallbackName, out var exportError);
         if (exported is null)
         {
             reject = exportError ?? "could not export mod";
             return false;
         }
-        var folderName = Path.GetFileName(Path.GetFullPath(modDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+        var folderName = Path.GetFileName(resolvedDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
         var entry = new ModSendStore.Entry
         {
             Peer = peer,

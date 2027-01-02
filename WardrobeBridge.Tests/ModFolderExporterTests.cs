@@ -212,6 +212,71 @@ public class ModFolderExporterTests : IDisposable
 }
 
 
+/// <summary>Mod directory resolution for the mod-send flow: the UI hands over the Penumbra mod
+/// directory NAME (the GetModList key, relative to the mod root), never an absolute folder path.
+/// The exporter walks an absolute folder, so the name must be resolved under Penumbra's mod root
+/// first — otherwise Directory.Exists() checks the plugin's working directory and every send
+/// fails "mod folder not found".</summary>
+public class ModFolderExporterResolveTests
+{
+    private static string Root => Path.Combine(Path.GetTempPath(), "wb-mods-root");
+
+    [Fact]
+    public void Relative_mod_name_is_joined_under_the_mod_root()
+    {
+        var resolved = ModFolderExporter.ResolveModDir(Root, "Halcyon Top");
+        Assert.Equal(Path.GetFullPath(Path.Combine(Root, "Halcyon Top")), resolved);
+    }
+
+    [Fact]
+    public void Absolute_path_is_returned_as_is()
+    {
+        var abs = Path.Combine(Path.GetTempPath(), "wb-some-mod");
+        Assert.Equal(abs, ModFolderExporter.ResolveModDir(Root, abs));
+    }
+
+    [Fact]
+    public void Missing_root_or_empty_name_is_unresolvable()
+    {
+        Assert.Null(ModFolderExporter.ResolveModDir(null, "Halcyon Top"));
+        Assert.Null(ModFolderExporter.ResolveModDir("   ", "Halcyon Top"));
+        Assert.Null(ModFolderExporter.ResolveModDir(Root, ""));
+        Assert.Null(ModFolderExporter.ResolveModDir(Root, "   "));
+    }
+
+    [Fact]
+    public void A_relative_name_cannot_escape_the_mod_root()
+    {
+        Assert.Null(ModFolderExporter.ResolveModDir(Root, "../outside"));
+        Assert.Null(ModFolderExporter.ResolveModDir(Root, "a/../../outside"));
+    }
+
+    [Fact]
+    public void A_resolved_mod_name_exports_the_folder_on_disk()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "wb-modx-root-" + Guid.NewGuid().ToString("n"));
+        var modDir = Path.Combine(root, "Halcyon Top");
+        Directory.CreateDirectory(Path.Combine(modDir, "chara", "equipment", "e0001"));
+        try
+        {
+            var file = Path.Combine(modDir, "chara", "equipment", "e0001", "c0101_top.mdl");
+            File.WriteAllText(file, "model-bytes");
+            var resolved = ModFolderExporter.ResolveModDir(root, "Halcyon Top");
+            Assert.NotNull(resolved);
+            var result = ModFolderExporter.Export(resolved!, "Halcyon Top", out var error);
+            Assert.Null(error);
+            Assert.NotNull(result);
+            Assert.Single(result!.Manifest.Mods);
+            Assert.Equal("chara/equipment/e0001/c0101_top.mdl", result.Manifest.Mods[0].Files[0].GamePath);
+        }
+        finally
+        {
+            try { Directory.Delete(root, recursive: true); } catch { }
+        }
+    }
+}
+
+
 /// <summary>Sender-side file index used by the mod-send flow's /sync/modfile route: one entry
 /// per peer, hash-only resolution, stale tx rejected.</summary>
 public class ModSendStoreTests

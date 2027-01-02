@@ -103,6 +103,33 @@ public static class ModFolderExporter
         return result;
     }
 
+    /// <summary>
+    /// Resolve a mod directory as Penumbra names it (the <c>GetModList</c> key, e.g.
+    /// "Halcyon Top" — relative to the mod root) to the absolute folder on disk the exporter
+    /// walks. An already-absolute path is returned as-is (the app/Caller may pass one); a
+    /// relative name is joined under <paramref name="modRoot"/> and must stay inside it
+    /// (a mod directory cannot escape the root). Null when the name is empty or no root is
+    /// available (the caller then reports "mod folder not found").
+    /// </summary>
+    public static string? ResolveModDir(string? modRoot, string? modDirectory)
+    {
+        if (string.IsNullOrWhiteSpace(modDirectory))
+            return null;
+        var dir = modDirectory.Trim();
+        if (Path.IsPathRooted(dir))
+            return dir;
+        if (string.IsNullOrWhiteSpace(modRoot))
+            return null;
+        var rootFull = Path.GetFullPath(modRoot);
+        var full = Path.GetFullPath(Path.Combine(rootFull, dir));
+        var rootWithSep = rootFull.EndsWith(Path.DirectorySeparatorChar)
+            ? rootFull
+            : rootFull + Path.DirectorySeparatorChar;
+        if (!full.StartsWith(rootWithSep, StringComparison.OrdinalIgnoreCase))
+            return null;
+        return full;
+    }
+
     /// <summary>Export a mod folder to a validated 1-mod manifest. <paramref name="fallbackName"/>
     /// is the sender's mod-list name (used when meta.json has no Name). Null + error when the
     /// folder is missing/empty, a path is unsafe, or any <see cref="TransferManifest.Validate"/>
