@@ -35,8 +35,6 @@ public sealed class TabletPanel : IUiPanel
     /// rebuilding the array every frame the cache holds the same snapshot).</summary>
     private TabletModRow[]? _modsSnapshotSeen;
     private string _search = string.Empty;
-    /// <summary>When on, the mod list only shows mods that have an update.</summary>
-    private bool _onlyUpdates;
 
     private enum Screen { Home, Mods, Detail, Folders, Settings, AetherLens, Kupo, Messages, Radio }
     private Screen _screen = Screen.Home;
@@ -112,9 +110,6 @@ public sealed class TabletPanel : IUiPanel
     private string? _drawerTabMod;
     private sealed record ModEntry(string Directory, string Name, bool Enabled, string? Author, string? Version, string? Folder);
     private sealed record FolderRow(string Path, string Name, int Depth, int Count);
-
-    /// <summary>A mod the app reported an update for: directory (or name) from /notify.</summary>
-    private bool HasUpdate(ModEntry mod) => ModUpdatesProvider.Instance.HasUpdate(mod.Directory, mod.Name);
 
     public string Id => "wardrobe-tablet";
 
@@ -225,7 +220,6 @@ public sealed class TabletPanel : IUiPanel
         {
             Back = PenumbraBack,
             Folders = GoFolders,
-            ToggleUpdates = () => _onlyUpdates = !_onlyUpdates,
         });
         AppHeaderRegistry.Register(_penumbraHeader);
         if (messenger is not null)
@@ -889,7 +883,6 @@ public sealed class TabletPanel : IUiPanel
                     {
                         FoldersOpen = _screen == Screen.Folders,
                         FolderFiltered = _folderFilter.Length > 0,
-                        OnlyUpdates = _onlyUpdates,
                     };
                     _penumbraHeader.Current = penumbraState;
                     StatusBar.AppHeaderState = penumbraState;
@@ -2168,16 +2161,16 @@ public sealed class TabletPanel : IUiPanel
         var mods = _mods ?? Array.Empty<ModEntry>();
         var query = _search.Trim();
 
-        // No in-screen Folders / Update row (status-bar relocation): both controls are now the
-        // "penumbra" strip's header actions (PenumbraHeaderProvider: folders + updates). The
-        // search field stays in-screen; the mod list itself never had one — the folders screen
-        // does (DrawFolders -> DrawSearchBar).
+        // No in-screen Folders / Update row (status-bar relocation): the folders control is now
+        // the "penumbra" strip's header action (PenumbraHeaderProvider). The updates filter was
+        // removed with the relocation (user directive: drop the Update pill) so the mod list
+        // always shows every mod in scope. The search field stays in-screen; the mod list
+        // itself never had one — the folders screen does (DrawFolders -> DrawSearchBar).
         var filtered = mods.Where(m =>
             (query.Length == 0 ||
              m.Name.Contains(query, StringComparison.OrdinalIgnoreCase) ||
              m.Directory.Contains(query, StringComparison.OrdinalIgnoreCase)) &&
-            (_folderFilter.Length == 0 || InFolder(m.Folder, _folderFilter)) &&
-            (!_onlyUpdates || HasUpdate(m))).ToArray();
+            (_folderFilter.Length == 0 || InFolder(m.Folder, _folderFilter))).ToArray();
 
         if (filtered.Length == 0)
         {

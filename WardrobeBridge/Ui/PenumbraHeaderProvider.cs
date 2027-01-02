@@ -3,11 +3,10 @@ using WardrobeBridge.Security;
 namespace WardrobeBridge.Ui;
 
 /// <summary>
-/// The Penumbra app's (mods browser) status-bar header provider: the two controls that used to
-/// sit on the mod list's own first row now ride in the top bar beside the "penumbra" pill —
-/// "Folders" (jump to the folder browser; reads "All mods" while a folder filter is active) and
-/// the "Update" filter toggle (only mods with an available update). The search field stays
-/// in-screen on both the mod list and the folders screen.
+/// The Penumbra app's (mods browser) status-bar header provider: the control that used to sit
+/// on the mod list's own first row now rides in the top bar beside the "penumbra" pill —
+/// "Folders" (jump to the folder browser; reads "All mods" while a folder filter is active).
+/// The search field stays in-screen on both the mod list and the folders screen.
 ///
 /// Pure decision logic (no ImGui): given the state snapshot the provider returns the same
 /// resolved, ordered action list the bar paints; the fold-in navigation lives in the tablet's
@@ -31,8 +30,6 @@ internal sealed class PenumbraHeaderProvider : AppHeader.IAppHeaderProvider
         /// <summary>True when a folder filter narrows the mod list (the Folders pill reads
         /// "All mods" and its click clears the filter instead).</summary>
         public bool FolderFiltered { get; init; }
-        /// <summary>True while the "only mods with an update" filter is on.</summary>
-        public bool OnlyUpdates { get; init; }
     }
 
     /// <summary>The tablet's callbacks for the actions (wired once at construction).</summary>
@@ -44,8 +41,6 @@ internal sealed class PenumbraHeaderProvider : AppHeader.IAppHeaderProvider
         /// <summary>The Folders action: open the folder browser (clearing the filter/search),
         /// or clear an active folder filter back to the full list.</summary>
         public Action? Folders { get; init; }
-        /// <summary>The Update toggle: flip the "only mods with an update" filter.</summary>
-        public Action? ToggleUpdates { get; init; }
     }
 
     private readonly Callbacks _callbacks;
@@ -92,17 +87,6 @@ internal sealed class PenumbraHeaderProvider : AppHeader.IAppHeaderProvider
             Tone = st.FoldersOpen || filtered ? AppHeader.ActionTone.Emphasised : AppHeader.ActionTone.Normal,
             Tooltip = filtered ? "Show all mods" : "Browse folders",
             Invoked = _callbacks.Folders,
-        });
-        actions.Add(new AppHeader.AppHeaderAction
-        {
-            Id = "updates",
-            Glyph = iconsOnly ? "↑" : "",
-            Label = iconsOnly ? null : "Update",
-            Kind = AppHeader.ActionKind.Toggle,
-            Order = 30,
-            Tone = st.OnlyUpdates ? AppHeader.ActionTone.Emphasised : AppHeader.ActionTone.Normal,
-            Tooltip = st.OnlyUpdates ? "Show all mods (updates filter on)" : "Show only mods with updates",
-            Invoked = _callbacks.ToggleUpdates,
         });
         return actions;
     }
