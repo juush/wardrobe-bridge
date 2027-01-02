@@ -18,6 +18,10 @@
     "DownloadLinkInstall": "https://github.com/juush/wardrobe-bridge/releases/latest/download/latest.zip",
     "DownloadLinkUpdate": "https://github.com/juush/wardrobe-bridge/releases/latest/download/latest.zip",
     "DownloadLinkTesting": "https://github.com/juush/wardrobe-bridge/releases/latest/download/latest.zip",
-    "Tags": ["wardrobe", "penumbra", "bridge"]
+    "Tags": [
+      "wardrobe",
+      "penumbra",
+      "bridge"
+    ]
   }
 ]
