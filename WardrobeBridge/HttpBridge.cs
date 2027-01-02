@@ -555,6 +555,8 @@ public sealed class HttpBridge : IDisposable
             return HandleSyncBlob(req);
         if (req.Method == "POST" && req.Path == "/sync/assemble")
             return HandleSyncAssemble(req);
+        if (req.Method == "POST" && req.Path == "/sync/receive-outfit")
+            return HandleSyncReceiveOutfit(req);
         if (req.Method == "GET" && req.Path == "/sync/gc")
             return new(200, new { ok = true, reclaimable = _syncStore.GcPlan().Reclaimable, bytes = _syncStore.GcPlan().ReclaimableBytes });
         if (req.Method == "POST" && req.Path == "/sync/gc")
@@ -1762,6 +1764,55 @@ public sealed class HttpBridge : IDisposable
         {
             return new(500, new { error = e.Message });
         }
+    }
+
+    /// <summary>
+    /// POST /sync/receive-outfit { outfit: {...}, mods?: [folder...], source?: string } —
+    /// stores a received outfit (name/design + optional Customize+ and SimpleHeels legs) into
+    /// the plugin's OutfitStore as a normal v2 outfit, with the assembled synthetic mod folders
+    /// attached as its mods. The document is normalized with the same caps the outfit capture
+    /// path enforces (<see cref="TransferOutfit"/>): a malformed/oversize leg is OMITTED with an
+    /// honest per-leg note (never a failed store), the outfit itself is always kept. Returns
+    /// { ok, outfit: { id, name }, legs: [ { leg, ok, error } ] }.
+    /// </summary>
+    private HttpResponse HandleSyncReceiveOutfit(HttpRequest req)
+    {
+        JObject json;
+        try { json = JObject.Parse(req.Body); }
+        catch { return new(400, new { error = "Invalid JSON body." }); }
+        var outfitToken = json["outfit"] as JObject;
+        if (outfitToken is null)
+            return new(400, new { error = "Expected { outfit: {...}, mods?: [folder], source?: string }." });
+        TransferOutfit.TransferOutfitDoc? raw;
+        try
+        {
+            raw = outfitToken.ToObject<TransferOutfit.TransferOutfitDoc>();
+        }
+        catch { return new(400, new { error = "Invalid outfit document." }); }
+        var norm = TransferOutfit.Normalize(raw, out var notes);
+        if (norm is null)
+            return new(400, new { error = "Outfit document has no usable name." });
+        var mods = json["mods"] is JArray arr
+            ? arr.Select(t => t.ToString()).Where(s => !string.IsNullOrWhiteSpace(s)).ToList()
+            : new List<string>();
+        long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var outfit = TransferOutfit.ToStoredOutfit(norm, mods, nowMs);
+        List<OutfitStore.Outfit> merged;
+        lock (_outfitsLock)
+        {
+            var existing = OutfitStore.Load(ConfigDir);
+            merged = OutfitStore.Merge(existing, new[] { outfit });
+            if (!OutfitStore.Save(ConfigDir, merged))
+                return new(500, new { error = "Could not save outfits." });
+        }
+        var stored = merged.FirstOrDefault(o => string.Equals(o.Id, outfit.Id, StringComparison.Ordinal)) ?? outfit;
+        LogRing.Info($"Outfits: received outfit '{stored.Name}' from {json.Value<string>("source") ?? "peer"} (mods {mods.Count})");
+        return new(200, new
+        {
+            ok = true,
+            outfit = new { id = stored.Id, name = stored.Name },
+            legs = notes.Select(n => new { leg = n.Leg, ok = n.Ok, error = n.Error }).ToArray(),
+        });
     }
 
     private static void CopyDir(string source, string target)
