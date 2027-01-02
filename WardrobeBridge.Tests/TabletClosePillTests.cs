@@ -52,10 +52,14 @@ public class TabletClosePillTests
     }
 
     [Fact]
-    public void The_glyph_is_the_atlas_safe_dingbat_cross()
+    public void The_glyph_is_the_atlas_safe_heavy_cross()
     {
-        // U+2715 is inside the merged 0x2600-0x27BF range, so it renders as a real glyph.
-        Assert.Equal("✕", TabletClosePill.Glyph);
+        // Spec change (02 Jan 2027): the close pill's glyph moved U+2715 ✕ -> U+2716 ✖.
+        // U+2716 is the HEAVY X that the Noto Emoji face carries — the same face the centre
+        // pill's ➖ (U+2796) comes from, so the pair reads as matched weight (U+2715 only
+        // exists in Noto Sans Symbols 2, the thin stroke that looked mismatched).
+        Assert.Equal("✖", TabletClosePill.Glyph);
+        Assert.Equal(0x2716, TabletClosePill.Glyph[0]);
         var cp = TabletClosePill.Glyph[0];
         Assert.InRange(cp, (char)0x2600, (char)0x27BF);
     }

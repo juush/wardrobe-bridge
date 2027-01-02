@@ -175,8 +175,10 @@
     <Compile Include="../WardrobeBridge/Security/ModSendPending.cs" Link="ModSendPending.cs" />
     <!-- Incoming-mod review card model: offer summary + cap line + open/close lifecycle. Pure. -->
     <Compile Include="../WardrobeBridge/Security/TransferCardModel.cs" Link="TransferCardModel.cs" />
-    <!-- Status bar close (✕) pill geometry: square pill immediately left of the centre pill. Pure. -->
+    <!-- Status bar close (✖) pill geometry: square pill immediately left of the centre pill. Pure. -->
     <Compile Include="../WardrobeBridge/Security/TabletClosePill.cs" Link="TabletClosePill.cs" />
+    <!-- Optical centring of a symbol glyph inside a pill (ink box vs the pill centre). Pure. -->
+    <Compile Include="../WardrobeBridge/Security/PillInk.cs" Link="PillInk.cs" />
     <!-- Messages "send a mod" picker pure logic: search filter, order, subtitle. Pure. -->
     <Compile Include="../WardrobeBridge/Security/ModSendPickerModel.cs" Link="ModSendPickerModel.cs" />
     <!-- Home-screen app-icon hover lift: eased hover timer, scale curve, soft-shadow ramp. Pure. -->

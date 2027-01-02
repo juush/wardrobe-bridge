@@ -168,10 +168,14 @@ internal sealed class StatusBar
         // pill reads "-" and clicking minimizes the tablet window. The separate "×" chip
         // is therefore redundant and not drawn.
         // Static bar: the bar's position, offsets and pill heights never change with app state;
-        // the centre pill's LABEL reflects the open app (falling back to "-" on home) and
+        // the centre pill's LABEL reflects the open app (falling back to "➖" on home) and
         // stays exactly centred as its width follows the text.
         var hasApp = !string.IsNullOrWhiteSpace(AppLabel);
-        var miniLabel = hasApp ? AppLabel!.ToLowerInvariant() : "-";
+        // Home-screen fallback label is the HEAVY MINUS ➖ (U+2796) — the same Noto Emoji face
+        // the close pill's ✖ (U+2716) comes from, so the pair reads matched (a plain text "-"
+        // was a thin hyphen from the text face). It is a SYMBOL, not text: drawn ink-centred
+        // via PillInk (an app name is real text and keeps the ordinary text centring).
+        var miniLabel = hasApp ? AppLabel!.ToLowerInvariant() : "➖";
         var miniTw = ImGui.CalcTextSize(miniLabel).X;
         var miniH = 25f * scale;
         var miniW = miniTw + 14f * scale;
@@ -195,7 +199,14 @@ internal sealed class StatusBar
         dl.AddRectFilled(closeMin, closeMax, TabletChrome.GuiColor(closeHovered ? TabletChrome.RowHover : TabletChrome.WithAlpha(TabletChrome.Surface, 0.72f)), miniH * 0.5f);
         dl.AddRect(closeMin, closeMax, TabletChrome.GuiColor(TabletChrome.OutlineFor().Stroke), miniH * 0.5f, ImDrawFlags.RoundCornersAll, 1f * scale);
         var closeGlyphW = ImGui.CalcTextSize(TabletClosePill.Glyph).X;
-        dl.AddText(new Vector2(closeMin.X + ((closeMax.X - closeMin.X) - closeGlyphW) * 0.5f, closeMin.Y + (miniH - ImGui.GetTextLineHeight()) * 0.5f),
+        // Optical centring: centre the glyph's INK box on the pill (the text-line-box centring
+        // left the symbol small/high). Falls back to the old line-box origin when the glyph has
+        // no usable ink rect in the active font.
+        var closeFallback = new Vector2(closeMin.X + ((closeMax.X - closeMin.X) - closeGlyphW) * 0.5f, closeMin.Y + (miniH - ImGui.GetTextLineHeight()) * 0.5f);
+        var closeOrigin = TryGlyphInk(TabletClosePill.Glyph, out var closeInk)
+            ? PillInk.Origin(closeMin, closeMax, closeInk, closeFallback)
+            : closeFallback;
+        dl.AddText(closeOrigin,
             TabletChrome.GuiColor(closeHovered ? TabletChrome.Text : TabletChrome.Muted), TabletClosePill.Glyph);
         if (closeHovered)
             _hoverTooltip = TabletClosePill.Tooltip;
@@ -214,7 +225,13 @@ internal sealed class StatusBar
 
         dl.AddRectFilled(miniMin, miniMax, ImGui.ColorConvertFloat4ToU32(miniHovered ? TabletChrome.RowHover : TabletChrome.WithAlpha(TabletChrome.Surface, 0.72f)), miniH * 0.5f);
         dl.AddRect(miniMin, miniMax, ImGui.ColorConvertFloat4ToU32(TabletChrome.OutlineFor().Stroke), miniH * 0.5f, ImDrawFlags.RoundCornersAll, 1f * scale);
-        dl.AddText(new Vector2(miniMin.X + (miniW - miniTw) * 0.5f, miniMin.Y + (miniH - ImGui.GetTextLineHeight()) * 0.5f),
+        var miniFallback = new Vector2(miniMin.X + (miniW - miniTw) * 0.5f, miniMin.Y + (miniH - ImGui.GetTextLineHeight()) * 0.5f);
+        // The ➖ home fallback is a symbol: ink-centre it like the close glyph. An app name is
+        // real text — its ordinary advance/line-box centring already reads well, so it is left as is.
+        var miniOrigin = !hasApp && TryGlyphInk(miniLabel, out var miniInk)
+            ? PillInk.Origin(miniMin, miniMax, miniInk, miniFallback)
+            : miniFallback;
+        dl.AddText(miniOrigin,
             ImGui.ColorConvertFloat4ToU32(TabletChrome.Text), miniLabel);
         if (miniPressed)
         {
@@ -778,6 +795,31 @@ internal sealed class StatusBar
         => enabled && tone == AppHeader.ActionTone.Emphasised
             ? TabletChrome.Accent
             : TabletChrome.OutlineFor().Stroke;
+
+    /// <summary>
+    /// The INK bounding box of a single symbol/glyph in the ACTIVE font (the tablet font is
+    /// pushed around the draw), for <see cref="PillInk"/> optical centring. Looks the codepoint
+    /// up with <c>ImFontPtr.FindGlyph</c> on <c>ImGui.GetFont()</c> and returns its X0/Y0/X1/Y1
+    /// (the visible ink rect, relative to the text origin). Returns false when the codepoint is
+    /// not a single BMP char, the lookup yields the fallback/missing glyph, or the box is empty —
+    /// the caller then keeps the old line-box centring (PillInk falls back the same way).
+    /// </summary>
+    private static bool TryGlyphInk(string glyph, out PillInk.GlyphBox ink)
+    {
+        ink = default;
+        if (string.IsNullOrEmpty(glyph) || glyph.Length != 1)
+            return false;
+        // FindGlyph returns the raw ImFontGlyph* (unsafe pointer); wrap the lookup in a narrow
+        // unsafe block and read the ink rect through the ImFontGlyphPtr wrapper.
+        unsafe
+        {
+            ImFontGlyphPtr g = ImGui.GetFont().FindGlyph(glyph[0]);
+            if (g.IsNull || g.Codepoint != (uint)glyph[0])
+                return false;
+            ink = new PillInk.GlyphBox(g.X0, g.Y0, g.X1, g.Y1);
+            return ink.IsUsable;
+        }
+    }
 
     /// <summary>The press-frame routing decision for the header pills (see Draw): ImGui reports
     /// the click on release, so the press's target + action id are latched here and consumed by

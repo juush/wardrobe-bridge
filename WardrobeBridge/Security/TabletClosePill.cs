@@ -24,10 +24,13 @@ namespace WardrobeBridge.Security;
 /// </summary>
 public static class TabletClosePill
 {
-    /// <summary>The glyph drawn inside the close pill: Dingbats U+2715 — inside the font
-    /// atlas's merged 0x2600-0x27BF range, so it renders as a real ✕ rather than the
-    /// missing-glyph "?" box (the same codepoint the sync-deny pill uses).</summary>
-    public const string Glyph = "✕";
+    /// <summary>The glyph drawn inside the close pill: HEAVY MULTIPLICATION X U+2716 (✖) — inside
+    /// the font atlas's merged 0x2600-0x27BF range, so it renders as a real glyph rather than the
+    /// missing-glyph "?" box. U+2716 comes from the Noto Emoji face (the atlas merges Noto Emoji
+    /// before Noto Sans Symbols 2), the same face the centre pill's ➖ (U+2796) comes from, so the
+    /// close and minimise glyphs read as a matched-weight pair. (U+2715 ✕ only exists in Noto
+    /// Sans Symbols 2 — the light stroke that looked mismatched against the minus.)</summary>
+    public const string Glyph = "✖";
 
     /// <summary>The hover tooltip text ("Close the tablet" — distinct from the centre pill's
     /// minimize).</summary>
