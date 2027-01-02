@@ -7,6 +7,7 @@
 
 ### Whisper
 - **“Send to a friend” now finds the mod you pick** — pressing Send in a mod's drawer or in Whisper's send-a-mod picker failed with “Mod folder not found” for every mod; the chosen mod's folder is now resolved against Penumbra's mod directory before it is read, so the offer goes out as intended.
+- **Whisper's action pills moved next to the clock** — while a conversation is open, the Send mod and sync/transfer pills now sit at the left edge of the status bar, right of the clock, instead of trailing the app name towards the screen's right edge; the send-a-mod and new-message menus now match the in-app settings card (search bar included).
 
 ## 0.1.63 — 2027-01-02
 
