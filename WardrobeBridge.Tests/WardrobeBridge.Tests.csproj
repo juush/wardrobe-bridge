@@ -129,6 +129,9 @@
     <!-- Changed-items item->option mapping: option files -> (model id, slot token) -> item,
          item -> affecting (group, option) pairs, and the deterministic apply plan. Pure. -->
     <Compile Include="../WardrobeBridge/Security/ItemOptions.cs" Link="ItemOptions.cs" />
+    <!-- Outfit extras legs: C+ shape validation/normalisation + SimpleHeels subset helpers. Pure. -->
+    <Compile Include="../WardrobeBridge/Security/OutfitExtras.cs" Link="OutfitExtras.cs" />
+    <Compile Include="../WardrobeBridge/Security/HeelsExtras.cs" Link="HeelsExtras.cs" />
   </ItemGroup>
 
 </Project>
