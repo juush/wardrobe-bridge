@@ -15,16 +15,18 @@ internal sealed class RadioScreen
 {
     private readonly RadioService _radio;
     private readonly RadioSetupPanel? _setup;
+    private readonly TwitchTestRow _twitch;
 
     // Layout constants in unscaled units, following KupoScreen's U(scale) pattern.
     private const float UnitPx = 1f;
     private const float MarginUnits = 12f;
     private const float GapUnits = 10f;
 
-    public RadioScreen(RadioService radio, RadioSetupPanel? setup = null)
+    public RadioScreen(RadioService radio, RadioSetupPanel? setup = null, TwitchTestRow? twitch = null)
     {
         _radio = radio;
         _setup = setup;
+        _twitch = twitch ?? new TwitchTestRow(null, null);
     }
 
     private static float U(float scale) => UnitPx * scale;
@@ -131,6 +133,14 @@ internal sealed class RadioScreen
             dl.AddText(new Vector2(x, y), Col(MutedColor()), Fit(note, w));
             y += ImGui.GetTextLineHeight();
         }
+
+        // ---- Twitch (test) strip ------------------------------------------------------------
+        // A small harness under the radio card: paste a Twitch link, resolve it through the
+        // pinned yt-dlp, see the facts. The Play button is wired but deferred until the decoder
+        // lands (TwitchTestRow.PlaybackHost) — with no host it reads "Play (not wired yet)".
+        y += gap;
+        y = _twitch.Draw(new Vector2(x, y), w, y, scale);
+        y += gap * 0.5f;
 
         // Register the content height so the app's scroll child can hold it (mirrors the other apps'
         // GetCursorPosY bookkeeping; harmless when the content fits).

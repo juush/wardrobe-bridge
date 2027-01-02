@@ -1870,11 +1870,21 @@ public sealed class TabletPanel : IUiPanel
                 _log.Warning(e, "Atelier: could not create the media setup panel");
             }
         }
-        _radioScreen ??= new RadioScreen(_radio, _radioSetup);
+        if (_twitchRow is null)
+        {
+            string? configDir = null;
+            try { configDir = Plugin.PluginInterface.ConfigDirectory.FullName; } catch { }
+            _twitchRow = new TwitchTestRow(configDir, _log);
+        }
+        _radioScreen ??= new RadioScreen(_radio, _radioSetup, _twitchRow);
         _radioScreen.Draw(contentPos, contentSize, scale);
     }
 
     private RadioScreen? _radioScreen;
+    /// <summary>The Twitch (test) row's harness: owned here so it survives screen reconstruction
+    /// the same way the setup panel does. Constructed lazily on the first Overture draw (the
+    /// resolver only reads files when a link is actually resolved).</summary>
+    private TwitchTestRow? _twitchRow;
 
     private void SaveAppPositions()
     {
