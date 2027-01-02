@@ -35,10 +35,16 @@ public sealed class RadioStreamLease : IDisposable
 
     /// <summary>GETs <paramref name="url"/> and returns the still-streaming body leased with its
     /// response. Throws (and disposes the response) when the server did not answer with a
-    /// success status, so a failed open never leaks a connection.</summary>
-    public static async Task<RadioStreamLease> OpenAsync(HttpClient http, string url, CancellationToken ct)
+    /// success status, so a failed open never leaks a connection. <paramref name="rangeFromZero"/>
+    /// sends <c>Range: bytes=0-</c> — an open-ended range from the first byte: servers that honour
+    /// it answer 206 with the whole file, and some CDNs (youtube's googlevideo) refuse a plain
+    /// full-length GET with 403 where the ranged request succeeds.</summary>
+    public static async Task<RadioStreamLease> OpenAsync(HttpClient http, string url, CancellationToken ct, bool rangeFromZero = false)
     {
-        var response = await http.SendAsync(new HttpRequestMessage(HttpMethod.Get, url), HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+        var request = new HttpRequestMessage(HttpMethod.Get, url);
+        if (rangeFromZero)
+            request.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(0, null);
+        var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
         try
         {
             response.EnsureSuccessStatusCode();

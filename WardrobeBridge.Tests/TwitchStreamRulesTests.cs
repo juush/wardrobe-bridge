@@ -1,3 +1,4 @@
+using System.Net;
 using WardrobeBridge.Security;
 using Xunit;
 
@@ -438,5 +439,37 @@ public class TwitchStreamRulesTests
             TwitchStreamRules.TransportForPlan(new MusicPlaybackPlan("u", MusicContainer.DirectMp4, MusicOrigin.Twitch)));
         Assert.Equal(TwitchStreamRules.Transport.DirectTs,
             TwitchStreamRules.TransportForPlan(new MusicPlaybackPlan("u", MusicContainer.DirectTs, MusicOrigin.Local)));
+    }
+
+    // ---- unexpected pump failures classify honestly ----------------------------------------------
+
+    [Fact]
+    public void a_403_from_the_media_server_is_MediaRefused_not_a_decode_blame()
+    {
+        // The bug the music tab hit: the googlevideo CDN 403'd the download and the generic
+        // pump catch blamed "Media Foundation isn't available", which sent the owner hunting
+        // for a decoder problem that wasn't there.
+        var exception = new HttpRequestException("Response status code does not indicate success: 403 (Forbidden).",
+            inner: null, HttpStatusCode.Forbidden);
+        Assert.Equal(TwitchError.MediaRefused, TwitchStreamRules.ClassifyUnexpected(exception));
+        Assert.Equal(TwitchError.MediaRefused,
+            TwitchStreamRules.ClassifyUnexpected(new HttpRequestException("401", null, HttpStatusCode.Unauthorized)));
+    }
+
+    [Fact]
+    public void unexpected_failures_that_are_not_http_statuses_stay_DecodeUnavailable()
+    {
+        Assert.Equal(TwitchError.DecodeUnavailable, TwitchStreamRules.ClassifyUnexpected(new InvalidOperationException("boom")));
+        Assert.Equal(TwitchError.DecodeUnavailable,
+            TwitchStreamRules.ClassifyUnexpected(new HttpRequestException("dns error", null, HttpStatusCode.ServiceUnavailable)));
+        Assert.Equal(TwitchError.DecodeUnavailable, TwitchStreamRules.ClassifyUnexpected(new IOException("socket closed")));
+    }
+
+    [Fact]
+    public void MediaRefused_has_user_copy_on_both_taxonomies()
+    {
+        Assert.Contains("refused", TwitchPlaybackPlan.ErrorCopy(TwitchError.MediaRefused), StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("again", YtMusicPlan.ErrorCopy(YtError.MediaRefused), StringComparison.OrdinalIgnoreCase);
+        Assert.Equal((int)TwitchError.MediaRefused, (int)YtError.MediaRefused);
     }
 }

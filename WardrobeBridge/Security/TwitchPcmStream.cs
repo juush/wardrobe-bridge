@@ -1,3 +1,4 @@
+using System.Net;
 using System.Text;
 using NAudio.Wave;
 using WardrobeBridge.Radio;
@@ -394,7 +395,7 @@ internal sealed class TwitchPcmStream : Stream
         }
         catch (Exception e)
         {
-            FailureError = TwitchError.DecodeUnavailable;
+            FailureError = ClassifyUnexpected(e);
             _log?.Invoke($"[twitch] stream failed: {e.GetType().Name}: {e.Message}");
         }
         finally
@@ -730,6 +731,17 @@ internal sealed class TwitchPcmStream : Stream
 
     // ---- HTTP helpers -----------------------------------------------------------------------
 
+    /// <summary>Classify an unexpected pump exception honestly instead of blaming the decoder:
+    /// an HttpRequestException carrying an HTTP status maps by status (403/401 → MediaRefused,
+    /// the CDN declined or the resolved URL expired), everything else stays DecodeUnavailable.</summary>
+    internal static TwitchError ClassifyUnexpected(Exception e)
+    {
+        if (e is HttpRequestException hre
+            && hre.StatusCode is HttpStatusCode.Forbidden or HttpStatusCode.Unauthorized)
+            return TwitchError.MediaRefused;
+        return TwitchError.DecodeUnavailable;
+    }
+
     private async Task<(Uri MediaUri, TwitchHlsMediaPlaylist Playlist)> LoadMediaPlaylistAsync(Uri playlistUri, CancellationToken ct)
     {
         var text = await GetStringAsync(playlistUri, ct).ConfigureAwait(false);
@@ -788,7 +800,7 @@ internal sealed class TwitchPcmStream : Stream
     {
         if (cap <= 0)
             throw new TwitchStreamException(TwitchError.DecodeUnsupported, "download cap reached");
-        using var lease = await RadioStreamLease.OpenAsync(_http, uri.ToString(), ct).ConfigureAwait(false);
+        using var lease = await RadioStreamLease.OpenAsync(_http, uri.ToString(), ct, rangeFromZero: _plan.Origin == MusicOrigin.YouTube).ConfigureAwait(false);
         var buf = new byte[32 * 1024];
         long total = 0;
         while (true)

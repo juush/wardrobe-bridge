@@ -38,6 +38,9 @@ public enum YtError
     DecodeUnavailable = 7,
     /// <summary>The resolved audio format isn't one we can decode (not AAC/MP4/M4A).</summary>
     DecodeUnsupported = 8,
+    /// <summary>The media server refused the track download (HTTP 403): the resolved URL expired
+    /// or the CDN declined this client. Re-resolving usually fixes it.</summary>
+    MediaRefused = 9,
 }
 
 /// <summary>What the YouTube resolve returned: the parsed track facts plus the error taxonomy
@@ -275,6 +278,7 @@ public static class YtMusicPlan
         YtError.YtDlpMissing => "Install the link resolver to play YouTube audio.",
         YtError.DecodeUnavailable => "YouTube audio needs the Media Foundation decoder, which isn't available here.",
         YtError.DecodeUnsupported => "This YouTube track's audio format isn't supported here.",
+        YtError.MediaRefused => "The media server refused the track download (it may have expired) — play it again to re-resolve.",
         _ => "",
     };
 

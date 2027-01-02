@@ -41,6 +41,9 @@ public enum TwitchError
     /// <summary>The stream's codec/container is not one we can decode (e.g. MP3 on a platform
     /// without a decoder, or an unknown sniff).</summary>
     DecodeUnsupported = 8,
+    /// <summary>The media server refused the download (HTTP 403): the resolved URL expired or
+    /// the CDN declined this client. Re-resolving usually fixes it.</summary>
+    MediaRefused = 9,
 }
 
 /// <summary>
@@ -175,6 +178,7 @@ public static class TwitchPlaybackPlan
         TwitchError.YtDlpMissing => "Install the link resolver to play Twitch audio.",
         TwitchError.DecodeUnavailable => "Twitch audio needs the Media Foundation decoder, which isn't available here.",
         TwitchError.DecodeUnsupported => "This Twitch stream's audio format isn't supported here.",
+        TwitchError.MediaRefused => "The media server refused the download (it may have expired) — try again.",
         _ => "",
     };
 
