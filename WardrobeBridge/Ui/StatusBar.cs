@@ -182,41 +182,54 @@ internal sealed class StatusBar
         var miniMin = new Vector2(pos.X + (width - miniW) * 0.5f, pos.Y + (h - miniH) * 0.5f);
         var miniMax = miniMin + new Vector2(miniW, miniH);
 
-        // CLOSE (✕) pill: the tablet-window close control, IMMEDIATELY LEFT of the centre pill
-        // (the "-"/app-name pill). It is a separate, semantically distinct control:
-        // minimising collapses to the mini device (TabletOpen stays true, TabletMinimized flips
-        // true); closing closes the tablet window COMPLETELY (TabletOpen false, shrinking to
-        // nothing) — the plugin and the HTTP bridge keep running. Same pill family as the
-        // centre pill: same height, corner radius, Surface wash, themed outline, RowHover on
-        // hover; the glyph is the atlas-safe Dingbat ✕ (Security/TabletClosePill.Glyph).
-        var closeRect = TabletClosePill.Rect(miniMin, miniH, scale);
-        var closeMin = closeRect.Min;
-        var closeMax = closeRect.Max;
-        ImGui.SetCursorScreenPos(closeMin);
-        ImGui.InvisibleButton("##status-close", new Vector2(closeMax.X - closeMin.X, closeMax.Y - closeMin.Y));
-        var closeHovered = ImGui.IsItemHovered();
-        var closePressed = ImGui.IsItemClicked(ImGuiMouseButton.Left);
-        dl.AddRectFilled(closeMin, closeMax, TabletChrome.GuiColor(closeHovered ? TabletChrome.RowHover : TabletChrome.WithAlpha(TabletChrome.Surface, 0.72f)), miniH * 0.5f);
-        dl.AddRect(closeMin, closeMax, TabletChrome.GuiColor(TabletChrome.OutlineFor().Stroke), miniH * 0.5f, ImDrawFlags.RoundCornersAll, 1f * scale);
-        var closeGlyphW = ImGui.CalcTextSize(TabletClosePill.Glyph).X;
-        // Optical centring: centre the glyph's INK box on the pill (the text-line-box centring
-        // left the symbol small/high). Falls back to the old line-box origin when the glyph has
-        // no usable ink rect in the active font.
-        var closeFallback = new Vector2(closeMin.X + ((closeMax.X - closeMin.X) - closeGlyphW) * 0.5f, closeMin.Y + (miniH - ImGui.GetTextLineHeight()) * 0.5f);
-        var closeOrigin = TryGlyphInk(TabletClosePill.Glyph, out var closeInk)
-            ? PillInk.Origin(closeMin, closeMax, closeInk, closeFallback)
-            : closeFallback;
-        dl.AddText(closeOrigin,
-            TabletChrome.GuiColor(closeHovered ? TabletChrome.Text : TabletChrome.Muted), TabletClosePill.Glyph);
-        if (closeHovered)
-            _hoverTooltip = TabletClosePill.Tooltip;
-        // Publish the close pill's rect for the shell's outside-close safe zone (the pill sits
-        // in the status bar, i.e. inside the "click outside the app window" strip): a click on
-        // it closes the window and must never also fire the shell's CloseApp. One-frame-behind
-        // like the notifications chip's rect.
-        NotificationsProvider.Instance.SetClosePillRect(closeMin, closeMax, true);
-        if (closePressed)
-            CloseWindowRequested?.Invoke();
+        // CLOSE (✖) pill: the tablet-window close control, IMMEDIATELY LEFT of the centre pill.
+        // HOME-SCREEN ONLY (user directive): while an app is open the pill disappears — an open
+        // app is left via the centre pill (home) or the app's own controls, and closing the
+        // window happens from home. Minimising collapses to the mini device (TabletOpen stays
+        // true, TabletMinimized flips true); closing closes the tablet window COMPLETELY
+        // (TabletOpen false, shrinking to nothing) — the plugin and the HTTP bridge keep
+        // running. Same pill family as the centre pill: same height, corner radius, Surface
+        // wash, themed outline, RowHover on hover; the glyph is the heavy ✖ (U+2716, Noto
+        // Emoji — Security/TabletClosePill.Glyph).
+        if (!hasApp)
+        {
+            var closeRect = TabletClosePill.Rect(miniMin, miniH, scale);
+            var closeMin = closeRect.Min;
+            var closeMax = closeRect.Max;
+            ImGui.SetCursorScreenPos(closeMin);
+            ImGui.InvisibleButton("##status-close", new Vector2(closeMax.X - closeMin.X, closeMax.Y - closeMin.Y));
+            var closeHovered = ImGui.IsItemHovered();
+            var closePressed = ImGui.IsItemClicked(ImGuiMouseButton.Left);
+            dl.AddRectFilled(closeMin, closeMax, TabletChrome.GuiColor(closeHovered ? TabletChrome.RowHover : TabletChrome.WithAlpha(TabletChrome.Surface, 0.72f)), miniH * 0.5f);
+            dl.AddRect(closeMin, closeMax, TabletChrome.GuiColor(TabletChrome.OutlineFor().Stroke), miniH * 0.5f, ImDrawFlags.RoundCornersAll, 1f * scale);
+            var closeGlyphW = ImGui.CalcTextSize(TabletClosePill.Glyph).X;
+            // Optical centring: centre the glyph's INK box on the pill (the text-line-box centring
+            // left the symbol small/high). Falls back to the old line-box origin when the glyph has
+            // no usable ink rect in the active font.
+            var closeFallback = new Vector2(closeMin.X + ((closeMax.X - closeMin.X) - closeGlyphW) * 0.5f, closeMin.Y + (miniH - ImGui.GetTextLineHeight()) * 0.5f);
+            var closeOrigin = TryGlyphInk(TabletClosePill.Glyph, out var closeInk)
+                ? PillInk.Origin(closeMin, closeMax, closeInk, closeFallback)
+                : closeFallback;
+            // Full Text ink, matching the ➖ beside it (the old Muted-at-rest made the ✖ read
+            // faded next to the centre pill; hover is already distinguished by the RowHover wash).
+            dl.AddText(closeOrigin,
+                TabletChrome.GuiColor(TabletChrome.Text), TabletClosePill.Glyph);
+            if (closeHovered)
+                _hoverTooltip = TabletClosePill.Tooltip;
+            // Publish the close pill's rect for the shell's outside-close safe zone (the pill sits
+            // in the status bar, i.e. inside the "click outside the app window" strip): a click on
+            // it closes the window and must never also fire the shell's CloseApp. One-frame-behind
+            // like the notifications chip's rect.
+            NotificationsProvider.Instance.SetClosePillRect(closeMin, closeMax, true);
+            if (closePressed)
+                CloseWindowRequested?.Invoke();
+        }
+        else
+        {
+            // No close pill this frame: clear the published rect so the outside-close safe zone
+            // does not keep serving the last home frame's pill while an app is open.
+            NotificationsProvider.Instance.SetClosePillRect(default, default, false);
+        }
 
         ImGui.SetCursorScreenPos(miniMin);
         ImGui.InvisibleButton("##status-minimize", new Vector2(miniW, miniH));
