@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Radio
+- **The music app is now called Overture** — same app, same features, same station; only the name has changed.
 - **Optional media components (opt-in)** — the Radio app can now offer one-time downloads of helper components (link resolver, script engine, video engine) that future media features will build on. This is **entirely optional**: nothing downloads unless you press Install, plain internet-radio streaming still needs no downloads and works exactly as before, and declining simply keeps those future features unavailable. Each row shows what the component does and its size before you choose, downloads come from the component's official published release (pinned and checksum-verified), and you can dismiss the panel forever. Windows, Wine/Proton and native Linux users each get the right variant for their system automatically.
 - **Radio stays free of extra installs** — the stream itself is unchanged: fully managed in-game MP3 decode, no codecs, no system libraries, no accounts.
 
