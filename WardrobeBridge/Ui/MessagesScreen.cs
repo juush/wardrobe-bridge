@@ -569,7 +569,7 @@ internal sealed class MessagesScreen
         var peer = _peer!;
         var state = _messenger!.Sync.StateOf(peer);
         var blocks = _messenger!.Sync.BlocksFor(peer);
-        var rows = SyncMenu.ItemsFor(state, blocks);
+        var rows = SyncMenu.ItemsFor(state, blocks, _messenger!.MirrorEnabledByUs(peer));
         if (rows is null)
         {
             _syncMenuOpen = false; // unpaired mid-open: nothing to show
@@ -659,17 +659,22 @@ internal sealed class MessagesScreen
                     TabletChrome.GuiColor(r.Disabled ? TabletChrome.Muted : TabletChrome.Text), r.Label);
                 if (hit && !r.Disabled)
                 {
-                    if (r.Id == SyncMenu.IdUnpair)
+                    switch (SyncMenu.ActionFor(r.Id))
                     {
-                        var reply = _messenger!.Sync.LocalAction(peer, SyncPairs.Event.Revoke, approve: false);
-                        if (reply is not null)
-                            _messenger!.SendEnvelope(peer, reply);
-                        _syncMenuOpen = false;
-                    }
-                    else
-                    {
-                        var newBlocks = SyncMenu.AfterClick(blocks, r.Id);
-                        _messenger!.Sync.SetBlocks(peer, newBlocks);
+                        case SyncMenu.RowAction.Unpair:
+                            var reply = _messenger!.Sync.LocalAction(peer, SyncPairs.Event.Revoke, approve: false);
+                            if (reply is not null)
+                                _messenger!.SendEnvelope(peer, reply);
+                            _messenger!.ForgetMirrorFor(peer);
+                            _syncMenuOpen = false;
+                            break;
+                        case SyncMenu.RowAction.ToggleLiveMirror:
+                            _messenger!.ToggleMirror(peer);
+                            break;
+                        default:
+                            var newBlocks = SyncMenu.AfterClick(blocks, r.Id);
+                            _messenger!.Sync.SetBlocks(peer, newBlocks);
+                            break;
                     }
                 }
                 ImGui.PopID();

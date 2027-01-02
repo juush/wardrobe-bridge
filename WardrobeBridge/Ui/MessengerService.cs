@@ -300,6 +300,197 @@ internal sealed class MessengerService
         }
     }
 
+    // ── live mirror (the flagship Lucarne mode) ────────────────────────────────────────────
+
+    /// <summary>Per-peer sender debounce machines: each mirrored peer has its own quiet-period
+    /// state machine (the hash it last SENT to that peer). In memory only — a restart resets it,
+    /// the first new capture re-sends the worn state (harmless: the receiver drops an unchanged
+    /// doc hash). Guarded by <see cref="_mirrorGate"/>.</summary>
+    private readonly Dictionary<string, LiveMirror.CaptureDebounce> _mirrorDebounce = new(StringComparer.OrdinalIgnoreCase);
+    private readonly object _mirrorGate = new();
+
+    /// <summary>Last worn-state hash we observed (sender side); null = unknown. The capture
+    /// tick compares it against the freshly captured hack so a state that did not change does
+    /// not restart the quiet period on every tick.</summary>
+    private string? _lastObservedMirrorHash;
+    private DateTime _lastMirrorCaptureAt = DateTime.MinValue;
+
+    /// <summary>True when the pair's mirror is live (paired, not blocked, both sides enabled,
+    /// key present). The sender captures and ships a generation; the receiver auto-applies.</summary>
+    public bool MirrorActive(string peer) => _sync.MirrorActive(peer);
+
+    /// <summary>True when this side's mirror toggle is on for the pair (checked mirror row).</summary>
+    public bool MirrorEnabledByUs(string peer)
+    {
+        var s = _sync.MirrorSessionOf(peer);
+        return s is not null && s.LocalEnabled && s.State != LiveMirror.MirrorState.Off;
+    }
+
+    /// <summary>The local user's live-mirror toggle (the sync menu row). Returns true when the
+    /// toggle changed something; the invite/off envelope is sent via the encoded tell path and
+    /// a system line records the local action.</summary>
+    public bool ToggleMirror(string peer)
+    {
+        var enabling = !MirrorEnabledByUs(peer);
+        var env = _sync.SetMirrorEnabled(peer, enabling);
+        if (enabling)
+        {
+            if (env is not null)
+                SendEnvelopeQuiet(peer, env);
+            AddMessage(peer, null, outgoing: false, body: "you enabled the live mirror", system: true);
+            return env is not null;
+        }
+        if (env is not null)
+            SendEnvelopeQuiet(peer, env);
+        AddMessage(peer, null, outgoing: false, body: "you disabled the live mirror", system: true);
+        ForgetMirror(peer);
+        return true;
+    }
+
+    /// <summary>An inbound sync.live.on / sync.live.off arrived. Runs the session transition,
+    /// sends any reply (the invitee's ack), and lands an honest system line for every state
+    /// change. Silent for stale/duplicate signals (the inbox decides).</summary>
+    private void HandleMirrorEnvelope(string peer, string name, string kind, string? data)
+    {
+        if (kind == SyncEnvelope.KindLiveOn)
+        {
+            var invite = LiveMirror.ParseOn(data);
+            if (invite is null) return;
+            var before = _sync.MirrorSessionOf(peer)?.State ?? LiveMirror.MirrorState.Off;
+            var reply = _sync.OnMirrorInvite(peer, invite);
+            if (reply is not null)
+                SendEnvelopeQuiet(peer, reply);
+            var after = _sync.MirrorSessionOf(peer)?.State ?? LiveMirror.MirrorState.Off;
+            if (after == before) return;
+            switch (after)
+            {
+                case LiveMirror.MirrorState.Active:
+                    AddMessage(peer, name, outgoing: false, body: "live mirror enabled", system: true);
+                    break;
+                case LiveMirror.MirrorState.InvitedByPeer:
+                    AddMessage(peer, name, outgoing: false, body: "invited you to a live mirror (toggle it in the sync menu)", system: true);
+                    break;
+            }
+            return;
+        }
+        // sync.live.off: disable or decline. Only a state change lands a line.
+        var wasBefore = _sync.MirrorSessionOf(peer)?.State ?? LiveMirror.MirrorState.Off;
+        _sync.OnMirrorOff(peer, LiveMirror.ParseOff(data));
+        var now = _sync.MirrorSessionOf(peer)?.State ?? LiveMirror.MirrorState.Off;
+        if (now == wasBefore) return;
+        AddMessage(peer, name, outgoing: false, body: "live mirror disabled", system: true);
+        ForgetMirror(peer);
+    }
+
+    /// <summary>Drop the per-peer sender state (mirror off / paused / revoked). Public: the
+    /// Messages screen calls it when the user unpairs.</summary>
+    public void ForgetMirrorFor(string peer) => ForgetMirror(peer);
+
+    /// <summary>Drop the per-peer sender state (mirror off / paused / revoked).</summary>
+    private void ForgetMirror(string peer)
+    {
+        lock (_mirrorGate)
+            _mirrorDebounce.Remove(peer);
+    }
+
+    /// <summary>
+    /// One framework-tick capture step for the live mirror (sender side). Called by the tick
+    /// loop when any pair's mirror is active: captures the worn state once (bounded cadence),
+    /// hashes it, and asks each mirrored peer's debounce machine whether a generation is due.
+    /// Nothing is captured while no mirror is live. The IPC reads are awaited off the tick
+    /// thread (the caller fire-and-forgets the returned task).
+    /// </summary>
+    private async Task TickMirrorCaptureAsync(Glamourer glamourer, CustomizePlus? customize, SimpleHeels? heels, JobTracker jobTracker)
+    {
+        // Cheap gate first: no active mirror → no capture at all.
+        var active = _sync.Peers
+            .Where(p => (SyncPairs.PairState)p.State == SyncPairs.PairState.Paired && MirrorActive(p.Key))
+            .Select(p => p.Key)
+            .ToList();
+        if (active.Count == 0) return;
+
+        var now = DateTime.UtcNow;
+        if ((now - _lastMirrorCaptureAt).TotalMilliseconds < 1000) return;
+        _lastMirrorCaptureAt = now;
+
+        var (gAvailable, _, _, state) = await glamourer.CurrentStateAsync().ConfigureAwait(false);
+        if (state is null) return;
+        System.Text.Json.JsonElement? customizeEl = null;
+        string? heelsJson = null;
+        try
+        {
+            if (customize is not null)
+            {
+                var (_, _, profile) = await customize.CurrentProfileAsync().ConfigureAwait(false);
+                if (profile is not null)
+                {
+                    var flat = OutfitExtras.FlattenCustomize(profile.Value);
+                    if (flat is not null && !OutfitExtras.IsEmptyCustomize(flat)) customizeEl = flat;
+                }
+            }
+            if (heels is not null)
+                (_, _, heelsJson) = await heels.CaptureAsync().ConfigureAwait(false);
+        }
+        catch (Exception e)
+        {
+            _log.Warning(e, "Atelier: live mirror capture failed");
+        }
+        string? job = null;
+        try
+        {
+            var jobId = jobTracker.CurrentJobId;
+            if (jobId.HasValue) job = Jobs.Abbreviation(jobId.Value);
+        }
+        catch { /* job is informational in the hash; a failure just drops it */ }
+        var design = System.Text.Json.JsonDocument.Parse(state.ToString(Newtonsoft.Json.Formatting.None)).RootElement.Clone();
+        var hash = LiveMirror.HashOf(LiveCapture.ToLite(design, customizeEl, heelsJson, job));
+
+        // Observe the hash against every mirrored peer's debounce machine (a no-op for a peer
+        // whose machine already saw this hash; the quiet period decides when a generation ships).
+        var due = new List<string>();
+        lock (_mirrorGate)
+        {
+            if (hash != _lastObservedMirrorHash)
+                _lastObservedMirrorHash = hash;
+            foreach (var peer in active)
+            {
+                if (!_mirrorDebounce.TryGetValue(peer, out var machine))
+                {
+                    machine = new LiveMirror.CaptureDebounce();
+                    _mirrorDebounce[peer] = machine;
+                }
+                if (machine.Observe(hash) is not null)
+                    due.Add(peer);
+            }
+        }
+        foreach (var peer in due)
+        {
+            // The capture document is what the app sender streams; it is stamped with a fresh
+            // generation in its `name` (LiveCapture.GenTag) for the receiver's ordering.
+            var handler = MirrorGenerationReady;
+            if (handler is null)
+            {
+                // No app sender attached (app closed): the peer never gets this generation.
+                // Allow the same hash to be captured again later instead of swallowing it.
+                lock (_mirrorGate)
+                    if (_mirrorDebounce.TryGetValue(peer, out var m)) m.ForgetSent();
+                continue;
+            }
+            var gen = _sync.NextMirrorGen(peer);
+            handler(peer, gen, state.ToString(Newtonsoft.Json.Formatting.None), customizeEl?.GetRawText(), heelsJson, job);
+        }
+    }
+
+    /// <summary>Raised by the capture tick when a generation is due for a mirrored peer: (peer,
+    /// generation hex, design JSON, customize JSON?, heels JSON?, job). The app's live-mirror
+    /// sender (which holds the relay channel) turns this into a `live` message.</summary>
+    public event Action<string, string, string, string?, string?, string?>? MirrorGenerationReady;
+
+    /// <summary>The game-facing services the live-mirror capture tick reads (Glamourer state,
+    /// Customize+ profile, SimpleHeels subset, current job). Null in tests without the game;
+    /// wired from Plugin after construction.</summary>
+    public (Glamourer Glamourer, CustomizePlus? Customize, SimpleHeels? Heels, JobTracker Jobs)? MirrorCapture { get; set; }
+
     /// <summary>Framework tick hook for transfer timeouts: expires overdue offers/stalls,
     /// tells the peer via sync.tx.cancel and lands a "failed" system line.</summary>
     private void TickTransfers()
@@ -540,10 +731,10 @@ internal sealed class MessengerService
     }
 
     /// <summary>
-    /// Queues an outgoing message for a peer. The text is emoji-substituted, encoded to wire
-    /// chunks (marker + base64/deflate, split to the chat length budget) and each chunk is
-    /// sent as a /tell on the next framework ticks, paced. Returns false if it could not be
-    /// encoded (empty/too long) or when not logged in.
+    /// Queues ONE outgoing message for a peer as a single /tell on the next framework tick. The
+    /// text is emoji-substituted and capped/trimmed to the one-line tell budget (a message is
+    /// never split into several tells). Returns false when nothing is left to send (empty or
+    /// whitespace) or when not logged in.
     /// </summary>
     public bool Send(string peer, string? displayName, string text)
     {
@@ -610,6 +801,8 @@ internal sealed class MessengerService
             SyncEnvelope.KindSyncApprove => "you approved the sync",
             SyncEnvelope.KindSyncDeny => "you declined the sync request",
             SyncEnvelope.KindSyncCancel => "you revoked the sync pair",
+            SyncEnvelope.KindLiveOn => null, // the mirror toggle lands its own "you enabled/disabled" line
+            SyncEnvelope.KindLiveOff => null,
             _ => null,
         };
         if (note is not null)
@@ -617,46 +810,28 @@ internal sealed class MessengerService
     }
 
     /// <summary>
-    /// Splits a plain-text message into single-line tell-sized chunks: one chunk when it fits
-    /// (the common case — sent verbatim), otherwise numbered continuations ("(1/2) …") so the
-    /// recipient always sees readable text, never wire gibberish. Empty/whitespace-only text
-    /// yields no chunks. Guarded by MaxMessageChars/MaxChunks from the codec's limits.
+    /// Turns a plain-text message into its single tell line. Multi-message support is gone, so
+    /// this never splits: the text is capped at <see cref="MessageCodec.MaxMessageChars"/>, new
+    /// lines collapse to spaces, and anything beyond the one-line tell budget is cut. Returns an
+    /// empty list for empty/whitespace-only text (nothing to send). The tell budget is the
+    /// game's ~180-char line minus the "/tell Name@World " prefix; request the send in
+    /// <see cref="Send"/> — a message that does not fit comes back empty there rather than
+    /// being split.
     /// </summary>
     private static IReadOnlyList<string> PlainChunks(string text)
     {
         var t = text.Trim();
         if (t.Length == 0)
             return Array.Empty<string>();
+        if (t.Length > MessageCodec.MaxMessageChars)
+            t = t[..MessageCodec.MaxMessageChars];
         // Tell budget: /tell "Name@World " eats some of the game's ~180-char line, so keep the
-        // body comfortably under it; minus room for a "(12/12) " continuation prefix.
+        // body comfortably under it.
         const int maxBody = 150;
         var single = t.Replace("\n", " ").Replace("\r", " ").Trim();
-        if (single.Length <= maxBody)
-            return new[] { single };
-        // Multi-line or long: chunk on whitespace so words are never cut in half.
-        var words = single.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        var chunks = new List<string>();
-        var cur = string.Empty;
-        foreach (var w in words)
-        {
-            var attempt = cur.Length == 0 ? w : cur + " " + w;
-            if (attempt.Length <= maxBody)
-                cur = attempt;
-            else
-            {
-                if (cur.Length > 0) chunks.Add(cur);
-                cur = w.Length > maxBody ? w[..maxBody] : w; // pathological unbroken word
-            }
-        }
-        if (cur.Length > 0) chunks.Add(cur);
-        if (chunks.Count > MessageCodec.MaxChunks)
-            return Array.Empty<string>();
-        if (chunks.Count == 1)
-            return chunks;
-        var result = new List<string>(chunks.Count);
-        for (var i = 0; i < chunks.Count; i++)
-            result.Add($"({i + 1}/{chunks.Count}) {chunks[i]}");
-        return result;
+        if (single.Length > maxBody)
+            single = single[..maxBody].TrimEnd();
+        return single.Length == 0 ? Array.Empty<string>() : new[] { single };
     }
 
     /// <summary>Frees the messenger (plugin unload): unhooks events and flushes history.</summary>
@@ -763,6 +938,11 @@ internal sealed class MessengerService
             HandleTransferEnvelope(peer, name, kind, data);
             return;
         }
+        if (kind is SyncEnvelope.KindLiveOn or SyncEnvelope.KindLiveOff)
+        {
+            HandleMirrorEnvelope(peer, name, kind, data);
+            return;
+        }
         var before = _sync.StateOf(peer);
         var reply = _sync.OnEnvelope(peer, kind);
         if (reply is not null)
@@ -842,6 +1022,11 @@ internal sealed class MessengerService
             foreach (var (peer, env) in _sync.ExpireOverdue())
                 SendEnvelope(peer, env);
             TickTransfers();
+            // Live mirror: when any pair's mirror is live, capture the worn state on a bounded
+            // cadence and let each peer's debounce machine decide when a generation is due.
+            // The tick fire-and-forgets the async capture; the cadence gate keeps it single-flight.
+            if (MirrorCapture != null)
+                _ = TickMirrorCaptureAsync(MirrorCapture.Value.Glamourer, MirrorCapture.Value.Customize, MirrorCapture.Value.Heels, MirrorCapture.Value.Jobs);
             if (_outbox.Count == 0)
                 return;
             var now = DateTime.UtcNow;

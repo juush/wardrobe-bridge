@@ -337,6 +337,11 @@ public sealed class HttpBridge : IDisposable
             handler = HandleOutfitsCaptureAsync;
             return true;
         }
+        if (req.Method == "POST" && req.Path == "/sync/live/capture")
+        {
+            handler = HandleSyncLiveCaptureAsync;
+            return true;
+        }
         return false;
     }
 
@@ -563,6 +568,8 @@ public sealed class HttpBridge : IDisposable
             return HandleSyncGc(req);
         if (req.Method == "GET" && req.Path == "/sync/status")
             return new(200, new { ok = true, blobs = _syncStore.OnDiskHashes().Count, bytes = _syncStore.CacheBytes(), cap_bytes = _config.SyncStorageCapBytes > 0 ? _config.SyncStorageCapBytes : BlobStore.DefaultCapBytes, mods = _syncStore.TrackedMods().Count });
+        if (req.Method == "GET" && req.Path == "/sync/live/state")
+            return HandleSyncLiveState();
 
         return new(404, new { error = "Not found." });
     }
@@ -1120,6 +1127,86 @@ public sealed class HttpBridge : IDisposable
             customize,
             heels,
             errors = errors is { Count: > 0 } ? errors : null,
+        });
+    }
+
+    /// <summary>
+    /// POST /sync/live/capture → the live-mirror SENDER's worn-state capture: behaves like
+    /// POST /outfits/capture (Glamourer state + flattened Customize+ profile + SimpleHeels
+    /// subset) and additionally returns the hash of the hash-relevant view
+    /// (<see cref="LiveMirror.HashOf"/>) plus the current job abbreviation and the cache cap
+    /// facts the app needs for its cap guard. The app's live-mirror sender compares the hash and
+    /// only emits a generation when it changed.
+    /// </summary>
+    private async Task<HttpResponse> HandleSyncLiveCaptureAsync()
+    {
+        var errors = new Dictionary<string, string?>();
+        var (gAvailable, character, gError, state) = await _glamourer.CurrentStateAsync().ConfigureAwait(false);
+        if (gError is not null) errors["glamourer"] = gError;
+        System.Text.Json.JsonElement? customize = null;
+        if (_customize is not null)
+        {
+            var (cAvail, cError, profile) = await _customize.CurrentProfileAsync().ConfigureAwait(false);
+            if (cError is not null) errors["customize"] = cError;
+            if (profile is not null)
+            {
+                var flat = OutfitExtras.FlattenCustomize(profile.Value);
+                if (flat is not null && !OutfitExtras.IsEmptyCustomize(flat))
+                    customize = flat;
+            }
+            else if (!cAvail && !errors.ContainsKey("customize"))
+            {
+                errors["customize"] = "Customize+ is not available.";
+            }
+        }
+        string? heels = null;
+        if (_heels is not null)
+        {
+            var (hAvail, hError, subsetJson) = await _heels.CaptureAsync().ConfigureAwait(false);
+            if (hError is not null) errors["heels"] = hError;
+            heels = subsetJson;
+        }
+        var jobId = _jobTracker.CurrentJobId;
+        var job = jobId.HasValue ? Security.Jobs.Abbreviation(jobId.Value) : null;
+        string? hash = null;
+        if (state is not null)
+        {
+            try
+            {
+                var design = System.Text.Json.JsonDocument.Parse(state.ToString(Formatting.None)).RootElement.Clone();
+                var designEl = (System.Text.Json.JsonElement?)design;
+                hash = LiveMirror.HashOf(LiveCapture.ToLite(designEl, customize, heels, job));
+            }
+            catch (Exception e)
+            {
+                errors["hash"] = e.Message;
+            }
+        }
+        return new(200, new
+        {
+            ok = state is not null,
+            available = gAvailable,
+            character,
+            state,
+            customize,
+            heels,
+            job,
+            hash,
+            errors = errors is { Count: > 0 } ? errors : null,
+        });
+    }
+
+    /// <summary>GET /sync/live/state → the live-mirror receiver's cap facts: cache bytes so
+    /// far, the effective cap (config cap, or the BlobStore default when 0), and whether a
+    /// pair mirror is paused by the cap. Pushed by the plugin when a cap pause flips.</summary>
+    private HttpResponse HandleSyncLiveState()
+    {
+        var cap = _config.SyncStorageCapBytes > 0 ? _config.SyncStorageCapBytes : BlobStore.DefaultCapBytes;
+        return new(200, new
+        {
+            ok = true,
+            cache_bytes = _syncStore.CacheBytes(),
+            cap_bytes = cap,
         });
     }
 

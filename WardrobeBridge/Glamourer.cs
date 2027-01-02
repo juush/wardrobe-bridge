@@ -345,8 +345,51 @@ public sealed class Glamourer : IDisposable
         }
     }
 
+    // ── change notifications (live mirror capture trigger) ─────────────────────────────────
+
+    private global::Glamourer.Api.Helpers.EventSubscriber<nint>? _stateChangedSub;
+    private bool _stateChangedSubscribed;
+
+    /// <summary>Raised on the framework thread whenever Glamourer reports a state change for
+    /// the local player. The live-mirror capture tick listens (debounce/quiet period lives
+    /// there). Subscribing is best-effort: an IPC label mismatch or a missing Glamourer leaves
+    /// the mirror on its framework-tick hash poll (still correct, just less immediate).</summary>
+    public event Action? StateChanged;
+
+    /// <summary>Subscribe to Glamourer's StateChanged event (idempotent). Call once at startup;
+    /// failures are swallowed and logged.</summary>
+    public void SubscribeStateChanged()
+    {
+        if (_stateChangedSubscribed) return;
+        try
+        {
+            _stateChangedSub = global::Glamourer.Api.IpcSubscribers.StateChanged.Subscriber(_pi, OnGlamourerStateChanged);
+            _stateChangedSubscribed = true;
+        }
+        catch (Exception e)
+        {
+            _log.Warning(e, "Atelier: Glamourer StateChanged subscribe failed (mirror falls back to poll)");
+        }
+    }
+
+    private void OnGlamourerStateChanged(nint address)
+    {
+        try
+        {
+            // Only the local player's own object: other actors' glamour changes are noise.
+            var player = _objects.LocalPlayer;
+            if (player is null || address != player.Address) return;
+            StateChanged?.Invoke();
+        }
+        catch
+        {
+            // Never let an IPC callback throw into Glamourer.
+        }
+    }
+
     public void Dispose()
     {
+        try { _stateChangedSub?.Dispose(); } catch { /* IPC gone */ }
         _gate.Dispose();
     }
 }

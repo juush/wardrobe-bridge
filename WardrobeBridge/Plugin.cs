@@ -104,6 +104,13 @@ public sealed class Plugin : IDalamudPlugin
         // Headless for now: no panels are registered. Future UI modules call _ui.Add(panel).
         // The Settings "Messaging" switch is read live on every hook/tick (no restart needed).
         Messenger = new Ui.MessengerService(Log, () => _configuration.MessagingEnabled);
+        // Live-mirror capture tick reads these (Glamourer state, C+ profile, heels subset, job).
+        Messenger.MirrorCapture = (_glamourer, _customize, _heels, jobTracker);
+        // Glamourer change notifications: subscribe once so the capture tick could be driven
+        // immediately; the tick's own cadence gate remains the authority (the subscription is
+        // best-effort and a label mismatch falls back to the poll).
+        try { _glamourer.SubscribeStateChanged(); }
+        catch (Exception e) { Log.Warning(e, "Atelier: could not subscribe to Glamourer change notifications"); }
         // The Radio service runs its own stream/decode/playback task; the Settings "Radio"
         // switch gates it through RadioGate on every play request and toggle flip.
         var radio = new Radio.RadioService(_configuration, Log, Radio.RadioService.TryGetAudioProvider(PluginInterface, Log));
