@@ -122,19 +122,71 @@ internal sealed class TwitchScreen : IDisposable
 
     /// <summary>Draw the screen inside the content rect. <paramref name="contentPos"/> /
     /// <paramref name="contentSize"/> are the app content area (after the tablet's own inset),
-    /// <paramref name="scale"/> the tablet font scale.</summary>
+    /// <paramref name="scale"/> the tablet font scale. A link input + Resolve row sits at the
+    /// top (the same shape as the Music tab's row) because the screen owns its resolve flow:
+    /// pressing Resolve (or Enter) calls <see cref="ResolveLink"/> with the typed text.</summary>
     public void Draw(Vector2 contentPos, Vector2 contentSize, float scale)
     {
         PumpVideos();
         PumpLookup();
 
-        var layout = TwitchScreenLayout.Compute(
-            new TwitchRect(contentPos.X, contentPos.Y, contentSize.X, contentSize.Y), scale);
+        var s = MathF.Max(0.01f, scale);
+        var lineH = ImGui.GetTextLineHeight();
+        var rowH = lineH + 8f * s;
+        var gap = 8f * s;
 
-        DrawChat(layout.Chat, scale);
-        DrawVideo(layout, scale);
-        DrawVolume(layout.Volume, scale);
-        DrawPills(layout.Pills, scale);
+        // ---- Link input + Resolve row (the screen's own entry point) -------------------------
+        var inputW = MathF.Max(60f, contentSize.X - 96f * s - gap);
+        var inputP = new Vector2(contentPos.X, contentPos.Y);
+        ImGui.SetCursorScreenPos(inputP);
+        ImGui.SetNextItemWidth(inputW);
+        ImGui.PushStyleColor(ImGuiCol.FrameBg, TabletChrome.GuiColor(TabletChrome.WithAlpha(TabletChrome.Track, 0.55f)));
+        ImGui.PushStyleColor(ImGuiCol.FrameBgHovered, TabletChrome.GuiColor(TabletChrome.RowHover));
+        ImGui.PushStyleColor(ImGuiCol.FrameBgActive, TabletChrome.GuiColor(TabletChrome.AccentDim));
+        ImGui.PushStyleColor(ImGuiCol.Text, TabletChrome.GuiColor(TabletChrome.Text));
+        ImGui.PushStyleColor(ImGuiCol.TextDisabled, TabletChrome.GuiColor(TabletChrome.Muted));
+        ImGui.PushStyleVar(ImGuiStyleVar.FrameRounding, 8f * s);
+        ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new Vector2(8f * s, 4f * s));
+        var entered = ImGui.InputTextWithHint("##twitch-url", TwitchTestRowCore.UrlHint, ref _draft,
+            TwitchTestRowCore.MaxUrlLength, ImGuiInputTextFlags.EnterReturnsTrue);
+        ImGui.PopStyleVar(2);
+        ImGui.PopStyleColor(5);
+        var canResolve = TwitchTestRowCore.CanResolve(_draft);
+        if (entered && canResolve)
+            ResolveLink(_draft);
+
+        var btnP = new Vector2(inputP.X + inputW + gap, contentPos.Y);
+        var btnW = MathF.Min(96f * s, MathF.Max(0f, contentSize.X - inputW - gap * 2f));
+        var btnH = rowH;
+        ImGui.SetCursorScreenPos(btnP);
+        var btnClicked = ImGui.InvisibleButton("##twitch-resolve", new Vector2(btnW, btnH));
+        var btnHover = ImGui.IsItemHovered();
+        if (btnHover && canResolve) ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
+        var btnFill = !canResolve ? TabletChrome.WithAlpha(TabletChrome.Track, 0.55f)
+            : btnHover ? TabletChrome.Accent
+            : TabletChrome.Track;
+        var dl = ImGui.GetWindowDrawList();
+        dl.AddRectFilled(btnP, btnP + new Vector2(btnW, btnH), TabletChrome.GuiColor(btnFill), 8f * s);
+        var resolveLabel = TwitchTestRowCore.ResolveButtonLabel(
+            _videoState == TwitchVideoState.Resolving
+            || _audioPublish.Task.Status == TaskStatus.WaitingForActivation
+            || _lookupPublish.Task.Status == TaskStatus.WaitingForActivation);
+        var labelW = ImGui.CalcTextSize(resolveLabel).X;
+        dl.AddText(new Vector2(btnP.X + (btnW - labelW) * 0.5f, btnP.Y + (btnH - lineH) * 0.5f),
+            TabletChrome.GuiColor(canResolve ? TabletChrome.Text : TabletChrome.Muted), resolveLabel);
+        if (btnClicked && canResolve)
+            ResolveLink(_draft);
+
+        // The layout below starts under the input row.
+        var below = contentPos.Y + rowH + gap;
+        var remaining = MathF.Max(0f, contentPos.Y + contentSize.Y - below);
+        var layout = TwitchScreenLayout.Compute(
+            new TwitchRect(contentPos.X, below, contentSize.X, remaining), s);
+
+        DrawChat(layout.Chat, s);
+        DrawVideo(layout, s);
+        DrawVolume(layout.Volume, s);
+        DrawPills(layout.Pills, s);
 
         // The ImGui cursor ends below everything we drew so the screen's scroll height is sane.
         ImGui.SetCursorScreenPos(new Vector2(contentPos.X, contentPos.Y + contentSize.Y));
