@@ -361,6 +361,32 @@ public class TwitchStreamRulesTests
     }
 
     [Fact]
+    public void ContainerFor_prefers_the_ext_x_map_init_and_sniffs_without_one()
+    {
+        // Twitch's live audio_only playlist is fMP4 now: EXT-X-MAP init + .mp4 fragments. The
+        // init presence is the strong signal even if the fragment head is short.
+        var initUri = new Uri("https://seg.example/init.mp4");
+        var segUri = new Uri("https://seg.example/1.mp4");
+        var fmp4 = new TwitchHlsSegment(segUri, 1, 2.0, false, initUri);
+        var ts = new TwitchHlsSegment(new Uri("https://seg.example/1.ts"), 1, 2.0, false, null);
+
+        Assert.Equal(TwitchStreamRules.LiveSegmentContainer.Mp4Fragments,
+            TwitchStreamRules.ContainerFor(fmp4, ReadOnlySpan<byte>.Empty));
+
+        // No init: the bytes decide — an ftyp/styp/moof/sidx box head means fMP4, a TS sync
+        // packet head means MPEG-TS, and nothing recognisable falls back to the historical TS.
+        var mp4Head = new byte[] { 0, 0, 0, 0x1C, (byte)'s', (byte)'t', (byte)'y', (byte)'p' };
+        Assert.Equal(TwitchStreamRules.LiveSegmentContainer.Mp4Fragments,
+            TwitchStreamRules.ContainerFor(ts, mp4Head));
+        var tsHead = new byte[TwitchStreamSniff.HeadLength];
+        tsHead[0] = 0x47; tsHead[188] = 0x47;
+        Assert.Equal(TwitchStreamRules.LiveSegmentContainer.MpegTs,
+            TwitchStreamRules.ContainerFor(ts, tsHead));
+        Assert.Equal(TwitchStreamRules.LiveSegmentContainer.MpegTs,
+            TwitchStreamRules.ContainerFor(ts, ReadOnlySpan<byte>.Empty));
+    }
+
+    [Fact]
     public void ExpectedDownloadBytes_clamps_and_defaults()
     {
         Assert.Equal(500, TwitchStreamRules.ExpectedDownloadBytes(500, 1000));

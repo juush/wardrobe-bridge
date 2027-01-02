@@ -395,6 +395,29 @@ public static class TwitchStreamRules
         return Transport.Direct;
     }
 
+    /// <summary>The container a live HLS segment carries. Twitch's live audio_only playlist
+    /// moved from MPEG-TS (.ts) to fMP4 (EXT-X-MAP init + .mp4 fragments); the pipeline
+    /// decides per segment which demux route to take.</summary>
+    public enum LiveSegmentContainer
+    {
+        /// <summary>MPEG-TS: demux PAT/PMT→PES → ADTS AAC → temp .aac → decode.</summary>
+        MpegTs = 0,
+        /// <summary>fMP4 fragments: init segment + fragment → temp .mp4 → decode.</summary>
+        Mp4Fragments = 1,
+    }
+
+    /// <summary>Pick the demux route for one live segment. The playlist's EXT-X-MAP wins (an
+    /// init segment means fMP4 — the live channel's current shape). Without an init, the first
+    /// bytes decide via the sniffer (ftyp/styp/moof/sidx → fMP4; a 0x47 TS sync → TS). An
+    /// empty/garbage head falls back to TS, the historical live shape.</summary>
+    public static LiveSegmentContainer ContainerFor(TwitchHlsSegment segment, ReadOnlySpan<byte> head)
+    {
+        if (segment.InitUri is not null) return LiveSegmentContainer.Mp4Fragments;
+        return TwitchStreamSniff.SniffBytes(head) == TwitchDecoder.Mp4Aac
+            ? LiveSegmentContainer.Mp4Fragments
+            : LiveSegmentContainer.MpegTs;
+    }
+
     /// <summary>The buffer size to request when downloading a whole clip / segment into a temp
     /// file: the expected content length clamped to [0, <paramref name="capBytes"/>]. A server
     /// that omits the length gets the cap; the download loop enforces it per read.</summary>

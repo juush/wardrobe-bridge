@@ -515,9 +515,10 @@ internal sealed class TwitchPcmStream : Stream
         }
     }
 
-    /// <summary>One live segment: download the .ts (or ADTS / fMP4), demux TS → ADTS, write the
-    /// elementary audio to a temp .aac, decode it and feed the buffer. Returns false when the
-    /// segment could not be fetched (the caller stops this reload pass).</summary>
+    /// <summary>One live segment: download the .ts (or fMP4 fragment with its EXT-X-MAP init),
+    /// route by container — TS → demux to ADTS AAC → temp .aac; fMP4 → init + fragment → temp
+    /// .mp4 — then decode it and feed the buffer. Returns false when the segment could not be
+    /// fetched (the caller stops this reload pass).</summary>
     private async Task<bool> ProcessLiveSegmentAsync(TwitchTs.Demuxer demuxer, TwitchHlsSegment segment, CancellationToken ct)
     {
         byte[] data;
@@ -530,6 +531,13 @@ internal sealed class TwitchPcmStream : Stream
         {
             _log?.Invoke($"[twitch] live segment fetch failed (seq {segment.Sequence}): {e.Message}");
             return false;
+        }
+
+        var container = TwitchStreamRules.ContainerFor(segment, data.AsSpan(0, Math.Min(data.Length, TwitchStreamSniff.HeadLength)));
+        if (container == TwitchStreamRules.LiveSegmentContainer.Mp4Fragments)
+        {
+            await DecodeLiveMp4SegmentAsync(segment, data, ct).ConfigureAwait(false);
+            return true;
         }
 
         if (segment.Discontinuity) demuxer.Reset();
@@ -555,6 +563,44 @@ internal sealed class TwitchPcmStream : Stream
             DeleteFile(path);
         }
         return true;
+    }
+
+    /// <summary>Decode one live fMP4 segment: the playlist's EXT-X-MAP init segment is the
+    /// container header (ftyp+moov) and the segment is moof+mdat fragments; MediaFoundationReader
+    /// needs them in ONE file, so write init + segment to a temp .mp4 and decode it. Refuse to
+    /// guess when the playlist never gave an init (an fMP4 fragment without moov is undecodable).
+    /// </summary>
+    private async Task DecodeLiveMp4SegmentAsync(TwitchHlsSegment segment, byte[] data, CancellationToken ct)
+    {
+        var initUri = segment.InitUri
+            ?? throw new TwitchStreamException(TwitchError.DecodeUnsupported, "live fMP4 segment has no init map");
+        byte[] init;
+        try
+        {
+            init = await GetBytesAsync(initUri, SegmentCapBytes, ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception e)
+        {
+            _log?.Invoke($"[twitch] live init fetch failed (seq {segment.Sequence}): {e.Message}");
+            return;
+        }
+
+        var path = _temp.NewPath("live", ".mp4");
+        Track(path);
+        try
+        {
+            await using (var file = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.Read, 64 * 1024, useAsync: true))
+            {
+                await file.WriteAsync(init.AsMemory(0, init.Length), ct).ConfigureAwait(false);
+                await file.WriteAsync(data.AsMemory(0, data.Length), ct).ConfigureAwait(false);
+            }
+            await DecodeFileToPcmAsync(path, ct, ownFile: false).ConfigureAwait(false);
+        }
+        finally
+        {
+            DeleteFile(path);
+        }
     }
 
     // ---- decode -----------------------------------------------------------------------------
