@@ -38,6 +38,8 @@ public sealed class HttpBridge : IDisposable
     private readonly SimpleHeels? _heels;
     /// <summary>P2P mod-sync blob cache + synthetic mod ledger (plugin config dir).</summary>
     private readonly SyncStore _syncStore;
+    /// <summary>Lazy persistent index of existing Penumbra mod files (have-exchange + local-file resolution).</summary>
+    private readonly LocalModIndex _localIndex;
     private readonly TcpListener _listener;
     private readonly CancellationTokenSource _cts = new();
     private readonly string? _token;
@@ -83,6 +85,7 @@ public sealed class HttpBridge : IDisposable
         _customize = customize;
         _heels = heels;
         _syncStore = new SyncStore(pluginInterface.ConfigDirectory.FullName);
+        _localIndex = new LocalModIndex(pluginInterface.ConfigDirectory.FullName);
         _listener = new TcpListener(IPAddress.Loopback, _config.Port);
         // Per-install API token: persisted in the plugin config folder (and mirrored to
         // <Penumbra config>/wardrobe_token.txt on start / config change so the app can read it).
@@ -545,7 +548,9 @@ public sealed class HttpBridge : IDisposable
         }
         // P2P mod-sync storage routes (app data plane hands verified blobs + manifests here).
         if (req.Method == "GET" && req.Path == "/sync/have")
-            return HandleSyncHave();
+            return HandleSyncHave(req);
+        if (req.Method == "GET" && req.Path == "/sync/index")
+            return HandleSyncIndex(req);
         if (req.Method == "PUT" && req.Path == "/sync/blob")
             return HandleSyncBlob(req);
         if (req.Method == "POST" && req.Path == "/sync/assemble")
@@ -1647,11 +1652,44 @@ public sealed class HttpBridge : IDisposable
 
     /// <summary>GET /sync/have → the receiver's cached blob hashes as compact chunks (the
     /// have-exchange payload: 32-hex prefixes, ≤ 96 KiB per chunk).</summary>
-    private HttpResponse HandleSyncHave()
+    private HttpResponse HandleSyncHave(HttpRequest req)
     {
-        var chunks = BlobStore.EncodeHaveChunks(_syncStore.HaveHashes());
-        return new(200, new { ok = true, chunks, count = _syncStore.HaveHashes().Count });
+        // PRIVACY: when the app passes the offer's manifest hashes (?hashes=<comma list> via
+        // the x-query-hashes header), the response is the INTERSECTION of the cache + the
+        // local mod index with those offered hashes only — the library index never leaves the
+        // plugin. Without the parameter the cache hashes are returned (the previous contract).
+        var offeredParam = req.Headers.TryGetValue("x-query-hashes", out var v) ? v : null;
+        if (!string.IsNullOrWhiteSpace(offeredParam))
+        {
+            var offered = offeredParam.Split(',', StringSplitOptions.RemoveEmptyEntries).Select(Uri.UnescapeDataString).ToList();
+            var chunks = _localIndex.IntersectForManifest(offered, _syncStore.HaveHashes());
+            return new(200, new { ok = true, chunks, count = BlobStore.DecodeHavePrefixes(string.Join(",", chunks)).Count });
+        }
+        var cacheChunks = BlobStore.EncodeHaveChunks(_syncStore.HaveHashes());
+        return new(200, new { ok = true, chunks = cacheChunks, count = _syncStore.HaveHashes().Count });
     }
+
+    /// <summary>GET /sync/index — the local mod index (hashes + paths count, no raw paths,
+    /// for the future UI) and the drive of one idle pacing tick: GET /sync/index?tick=N scans
+    /// at most N files and returns {scanned, complete, entries}.</summary>
+    private HttpResponse HandleSyncIndex(HttpRequest req)
+    {
+        var tickStr = req.Headers.TryGetValue("x-query-tick", out var t) ? t : null;
+        if (int.TryParse(tickStr, out var tick) && tick > 0)
+        {
+            var root = _penumbra.ModRoot();
+            var skip = new HashSet<string>(_penumbra.ModList().Keys.Where(k => k.EndsWith(SyncStore.SyntheticSuffix, StringComparison.OrdinalIgnoreCase)
+                || k.Contains(SyncStore.SyntheticSuffix + " ", StringComparison.OrdinalIgnoreCase)).Select(k => Path.Combine(root ?? "", k)), StringComparer.OrdinalIgnoreCase);
+            var cursor = _indexCursor;
+            var hashed = _localIndex.ScanBatch(root, tick, ref cursor, out var complete, skip);
+            _indexCursor = complete ? 0 : cursor;
+            if (complete) _localIndex.Save();
+            return new(200, new { ok = true, scanned = hashed, complete, entries = _localIndex.Count });
+        }
+        return new(200, new { ok = true, entries = _localIndex.Count, hashes = _localIndex.Hashes().Count });
+    }
+
+    private int _indexCursor;
 
     /// <summary>PUT /sync/blob — body bytes arrive as base64 JSON: {"hash":"&lt;sha256&gt;","size":N,
     /// "b64":"..."} (POST /sync/blob with the same JSON is accepted too; the body stays under the
@@ -1695,7 +1733,7 @@ public sealed class HttpBridge : IDisposable
         var source = json.Value<string>("source");
         var nameOverride = json.Value<string>("name");
         var built = new List<object>();
-        var plans = _syncStore.AssembleAll(manifest, _penumbra.ModList().Keys, nameOverride);
+        var plans = _syncStore.AssembleAll(manifest, _penumbra.ModList().Keys, nameOverride, _localIndex);
         if (plans is null)
             return new(409, new { error = "A blob in the manifest is not cached." });
         try
@@ -1715,8 +1753,8 @@ public sealed class HttpBridge : IDisposable
                     try { Directory.Delete(target, true); } catch { /* best effort */ }
                     return new(409, new { error = $"Penumbra returned {ec} while adding '{plan.FolderName}'." });
                 }
-                _syncStore.RegisterMod(plan.FolderName, plan.Name, plan.Author, plan.Version, plan.BlobHashes);
-                built.Add(new { folder = plan.FolderName, files = plan.Files.Count });
+                _syncStore.RegisterMod(plan.FolderName, plan.Name, plan.Author, plan.Version, plan.BlobHashes, plan.ExternalHashes);
+                built.Add(new { folder = plan.FolderName, files = plan.Files.Count, external = plan.Files.Count(f => f.External) });
             }
             return new(200, new { ok = true, mods = built });
         }

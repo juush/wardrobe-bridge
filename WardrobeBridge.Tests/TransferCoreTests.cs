@@ -709,3 +709,263 @@ public class TransferPillTests
         Assert.Null(SyncPrompt.TransferTooltip("nope"));
     }
 }
+
+public class LocalModIndexTests : IDisposable
+{
+    private readonly string _cfg;
+    private readonly string _root;
+
+    public LocalModIndexTests()
+    {
+        _cfg = Path.Combine(Path.GetTempPath(), "wb-idx-cfg-" + Guid.NewGuid().ToString("n"));
+        _root = Path.Combine(Path.GetTempPath(), "wb-idx-mods-" + Guid.NewGuid().ToString("n"));
+        Directory.CreateDirectory(_cfg);
+        Directory.CreateDirectory(Path.Combine(_root, "Real Mod", "chara"));
+    }
+
+    public void Dispose()
+    {
+        try { Directory.Delete(_cfg, true); } catch { }
+        try { Directory.Delete(_root, true); } catch { }
+    }
+
+    private string WriteModFile(string rel, string content)
+    {
+        var p = Path.Combine(_root, "Real Mod", rel);
+        Directory.CreateDirectory(Path.GetDirectoryName(p)!);
+        File.WriteAllText(p, content);
+        return p;
+    }
+
+    [Fact]
+    public void Scan_hashes_mod_files_once_and_persists()
+    {
+        var a = WriteModFile("chara/a.mdl", "alpha");
+        var b = WriteModFile("chara/b.tex", "beta");
+        // meta/config files are not indexed.
+        File.WriteAllText(Path.Combine(_root, "Real Mod", "meta.json"), "{}");
+        var idx = new LocalModIndex(_cfg);
+        var cursor = 0;
+        var hashed = idx.ScanBatch(_root, 1000, ref cursor, out var complete);
+        Assert.Equal(2, hashed);
+        Assert.True(complete);
+        Assert.Equal(2, idx.Count);
+        var ha = FileDigest.Sha256Hex(System.Text.Encoding.UTF8.GetBytes("alpha"));
+        var hb = FileDigest.Sha256Hex(System.Text.Encoding.UTF8.GetBytes("beta"));
+        Assert.Equal(a, idx.ResolveLive(ha));
+        Assert.Equal(b, idx.ResolveLive(hb));
+        Assert.True(idx.Save());
+        // Reload: entries persist; a second scan re-hashes NOTHING (size+mtime unchanged).
+        var idx2 = new LocalModIndex(_cfg);
+        Assert.Equal(2, idx2.Count);
+        var cursor2 = 0;
+        var again = idx2.ScanBatch(_root, 1000, ref cursor2, out var complete2);
+        Assert.Equal(0, again);
+        Assert.True(complete2);
+    }
+
+    [Fact]
+    public void Incremental_batch_caps_work_per_tick_and_rehashes_changed_files()
+    {
+        WriteModFile("chara/1.mdl", "one");
+        WriteModFile("chara/2.mdl", "two");
+        WriteModFile("chara/3.mdl", "three");
+        var idx = new LocalModIndex(_cfg);
+        var cursor = 0;
+        var h1 = idx.ScanBatch(_root, 1, ref cursor, out var done1);
+        Assert.Equal(1, h1);
+        Assert.False(done1);
+        var h2 = idx.ScanBatch(_root, 10, ref cursor, out var done2);
+        Assert.Equal(2, h2);
+        Assert.True(done2);
+        Assert.Equal(3, idx.Count);
+        // Change one file's content + mtime: exactly one re-hash on the next full scan.
+        var p = Path.Combine(_root, "Real Mod", "chara/1.mdl");
+        File.WriteAllText(p, "ONE-changed");
+        File.SetLastWriteTimeUtc(p, DateTime.UtcNow.AddMinutes(5));
+        var cursor2 = 0;
+        var h3 = idx.ScanBatch(_root, 100, ref cursor2, out var done3);
+        Assert.True(done3);
+        Assert.Equal(1, h3);
+        Assert.Equal(3, idx.Count);
+        var newHash = FileDigest.Sha256Hex(System.Text.Encoding.UTF8.GetBytes("ONE-changed"));
+        Assert.Equal(p, idx.ResolveLive(newHash));
+        Assert.Null(idx.ResolveLive(FileDigest.Sha256Hex(System.Text.Encoding.UTF8.GetBytes("one"))));
+    }
+
+    [Fact]
+    public void Deleted_file_is_pruned_when_scan_completes()
+    {
+        var p = WriteModFile("chara/gone.mdl", "gone");
+        var idx = new LocalModIndex(_cfg);
+        var cursor = 0;
+        idx.ScanBatch(_root, 100, ref cursor, out _);
+        var h = FileDigest.Sha256Hex(System.Text.Encoding.UTF8.GetBytes("gone"));
+        Assert.Equal(p, idx.ResolveLive(h));
+        File.Delete(p);
+        cursor = 0;
+        var h2 = idx.ScanBatch(_root, 100, ref cursor, out var complete);
+        Assert.Equal(0, h2);
+        Assert.True(complete);
+        Assert.Null(idx.Resolve(h));
+        Assert.Equal(0, idx.Count);
+    }
+
+    [Fact]
+    public void Privacy_have_intersection_never_leaks_library_hashes()
+    {
+        var secretPath = WriteModFile("chara/secret.mdl", "library-only-secret");
+        var offered = WriteModFile("chara/offered.mdl", "offered-file");
+        var idx = new LocalModIndex(_cfg);
+        var cursor = 0;
+        idx.ScanBatch(_root, 1000, ref cursor, out _);
+        var secretHash = FileDigest.Sha256Hex(System.Text.Encoding.UTF8.GetBytes("library-only-secret"));
+        var offeredHash = FileDigest.Sha256Hex(System.Text.Encoding.UTF8.GetBytes("offered-file"));
+        Assert.NotNull(idx.Resolve(secretHash));
+        var cacheHash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        // The offer names ONLY offeredHash; the response must contain only it (plus cache hits
+        // that are ALSO in the offer).
+        var chunks = idx.IntersectForManifest(new[] { offeredHash, cacheHash }, new[] { cacheHash, secretHash });
+        var prefixes = BlobStore.DecodeHavePrefixes(string.Join(",", chunks));
+        Assert.True(BlobStore.HasCompact(prefixes, offeredHash));
+        // The cache hash is in the offer and in the cache → included.
+        Assert.True(BlobStore.HasCompact(prefixes, cacheHash));
+        // The library-only hash is NOT in the offer → MUST NOT appear.
+        Assert.False(BlobStore.HasCompact(prefixes, secretHash));
+        Assert.Equal(2, prefixes.Count);
+    }
+}
+
+public class LocalResolutionAndSelfHealTests : IDisposable
+{
+    private readonly string _cfg;
+    private readonly string _root;
+    private readonly string _modRoot;
+
+    public LocalResolutionAndSelfHealTests()
+    {
+        _cfg = Path.Combine(Path.GetTempPath(), "wb-res-cfg-" + Guid.NewGuid().ToString("n"));
+        _root = Path.Combine(Path.GetTempPath(), "wb-res-mods-" + Guid.NewGuid().ToString("n"));
+        _modRoot = Path.Combine(_root, "Installed Mod");
+        Directory.CreateDirectory(_cfg);
+        Directory.CreateDirectory(_modRoot);
+    }
+
+    public void Dispose()
+    {
+        try { Directory.Delete(_cfg, true); } catch { }
+        try { Directory.Delete(_root, true); } catch { }
+    }
+
+    [Fact]
+    public void Resolution_prefers_cache_then_local_file_and_references_in_place()
+    {
+        // One file already in the sync cache (cached), one only in an installed mod (local).
+        var n = new SyncStore(_cfg);
+        var cachedBytes = System.Text.Encoding.ASCII.GetBytes("cached-body");
+        var hCached = FileDigest.Sha256Hex(cachedBytes);
+        n.PutBlob(cachedBytes);
+        var localText = "local-mod-body";
+        var localPath = Path.Combine(_modRoot, "chara", "b.mdl");
+        Directory.CreateDirectory(Path.GetDirectoryName(localPath)!);
+        File.WriteAllText(localPath, localText);
+        var hLocal = FileDigest.Sha256Hex(System.Text.Encoding.UTF8.GetBytes(localText));
+        var idx = new LocalModIndex(_cfg);
+        var cursor = 0;
+        idx.ScanBatch(_root, 100, ref cursor, out _);
+        Assert.Equal(localPath, idx.ResolveLive(hLocal));
+        var manifest = new TransferManifest
+        {
+            Mods =
+            {
+                new TransferManifest.ModEntry
+                {
+                    Name = "Mixed", Author = "A", Version = "1",
+                    Files =
+                    {
+                        new TransferManifest.FileEntry { Hash = hCached, Size = cachedBytes.Length, GamePath = "chara/a.mdl" },
+                        new TransferManifest.FileEntry { Hash = hLocal, Size = localText.Length, GamePath = "chara/b.mdl" },
+                    },
+                },
+            },
+        };
+        var plans = n.AssembleAll(manifest, Array.Empty<string>(), null, idx)!;
+        Assert.NotNull(plans);
+        var plan = plans[0];
+        var a = plan.Files.Single(f => f.GamePath == "chara/a.mdl");
+        var b = plan.Files.Single(f => f.GamePath == "chara/b.mdl");
+        Assert.False(a.External);
+        Assert.Equal(Path.Combine(_cfg, "sync", "store", hCached), a.BlobPath);
+        Assert.True(b.External);
+        // Referenced IN PLACE: the redirect points at the installed mod's own file, and NO
+        // copy landed in the blob cache.
+        Assert.Equal(localPath, b.BlobPath);
+        Assert.Equal(new[] { hCached }, plan.BlobHashes);
+        Assert.Equal(new[] { hLocal }, plan.ExternalHashes);
+        Assert.False(File.Exists(Path.Combine(_cfg, "sync", "store", hLocal)));
+        // The synthetic mod folder lists no copied game file either.
+        var staging = n.WriteSyntheticMod(plan, "peer");
+        var def = File.ReadAllText(Path.Combine(staging, "default_mod.json"));
+        Assert.Contains(localPath.Replace("\\", "\\\\"), def.Replace("\\", "\\\\"));
+        n.RegisterMod(plan.FolderName, plan.Name, plan.Author, plan.Version, plan.BlobHashes, plan.ExternalHashes);
+        // External refs are FREE: GC sees the cached blob referenced and never counts the
+        // external hash as a cache reference (it is not in the cache anyway).
+        Assert.DoesNotContain(hLocal, n.OnDiskHashes());
+        Assert.Contains(hCached, n.ReferencedHashes());
+        Assert.DoesNotContain(hLocal, n.ReferencedHashes());
+    }
+
+    [Fact]
+    public void Missing_blob_and_missing_local_fails_closed()
+    {
+        var n = new SyncStore(_cfg);
+        var manifest = new TransferManifest
+        {
+            Mods =
+            {
+                new TransferManifest.ModEntry
+                {
+                    Name = "Gap", Files = { new TransferManifest.FileEntry { Hash = new string('a', 64), Size = 1, GamePath = "chara/x.mdl" } },
+                },
+            },
+        };
+        Assert.Null(n.AssembleAll(manifest, Array.Empty<string>(), null, new LocalModIndex(_cfg)));
+    }
+
+    [Fact]
+    public void Self_heal_reports_dead_external_refs_and_cache_fallback_takes_over()
+    {
+        var n = new SyncStore(_cfg);
+        var localPath = Path.Combine(_modRoot, "chara", "c.mdl");
+        Directory.CreateDirectory(Path.GetDirectoryName(localPath)!);
+        File.WriteAllText(localPath, "self-heal-body");
+        var h = FileDigest.Sha256Hex(System.Text.Encoding.UTF8.GetBytes("self-heal-body"));
+        var idx = new LocalModIndex(_cfg);
+        var cursor = 0;
+        idx.ScanBatch(_root, 100, ref cursor, out _);
+        var manifest = new TransferManifest
+        {
+            Mods =
+            {
+                new TransferManifest.ModEntry
+                {
+                    Name = "Heal", Files = { new TransferManifest.FileEntry { Hash = h, Size = 14, GamePath = "chara/c.mdl" } },
+                },
+            },
+        };
+        var plan = n.AssembleAll(manifest, Array.Empty<string>(), null, idx)![0];
+        Assert.True(plan.Files[0].External);
+        n.RegisterMod(plan.FolderName, plan.Name, plan.Author, plan.Version, plan.BlobHashes, plan.ExternalHashes);
+        Assert.Empty(n.SelfHeal(plan.FolderName, idx));
+        // The user deletes their installed mod -> the external redirect is dead.
+        File.Delete(localPath);
+        Assert.Equal(new[] { h }, n.SelfHeal(plan.FolderName, idx));
+        // The re-fetch (have-exchange) lands the blob in the cache -> resolution prefers the
+        // cache now and the dead external is no longer needed.
+        n.PutBlob(System.Text.Encoding.UTF8.GetBytes("self-heal-body"));
+        Assert.Empty(n.SelfHeal(plan.FolderName, idx));
+        var replan = n.AssembleAll(manifest, Array.Empty<string>(), null, idx)![0];
+        Assert.False(replan.Files[0].External);
+        Assert.Equal(Path.Combine(_cfg, "sync", "store", h), replan.Files[0].BlobPath);
+    }
+}

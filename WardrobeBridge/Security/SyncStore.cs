@@ -57,6 +57,9 @@ public sealed class SyncStore
         public string Version { get; set; } = "";
         /// <summary>Distinct blob hashes this synthetic mod references.</summary>
         public List<string> Blobs { get; set; } = new();
+        /// <summary>Hashes redirected to EXISTING LOCAL mod files (not cache blobs — never
+        /// counted for GC; recorded only so self-heal can detect a vanished local file).</summary>
+        public List<string> Externals { get; set; } = new();
     }
 
     public sealed record GcReport(List<string> Reclaimable, long ReclaimableBytes);
@@ -94,6 +97,7 @@ public sealed class SyncStore
                 {
                     Folder = r.Folder, Name = r.Name ?? "", Author = r.Author ?? "", Version = r.Version ?? "",
                     Blobs = (r.Blobs ?? new List<string>()).Where(FileDigest.IsValidHash).Distinct().ToList(),
+                    Externals = (r.Externals ?? new List<string>()).Where(FileDigest.IsValidHash).Distinct().ToList(),
                 };
             }
         }
@@ -258,8 +262,8 @@ public sealed class SyncStore
     /// manifest mod. Null (fail closed) when any blob in the manifest is not cached. The
     /// caller performs the folder write + Penumbra.AddMod for each plan.</summary>
     public sealed record AssemblePlan(string FolderName, string StagingDir, List<AssembledFile> Files,
-        string Name, string Author, string Version, List<string> BlobHashes);
-    public sealed record AssembledFile(string GamePath, string BlobPath, string Hash);
+        string Name, string Author, string Version, List<string> BlobHashes, List<string> ExternalHashes);
+    public sealed record AssembledFile(string GamePath, string BlobPath, string Hash, bool External = false);
 
     public AssemblePlan? Assemble(TransferManifest manifest, IEnumerable<string> existingFolders, string? nameOverride = null)
     {
@@ -270,15 +274,31 @@ public sealed class SyncStore
     /// <summary>Plan EVERY mod in the manifest (one synthetic Penumbra mod per manifest mod,
     /// each with its own collision-safe folder and FileSwaps redirects). Null when any blob is
     /// not cached (fail closed).</summary>
-    public List<AssemblePlan>? AssembleAll(TransferManifest manifest, IEnumerable<string> existingFolders, string? nameOverride = null)
+    public List<AssemblePlan>? AssembleAll(TransferManifest manifest, IEnumerable<string> existingFolders, string? nameOverride = null, LocalModIndex? localIndex = null)
     {
         if (!Available) return null;
         if (manifest.Mods is null || manifest.Mods.Count == 0) return null;
+        // Resolution order per file hash: (1) sync cache blob → (2) EXISTING LOCAL FILE from
+        // the index (referenced in place: the redirect points at the installed mod's own file,
+        // nothing is copied into the cache) → (3) missing: the caller must fetch it first
+        // (blob PUT or, when the local file disappears later, re-run the have-exchange).
+        // Fail closed: any hash with neither a cached blob nor a live local file → null.
+        var localPathByHash = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var m in manifest.Mods)
             foreach (var f in m.Files)
             {
-                var p = BlobStore.BlobPath(ConfigDir, f.Hash);
-                if (p is null || !File.Exists(p)) return null;
+                if (localPathByHash.ContainsKey(f.Hash) || File.Exists(BlobStore.BlobPath(ConfigDir, f.Hash) ?? ""))
+                    continue;
+                var local = localIndex?.ResolveLive(f.Hash);
+                if (local is not null)
+                    localPathByHash[f.Hash] = local;
+            }
+        foreach (var m in manifest.Mods)
+            foreach (var f in m.Files)
+            {
+                var blob = BlobStore.BlobPath(ConfigDir, f.Hash);
+                var cached = blob is not null && File.Exists(blob);
+                if (!cached && !localPathByHash.ContainsKey(f.Hash)) return null;
             }
         var taken = existingFolders.ToList();
         var plans = new List<AssemblePlan>();
@@ -288,16 +308,48 @@ public sealed class SyncStore
             var name = i == 0 && !string.IsNullOrWhiteSpace(nameOverride) ? nameOverride! : mod.Name;
             var folder = UniqueFolderName(name, taken);
             taken.Add(folder);
-            var files = mod.Files.Select(f => new AssembledFile(f.GamePath, BlobStore.BlobPath(ConfigDir, f.Hash)!, f.Hash)).ToList();
-            plans.Add(new AssemblePlan(folder, Path.Combine(ModsDir, folder), files, name, mod.Author, mod.Version,
-                mod.Files.Select(f => f.Hash).Distinct(StringComparer.Ordinal).ToList()));
+            var files = new List<AssembledFile>();
+            foreach (var f in mod.Files)
+            {
+                var blob = BlobStore.BlobPath(ConfigDir, f.Hash)!;
+                if (File.Exists(blob))
+                    files.Add(new AssembledFile(f.GamePath, blob, f.Hash, External: false));
+                else
+                    files.Add(new AssembledFile(f.GamePath, localPathByHash[f.Hash], f.Hash, External: true));
+            }
+            // Blobs = hashes served from the cache (GC-counted) — external local files are
+            // FREE and deliberately NOT recorded as cache refs (they live in the user's mods).
+            var blobs = files.Where(x => !x.External).Select(x => x.Hash).Distinct(StringComparer.Ordinal).ToList();
+            var externals = files.Where(x => x.External).Select(x => x.Hash).Distinct(StringComparer.Ordinal).ToList();
+            plans.Add(new AssemblePlan(folder, Path.Combine(ModsDir, folder), files, name, mod.Author, mod.Version, blobs, externals));
         }
         return plans;
     }
 
+    /// <summary>Self-heal check: re-resolve any EXTERNAL reference whose local file vanished
+    /// (mod deleted / replaced). Returns the hashes that need re-fetching via the have-exchange
+    /// (their redirect is dead); an empty list means everything still resolves. The caller
+    /// then re-runs the transfer for those hashes and re-assembles — cache blobs win on the
+    /// next assembly because resolution prefers the cache.</summary>
+    public List<string> SelfHeal(string folder, LocalModIndex localIndex)
+    {
+        lock (_gate)
+        {
+            if (!_refs.TryGetValue(folder, out var row)) return new List<string>();
+            var dead = new List<string>();
+            foreach (var h in row.Externals)
+            {
+                var live = localIndex.ResolveLive(h);
+                if (live is null && !File.Exists(BlobStore.BlobPath(ConfigDir, h) ?? ""))
+                    dead.Add(h);
+            }
+            return dead;
+        }
+    }
+
     /// <summary>Record a tracked synthetic mod (after its folder is placed + added to
     /// Penumbra) so its blobs are refcounted against GC. Replaces any row with the same folder.</summary>
-    public void RegisterMod(string folder, string name, string author, string version, IEnumerable<string> blobs)
+    public void RegisterMod(string folder, string name, string author, string version, IEnumerable<string> blobs, IEnumerable<string>? externals = null)
     {
         lock (_gate)
         {
@@ -305,6 +357,7 @@ public sealed class SyncStore
             {
                 Folder = folder, Name = name ?? "", Author = author ?? "", Version = version ?? "",
                 Blobs = blobs.Where(FileDigest.IsValidHash).Distinct(StringComparer.Ordinal).ToList(),
+                Externals = (externals ?? Array.Empty<string>()).Where(FileDigest.IsValidHash).Distinct(StringComparer.Ordinal).ToList(),
             };
             SaveRefsLocked();
         }

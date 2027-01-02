@@ -128,6 +128,7 @@
     <Compile Include="../WardrobeBridge/Security/TransferState.cs" Link="TransferState.cs" />
     <Compile Include="../WardrobeBridge/Security/BlobStore.cs" Link="BlobStore.cs" />
     <Compile Include="../WardrobeBridge/Security/SyncStore.cs" Link="SyncStore.cs" />
+    <Compile Include="../WardrobeBridge/Security/LocalModIndex.cs" Link="LocalModIndex.cs" />
     <!-- Home-tile raster icon rules: extraction path, staleness decision, PNG signature. Pure. -->
     <Compile Include="../WardrobeBridge/Security/AppTileIcon.cs" Link="AppTileIcon.cs" />
     <!-- Notifications side-panel uniform-row layout rules: wrap + clamp. Pure. -->
