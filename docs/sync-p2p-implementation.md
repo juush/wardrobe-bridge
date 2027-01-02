@@ -117,7 +117,49 @@ re-send files the user already has on disk:
   reports external hashes whose local file vanished so they can be re-fetched.
 
 ### Swarm seeding (peers as seeders)
-See the separate "Swarm seeding" section below.
+
+Fan-out pain: one broadcaster's home upload serving N joiners concurrently divides bandwidth
+N ways. Lucarne fixes it by making every completed blob turn its holder into a seeder for
+other peers of the SAME transfer on the same relay channel.
+
+**Message shapes** (camelCase, relay event `tx`, same channel `txn:<id>`):
+- `{type:"swarm-req", tx, req, hash, index, chunkSize?}` — "who has chunk `index` of file
+  `hash`?" (`req` = lowercase hex request id, 8..32 chars; `chunkSize` = the chunk grid the
+  requester expects, so a seeder frames on the same grid).
+- `{type:"swarm-rep", tx, req, hash, index, total, frame}` — a seeder's answer: `frame` is the
+  SAME `[nonce][AES-GCM][tag]` chunk frame the broadcaster would send (same per-transfer key,
+  same AAD `txn:<tx>|file:<hash>|chunk:<index>`), base64 in JSON.
+- Supporting additions: `want` now carries the sender's current `chunkSize`; `chunk` carries
+  `chunkSize` too (a seeder can then request on the broadcaster's grid before any chunk is
+  lost).
+
+**Routing rules** (Supabase Realtime is a broadcast channel — no addressing; every peer sees
+every message):
+- Request/reply by REQUEST ID: a requester registers a fresh `req`, broadcasts `swarm-req`,
+  and accepts the FIRST valid `swarm-rep` for that id (`SwarmReplyMatcher` / `SwarmReplyMatcher`
+  TS). Duplicates from other seeders and retransmits are suppressed; replies arriving after
+  the 60 s window are ignored; pending requests are abandoned on expiry.
+- Bounded concurrency: at most **3** swarm chunk requests in flight per joiner
+  (`nextSwarmToRequest` / `NextToRequest`), pumped on a slow cadence (~400 ms) so the
+  broadcaster's own chunk stream stays the primary source and the swarm is a fallback/spread.
+- Every accepted reply is decrypted with the transfer key + the chunk's AAD and verified like
+  any other chunk; the full-file SHA-256 is still verified before the blob is committed. A
+  forged or stale reply simply fails to decrypt and is dropped.
+- A receiver becomes a seeder for a blob only after it VERIFIED and STORED it; it then answers
+  `swarm-req` with the frames it received (the same grid the broadcaster used). The sender
+  answers `swarm-req` on demand (it reads + frames the requested chunk on its current grid) so
+  a joiner can also pull from the broadcaster when its own stream is busy.
+- Inefficiency (honest note): `swarm-rep` replies fan out to everyone on the channel; a peer
+  that already has the chunk ignores them. Venue scale is N<=10, so the waste is acceptable;
+  a future optimization is to reply only to peers that have not ACKed the file (and to skip
+  decryption for chunks already committed).
+
+**Per-peer consent guarantee**: the per-transfer key is sent only in the `sync.tx.offer`
+accepted by each joiner individually. A peer that never accepted the offer does not hold the
+key, so it cannot decrypt or forge chunks and is never served from; `SwarmRouting.MayServe`
+(`holdsTheKey && acceptedTheOffer`) pins the gate. No new consent surface — accepting the
+transfer offer is the consent (and it covers the outfit document's C+/heels legs too).
+
 
 ### Storage (plugin side, Mare-style)
 - Blob cache: `<plugin config>/sync/store/<sha256>` — raw bytes (no compression: no zstd
@@ -221,13 +263,19 @@ Plugin (`WardrobeBridge.Tests/TransferCoreTests.cs`, `SyncMenuTests.cs`, `SyncFo
 - `TransferOutfitTests` / `SyncReceivedOutfitStoreTests` — outfit document round-trip and
   caps, per-leg omission with honest errors, deterministic `sync-<hex>` ids, received outfit
   stored + reloaded with both legs, v1 back-compat next to a received row.
+- `SwarmRoutingTests` — request/reply id + shape validation, first-wins matcher with
+  duplicate suppression and reply-window expiry, bounded concurrency plan, chunk arithmetic,
+  peer have-set bookkeeping, per-peer acceptance gate.
 - `SyncStoreRecordRouteContractTests` — pins the /sync/* route names.
 - `TransferPillTests` — transfer pills per state.
 App (`tests/sync-transfer.test.ts`, `tests/sync-transfer-outfit.test.ts`,
 `tests/sync-transfer-data-plane.test.ts`): chunk probe policy + Free-cap arithmetic, cross-language
 HKDF vector, encrypt/decrypt AAD/tamper, base64, sha256 vector, manifest validation, have-set
 diff, transfer id/channel/AAD naming, framing roundtrip (in/out of order, missing chunk),
-relay message type pins, plugin route-name pins.
+relay message type pins, plugin route-name pins; `tests/sync-transfer-outfit.test.ts`
+(outfit-doc normalization + caps + contracts); `tests/sync-transfer-data-plane.test.ts`
+(have-intersection wiring, outfit on hello, scripted sender/receiver); `tests/sync-transfer-swarm.test.ts`
+(swarm routing primitives + a joiner finishing via swarm-rep with broadcaster chunks blocked).
 Rust: `cargo test` baseline retained (103); `cargo check` clean.
 
 ## Failure modes
@@ -238,6 +286,8 @@ Rust: `cargo test` baseline retained (103); `cargo check` clean.
 - Missing blob at assemble → 409 `A blob in the manifest is not cached`.
 - Penumbra unavailable → assemble 409; the blobs remain cached.
 - Manifest mod name with invalid folder chars → folder falls back to `Wardrobe sync mod`.
+- Swarm: a requester whose swarm-req gets no reply falls back to the broadcaster's own stream;
+  a forged/duplicate/late swarm-rep is dropped (decrypt fails / reply matcher refuses it).
 
 ## Open questions
 - Free-tier 192 KB ceiling vs 256 KB payload cap (see chunk policy note) — decide whether
@@ -249,3 +299,7 @@ Rust: `cargo test` baseline retained (103); `cargo check` clean.
   real deployment may need a small ms delay per chunk to stay under 100 msg/s on Free.
 - No progress relay for the plugin UI beyond system lines; the app's `TransferProgress`
   percent is not yet forwarded back to the plugin.
+- Swarm addressing optimization (reply only to non-ACKed requesters) deferred — broadcast
+  fan-out is acceptable at N<=10.
+- OutfitStore provenance: received outfits are marked only by the `sync-<hex>` id prefix; a
+  source-peer metadata field on OutfitStore is a v2.1 idea (not a schema change now).
