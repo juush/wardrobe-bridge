@@ -332,12 +332,10 @@ internal sealed class KupoScreen
         return t * t;
     }
 
+    /// <summary>The author credit line: "@username" (the app's PostCard convention), falling
+    /// back to the display name / store name / "Wardrobe user" when no username is present.</summary>
     private static string AuthorOf(KupoPost p)
-    {
-        if (!string.IsNullOrWhiteSpace(p.StoreName)) return p.StoreName;
-        if (!string.IsNullOrWhiteSpace(p.DisplayName)) return p.DisplayName;
-        return string.IsNullOrWhiteSpace(p.Username) ? "Wardrobe user" : p.Username;
-    }
+        => PostAuthor.Label(p.Username, p.DisplayName, p.StoreName);
 
     /// <summary>Relative age: "5m" under an hour, "3h" under a day, "2d" beyond.</summary>
     internal static string FormatAge(DateTime createdAt)
@@ -447,7 +445,7 @@ internal sealed class KupoScreen
         else
         {
             dl.AddCircleFilled(ap + new Vector2(avatarS, avatarS) * 0.5f, avatarS * 0.5f, Col(TrackColor()));
-            var initial = string.IsNullOrEmpty(author) ? "?" : author.Substring(0, 1).ToUpperInvariant();
+            var initial = PostAuthor.Initial(post.Username, post.DisplayName, post.StoreName);
             var iw = ImGui.CalcTextSize(initial).X;
             dl.AddText(ap + new Vector2((avatarS - iw) * 0.5f, (avatarS - ImGui.GetTextLineHeight()) * 0.5f), Col(TextColor()), initial);
         }
@@ -963,7 +961,10 @@ internal sealed class KupoScreen
                 ProfileStore.Open(post.AuthorId);
             if (ImGui.IsItemHovered())
                 ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
-            var nameHitW = MathF.Min(MathF.Max(authorNameW, ageX - Gap(scale) - cols.TextX), MathF.Max(0f, contentX + cols.TextW - nameX));
+            // The name hit target is EXACTLY the drawn "@username" text (no overshoot toward
+            // the age or the row body): only the name and the avatar open the profile, every
+            // other spot on the row opens the post modal.
+            var nameHitW = MathF.Max(0f, MathF.Min(authorNameW, contentX + cols.TextW - nameX));
             ImGui.SetCursorScreenPos(new Vector2(nameX, nameY));
             if (ImGui.InvisibleButton($"##kupo-pfp-name-{post.Id}", new Vector2(nameHitW, lineH)))
                 ProfileStore.Open(post.AuthorId);
@@ -1457,6 +1458,22 @@ internal sealed class KupoScreen
             var nameY = headerY - lineH * 0.5f;
             dl.AddText(new Vector2(hx, nameY), Fade(Col(TextColor())), authorName);
             dl.AddText(new Vector2(hx + headerNameW + gap, nameY), Fade(Col(MetaColor())), ageText);
+            // The avatar and the "@username" are the profile links in the detail view too:
+            // tapping either opens the author's profile card; the rest of the modal is not a
+            // profile target.
+            if (post.AuthorId.Length > 0)
+            {
+                ImGui.SetCursorScreenPos(ap);
+                if (ImGui.InvisibleButton($"##kupo-modal-pfp-av-{post.Id}", new Vector2(avatarS, avatarS)))
+                    ProfileStore.Open(post.AuthorId);
+                if (ImGui.IsItemHovered())
+                    ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
+                ImGui.SetCursorScreenPos(new Vector2(hx, nameY));
+                if (ImGui.InvisibleButton($"##kupo-modal-pfp-name-{post.Id}", new Vector2(headerNameW, lineH)))
+                    ProfileStore.Open(post.AuthorId);
+                if (ImGui.IsItemHovered())
+                    ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
+            }
 
             var closeS = ClosePx * scale;
             var closeP = new Vector2(mMax.X - pad - closeS, mMin.Y + pad + (headerH - closeS) * 0.5f);

@@ -159,12 +159,10 @@ internal sealed class AetherLensScreen
             ? (float)d
             : null;
 
+    /// <summary>The author credit line: "@username" (the app's PostCard convention), falling
+    /// back to the display name / store name / "Wardrobe user" when no username is present.</summary>
     private static string AuthorOf(AetherLensPost p)
-    {
-        if (!string.IsNullOrWhiteSpace(p.StoreName)) return p.StoreName;
-        if (!string.IsNullOrWhiteSpace(p.DisplayName)) return p.DisplayName;
-        return p.Username;
-    }
+        => PostAuthor.Label(p.Username, p.DisplayName, p.StoreName);
 
     /// <summary>
     /// Draws the texture cover-fit into [min,max] (scaled up to fill, centered, excess cropped) so it
@@ -321,12 +319,14 @@ internal sealed class AetherLensScreen
             else
             {
                 dl.AddCircleFilled(avatarCentre, avatarS * 0.5f, TabletChrome.GuiColor(TabletChrome.Accent));
-                var initial = string.IsNullOrEmpty(author) ? "?" : author[..1].ToUpperInvariant();
+                var initial = PostAuthor.Initial(p.Username, p.DisplayName, p.StoreName);
                 var iw = ImGui.CalcTextSize(initial).X;
                 dl.AddText(avatarCentre - new Vector2(iw * 0.5f, lineH * 0.5f), TabletChrome.GuiColor(TabletChrome.Text), initial);
             }
+            var authorNameX = ap.X + avatarS + 8f * scale;
+            var authorNameY = cardMin.Y + (rowH - lineH) * 0.5f;
             var authorNameW = ImGui.CalcTextSize(author).X;
-            dl.AddText(new Vector2(ap.X + avatarS + 8f * scale, cardMin.Y + (rowH - lineH) * 0.5f), TabletChrome.GuiColor(TabletChrome.Text), author);
+            dl.AddText(new Vector2(authorNameX, authorNameY), TabletChrome.GuiColor(TabletChrome.Text), author);
             var date = p.CreatedAt.ToLocalTime().ToString("MMM d");
             var dw = ImGui.CalcTextSize(date).X;
             dl.AddText(new Vector2(cardMax.X - 12f * scale - dw, cardMin.Y + (rowH - lineH) * 0.5f), TabletChrome.GuiColor(TabletChrome.Text), date);
@@ -345,14 +345,24 @@ internal sealed class AetherLensScreen
             dl.AddRectFilled(new Vector2(cardMin.X, capY - 6f * scale), cardMax, 0x8C000000u, cardRadius, ImDrawFlags.RoundCornersBottom);
             dl.AddText(new Vector2(capX, capY), TabletChrome.GuiColor(TabletChrome.Text), capLine);
 
-            // Profile picture / author tap: ask the desktop app to open its always-on-top profile
-            // popup. Registered BEFORE the open-card button below — ImGui gives the click to the
-            // first overlapping item, so the open button would otherwise swallow it.
-            ImGui.SetCursorScreenPos(new Vector2(cardMin.X, cardMin.Y));
-            if (ImGui.InvisibleButton($"##aetherlens-pfp-{p.Id}", new Vector2(rowH + avatarS + 8f * scale + authorNameW, rowH)))
-                ProfileStore.Open(p.AuthorId);
-            if (ImGui.IsItemHovered() && InsideFeed(ImGui.GetIO().MousePos))
-                ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
+            // Profile picture / author tap: ONLY the avatar disc and the "@username" text open
+            // the profile (registered as two exact rects BEFORE the open-card button below —
+            // ImGui gives the click to the first overlapping item, so the open button would
+            // otherwise swallow it). Every other spot on the card, including the top scrim
+            // right of the name, stays an open-the-post target.
+            if (p.AuthorId.Length > 0)
+            {
+                ImGui.SetCursorScreenPos(ap);
+                if (ImGui.InvisibleButton($"##aetherlens-pfp-av-{p.Id}", new Vector2(avatarS, avatarS)))
+                    ProfileStore.Open(p.AuthorId);
+                if (ImGui.IsItemHovered() && InsideFeed(ImGui.GetIO().MousePos))
+                    ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
+                ImGui.SetCursorScreenPos(new Vector2(authorNameX, authorNameY));
+                if (ImGui.InvisibleButton($"##aetherlens-pfp-name-{p.Id}", new Vector2(authorNameW, lineH)))
+                    ProfileStore.Open(p.AuthorId);
+                if (ImGui.IsItemHovered() && InsideFeed(ImGui.GetIO().MousePos))
+                    ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
+            }
 
             // Whole card opens the post detail; the card reports hover for the outline/wash.
             ImGui.SetCursorScreenPos(cardMin);
@@ -396,7 +406,21 @@ internal sealed class AetherLensScreen
             TabletChrome.GuiColor(backHovered ? TabletChrome.Accent : TabletChrome.OutlineFor().Stroke), 8f * scale, ImDrawFlags.RoundCornersAll, 1f * scale);
         dl.AddText(new Vector2(backP.X + (backW - ImGui.CalcTextSize(backLabel).X) * 0.5f, backP.Y + (backH - ImGui.GetTextLineHeight()) * 0.5f),
             TabletChrome.GuiColor(TabletChrome.Text), backLabel);
-        dl.AddText(new Vector2(backP.X + backW + 10f * scale, backP.Y + (backH - ImGui.GetTextLineHeight()) * 0.5f), TabletChrome.GuiColor(TabletChrome.Text), AuthorOf(post));
+        // The "@username" next to the back pill is a link to the author's profile card; the
+        // rest of the detail view is not a profile target.
+        var detailAuthor = AuthorOf(post);
+        var detailAuthorW = ImGui.CalcTextSize(detailAuthor).X;
+        var detailAuthorX = backP.X + backW + 10f * scale;
+        var detailAuthorY = backP.Y + (backH - ImGui.GetTextLineHeight()) * 0.5f;
+        dl.AddText(new Vector2(detailAuthorX, detailAuthorY), TabletChrome.GuiColor(TabletChrome.Text), detailAuthor);
+        if (post.AuthorId.Length > 0)
+        {
+            ImGui.SetCursorScreenPos(new Vector2(detailAuthorX, detailAuthorY));
+            if (ImGui.InvisibleButton($"##aetherlens-author-{post.Id}", new Vector2(detailAuthorW, ImGui.GetTextLineHeight())))
+                ProfileStore.Open(post.AuthorId);
+            if (ImGui.IsItemHovered())
+                ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
+        }
 
         var top = contentPos.Y + backH + 4f * scale;
         var bodyH = contentSize.Y - (top - contentPos.Y);
