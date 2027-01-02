@@ -263,8 +263,16 @@ public sealed class TabletPanel : IUiPanel
     /// <summary>Peers floating in their own windows, in the order they were popped out.</summary>
     public IReadOnlyList<string> PoppedPeers => _config.MessagingEnabled ? _popout.Peers : Array.Empty<string>();
 
-    /// <summary>Stops the radio service (plugin teardown). Null-safe for tests.</summary>
-    public void DisposeRadio() => _radio?.Dispose();
+    /// <summary>Stops the radio service and the Twitch audio service (plugin teardown).
+    /// Null-safe for tests.</summary>
+    public void DisposeRadio()
+    {
+        _radio?.Dispose();
+        try { _twitchAudio?.Dispose(); } catch { }
+        _twitchAudio = null;
+        if (TwitchTestRow.PlaybackHost is Security.TwitchAudioService)
+            TwitchTestRow.PlaybackHost = null;
+    }
 
     /// <summary>True when the given peer's chat is floating in its own window.</summary>
     public bool IsPoppedOut(string peer) => _config.MessagingEnabled && _popout.Shows(peer);
@@ -1876,6 +1884,27 @@ public sealed class TabletPanel : IUiPanel
             try { configDir = Plugin.PluginInterface.ConfigDirectory.FullName; } catch { }
             _twitchRow = new TwitchTestRow(configDir, _log);
         }
+        if (_twitchAudio is null)
+        {
+            // Slice 3: the Twitch audio playback service + its audio provider (same singleton the
+            // radio uses). Constructed lazily here (never in the plugin ctor) like the radio
+            // itself; registered as the row's playback host so the Play button becomes live.
+            string? configDir = null;
+            try { configDir = Plugin.PluginInterface.ConfigDirectory.FullName; } catch { }
+            if (!string.IsNullOrEmpty(configDir))
+            {
+                try
+                {
+                    _twitchAudio = new Security.TwitchAudioService(configDir, _log,
+                        Radio.RadioService.TryGetAudioProvider(Plugin.PluginInterface, _log));
+                    _twitchAudio.RegisterAsPlaybackHost();
+                }
+                catch (Exception e)
+                {
+                    _log.Warning(e, "Atelier: could not create the Twitch audio service");
+                }
+            }
+        }
         _radioScreen ??= new RadioScreen(_radio, _radioSetup, _twitchRow);
         _radioScreen.Draw(contentPos, contentSize, scale);
     }
@@ -1885,6 +1914,10 @@ public sealed class TabletPanel : IUiPanel
     /// the same way the setup panel does. Constructed lazily on the first Overture draw (the
     /// resolver only reads files when a link is actually resolved).</summary>
     private TwitchTestRow? _twitchRow;
+
+    /// <summary>The Twitch audio playback service (slice 3): owned here next to the radio so it
+    /// survives screen reconstruction; created lazily on the first Overture draw.</summary>
+    private Security.TwitchAudioService? _twitchAudio;
 
     private void SaveAppPositions()
     {
