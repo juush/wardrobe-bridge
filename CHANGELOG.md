@@ -3,7 +3,7 @@
 ## Unreleased
 
 ### Tablet
-- **Overture's Twitch video now takes about a quarter of the window (top right), with chat filling the rest** — before, the chat column took three quarters of the width and squeezed the video into a sliver on the right; the proportions are now video ~1/4, chat the remainder, so the picture is watchable.
+- **Overture's Twitch video now fills about a quarter of the window, top right** — the video card is sized by the window's height (about half the free height) instead of a fixed quarter of the width, so it sits flush in the top-right corner as a proper corner quarter while chat keeps the remaining space (before, the card was a shallow strip and the picture looked tiny).
 
 ### Whisper
 - **“Send to a friend” now finds the mod you pick** — pressing Send in a mod's drawer or in Whisper's send-a-mod picker failed with “Mod folder not found” for every mod; the chosen mod's folder is now resolved against Penumbra's mod directory before it is read, so the offer goes out as intended.

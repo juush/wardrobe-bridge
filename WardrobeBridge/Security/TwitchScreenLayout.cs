@@ -17,20 +17,26 @@ public readonly record struct TwitchRect(float X, float Y, float W, float H)
 
 /// <summary>
 /// Pure geometry for the Overture TWITCH screen: from the app content rect it derives the
-/// chat column (right of the video, squished), the video card (top-right, 16:9), the volume
-/// strip under the video, and the support pill row under the volume. No ImGui, no IO —
+/// video card (top-right corner, 16:9, about a quarter of the window's AREA), the volume strip
+/// under the video, the support pill row under the volume, and the chat column in the remaining
+/// space (left of the video, squished to whatever the card leaves). No ImGui, no IO —
 /// WardrobeBridge.Tests pins the numbers so the view only draws these rects.
 ///
-/// The approved shape: TOP-RIGHT QUARTER = video card (16:9 capped), the chat column gets the
-/// REST of the width (about 3/4 on a wide tablet), BELOW the video = volume slider,
-/// UNDERNEATH = the Subscribe + support link pills, plus a "Subscriber-only" chip over the
-/// video when the stream restriction says so.
+/// The approved shape: the video card fills the top-right corner up to about a quarter of the
+/// window (half the free height, at most three fifths of the width, 16:9), BELOW the video =
+/// volume slider, UNDERNEATH = the Subscribe + support link pills, and the chat column gets
+/// the rest. Plus a "Subscriber-only" chip over the video when the stream restriction says so.
 /// </summary>
 public static class TwitchScreenLayout
 {
-    /// <summary>The video column takes about a quarter of the content width (right side); the
-    /// chat column gets the rest.</summary>
-    public const float VideoFraction = 0.25f;
+    /// <summary>How much of the free height (content height minus the volume strip, pill row
+    /// and gaps) the video card takes: about half, so the card covers roughly a quarter of
+    /// the window's area and the chat is visibly squished.</summary>
+    public const float VideoHeightShare = 0.55f;
+
+    /// <summary>The video card's width never exceeds this fraction of the content width, so on
+    /// a short, wide window the card cannot starve the chat entirely.</summary>
+    public const float VideoMaxWidthShare = 0.6f;
 
     /// <summary>The gap between the chat column and the right column, and between stacked right
     /// column elements (in unscaled units; the caller scales).</summary>
@@ -76,25 +82,23 @@ public static class TwitchScreenLayout
         if (w < 480f * s)
             return StackedLayout(content, w, h, gap, s);
 
-        // The video column = the right quarter; the chat column gets the rest (the gap comes
-        // out of the chat's share so the video keeps its quarter boundary).
-        var videoColW = MathF.Max(0f, w * VideoFraction);
-        var chatRight = content.X + w - videoColW - gap;
+        // The video card: a corner quarter driven by height — about half the free height
+        // (content minus the volume strip, pill row and gaps), 16:9, capped at 60% of the
+        // content width so a short wide window cannot starve the chat. It sits flush in the
+        // top-right corner of the content rect.
+        var reserved = VolumeStripUnits * s + PillRowUnits * s + gap * 2f;
+        var freeH = MathF.Max(0f, h - reserved);
+        var videoH = MathF.Min(freeH * VideoHeightShare, h);
+        var videoW = MathF.Min(videoH * 16f / 9f, w * VideoMaxWidthShare);
+        videoH = videoW * 9f / 16f;
+        var rightX = MathF.Max(content.X, content.Right - videoW);
+        var video = new TwitchRect(rightX, content.Y, videoW, videoH);
+
+        var volume = new TwitchRect(rightX, video.Bottom + gap, videoW, VolumeStripUnits * s);
+        var pills = new TwitchRect(rightX, volume.Bottom + gap, videoW, PillRowUnits * s);
+        var chatRight = MathF.Max(content.X, rightX - gap);
         var chatW = MathF.Max(0f, chatRight - content.X);
         var chat = new TwitchRect(content.X, content.Y, chatW, h);
-        var rightX = chat.Right + gap;
-
-        // The video card: right column width, 16:9, capped by the available height so the
-        // volume strip + pill row always fit underneath (they take ~ (22+26+2 gaps) * s).
-        var reserved = VolumeStripUnits * s + PillRowUnits * s + gap * 2f;
-        var maxVideoH = MathF.Max(0f, h - reserved);
-        var videoCardW = MathF.Min(videoColW, maxVideoH * 16f / 9f);
-        var videoH = videoCardW * 9f / 16f;
-        var video = new TwitchRect(rightX, content.Y, videoCardW, videoH);
-
-        var volume = new TwitchRect(rightX, video.Bottom + gap, videoCardW, VolumeStripUnits * s);
-        var rightW = MathF.Max(0f, content.Right - rightX);
-        var pills = new TwitchRect(rightX, volume.Bottom + gap, rightW, PillRowUnits * s);
 
         // The chip sits over the video's top-left corner, sized by the caller's text; the layout
         // gives its anchor rect (the view shrinks it to the measured text).
