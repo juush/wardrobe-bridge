@@ -34,7 +34,7 @@ internal sealed class ProfileCard
         // Use the tablet shell palette (or the app's custom theme), not whatever per-app palette
         // the screen underneath used (Penumbra/AetherLens are much darker).
         var previousTheme = TabletChrome.Theme;
-        TabletChrome.SetTheme(AppTheme.Custom ?? AppTheme.Wardrobe);
+        TabletChrome.SetTheme(TabletChrome.ShellTheme);
         try
         {
             var cardW = screenSize.X * 0.62f;

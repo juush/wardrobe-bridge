@@ -18,9 +18,31 @@ internal static class TabletChrome
 
     // App theme palette (app/globals.css): background #1c2326, primary #283239,
     // secondary #3e4d56, accent #3a7982, text #6ea2aa.
-    // These mirror the active AppTheme; SetTheme swaps them when switching apps. The tablet's own
-    // field initializers below keep the Wardrobe defaults so callers before any switch see them.
-    public static AppTheme Theme { get; private set; } = AppTheme.Wardrobe;
+    // These mirror the active AppTheme; SetTheme swaps them when switching apps. `_theme` is the
+    // palette TabletPanel pinned for the current app screen (null = no pin, so a read resolves the
+    // shell palette), and `_pinnedShell` records whether the pin is the shell palette so a later
+    // AppTheme.Custom push (the app's theme picker, the /notify tablet_theme route) refreshes it.
+    private static AppTheme? _theme;
+    private static bool _pinnedShell;
+
+    /// <summary>The palette every tablet/shell reader draws with. Before the tablet's first draw —
+    /// which is when TabletPanel starts switching per-app palettes — nothing has pinned a palette,
+    /// so the getter resolves the shell palette (Custom ?? Wardrobe) on every read: a panel that
+    /// draws without the tablet (the floating chat popout, What's New) then honours the desktop
+    /// app's pushed theme instead of the Wardrobe defaults. SetTheme pins the palette for the
+    /// duration of an app screen (Penumbra violet, AetherLens pink) and the tablet resets to
+    /// <see cref="ShellTheme"/> afterwards; a shell pin tracks a Custom push rather than freezing
+    /// the palette it was set with.</summary>
+    public static AppTheme Theme
+        => Security.ThemePick.Resolve(_theme, _pinnedShell, AppTheme.Custom, AppTheme.Wardrobe);
+
+    /// <summary>The shell palette (the desktop app's pushed custom theme, else Wardrobe). The
+    /// tablet resets to this after every app screen and the settings drawer; ProfileCard uses it
+    /// for the shell-styled card; any reader that wants the shell (not a per-app) palette uses
+    /// this directly so it never sees a leftover per-app palette from a frame that threw.</summary>
+    public static AppTheme ShellTheme
+        => Security.ThemePick.Shell(AppTheme.Custom, AppTheme.Wardrobe);
+
     public static System.Numerics.Vector4 Body => Theme.Body;
     public static System.Numerics.Vector4 BezelColor => Theme.Bezel;
     public static System.Numerics.Vector4 Text => Theme.Text;
@@ -32,8 +54,14 @@ internal static class TabletChrome
     public static System.Numerics.Vector4 Surface => Theme.Surface;
     public static System.Numerics.Vector4 Green { get; } = new(0.30f, 0.76f, 0.50f, 1f);
 
-    /// <summary>Switches the palette used by everything drawn under the tablet (widgets, toggles, rows).</summary>
-    public static void SetTheme(AppTheme theme) => Theme = theme;
+    /// <summary>Switches the palette used by everything drawn under the tablet (widgets, toggles,
+    /// rows). Setting the shell palette (see <see cref="ShellTheme"/>) records that, so a later
+    /// Custom push replaces it instead of leaving a stale palette pinned.</summary>
+    public static void SetTheme(AppTheme theme)
+    {
+        _theme = theme;
+        _pinnedShell = Security.ThemePick.IsShell(theme, AppTheme.Custom, AppTheme.Wardrobe);
+    }
 
     /// <summary>Push the tablet's ImGui style (rounding, colors, spacing). Pair with PopStyle().
     /// The pushed table is remembered so the matching PopStyle() pops exactly what was pushed,

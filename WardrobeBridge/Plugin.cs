@@ -76,6 +76,9 @@ public sealed class Plugin : IDalamudPlugin
             _configuration.TabletThemeAccent,
             _configuration.TabletThemeText,
             _configuration.TabletThemeCardStyle);
+        // No TabletChrome.SetTheme here: the shell palette is resolved lazily by
+        // TabletChrome.Theme (Custom ?? Wardrobe) so a theme pushed later — before the tablet's
+        // first draw — still reaches the popout, and a startup pin would freeze it.
         _configuration.Save(PluginInterface);
 
         _penumbra = new Penumbra(PluginInterface, Objects, Framework, Log);

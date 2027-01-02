@@ -68,6 +68,9 @@
     <Compile Include="../WardrobeBridge/Security/ZoomTransition.cs" Link="ZoomTransition.cs" />
     <!-- Tablet draw-state precedence: full tablet vs zooming tablet vs mini device. Pure. -->
     <Compile Include="../WardrobeBridge/Security/TabletDrawMode.cs" Link="TabletDrawMode.cs" />
+    <!-- Which palette a shell/tablet reader draws with: shell (custom ?? Wardrobe) before any
+         pin, per-app while it draws, shell pins tracking custom pushes. Pure. -->
+    <Compile Include="../WardrobeBridge/Security/ThemePick.cs" Link="ThemePick.cs" />
     <!-- Home-feed tie-stable ordering: (createdAt desc, id desc) total key. Pure. -->
     <Compile Include="../WardrobeBridge/Security/FeedOrder.cs" Link="FeedOrder.cs" />
     <!-- Tablet/phone post author credit: "@username" label + avatar initial. Pure. -->

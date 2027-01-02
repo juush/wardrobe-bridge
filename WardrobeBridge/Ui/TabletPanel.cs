@@ -857,7 +857,7 @@ public sealed class TabletPanel : IUiPanel
                 TabletChrome.PopColors();
                 // The settings sheet belongs to the tablet shell, not to the app inside the screen,
                 // so leave the shell theme active for it.
-                TabletChrome.SetTheme(AppTheme.Custom ?? AppTheme.Wardrobe);
+                TabletChrome.SetTheme(TabletChrome.ShellTheme);
             }
 
             // Profile card: opens when a profile picture / author name is tapped in Kupo! or
@@ -883,7 +883,7 @@ public sealed class TabletPanel : IUiPanel
             {
                 // The sheet lives outside the screen's style push (the colours were popped above),
                 // so push the shell theme again or its widgets fall back to ImGui's default theme.
-                var drawerTheme = AppTheme.Custom ?? AppTheme.Wardrobe;
+                var drawerTheme = TabletChrome.ShellTheme;
                 TabletChrome.SetTheme(drawerTheme);
                 TabletChrome.PushColors();
                 try
@@ -893,7 +893,7 @@ public sealed class TabletPanel : IUiPanel
                 finally
                 {
                     TabletChrome.PopColors();
-                    TabletChrome.SetTheme(AppTheme.Custom ?? AppTheme.Wardrobe);
+                    TabletChrome.SetTheme(TabletChrome.ShellTheme);
                 }
             }
             HandleDrag();
