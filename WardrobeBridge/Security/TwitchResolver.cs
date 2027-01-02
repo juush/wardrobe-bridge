@@ -14,7 +14,9 @@ internal sealed record YtDlpInvocation(
     string OutputFile,
     string StderrFile,
     string Url,
-    TimeSpan Timeout);
+    TimeSpan Timeout,
+    IReadOnlyList<string>? Flags = null,
+    IReadOnlyList<string>? Fields = null);
 
 /// <summary>What a runner produced. <see cref="Started"/> is false when the process could not be
 /// launched at all (missing export, spawn refused); <see cref="Output"/> is the text of the
@@ -41,10 +43,15 @@ internal interface IYtDlpRunner
 /// <summary>The yt-dlp command line shared by every runner: audio-only selector, no JS runtime
 /// (verified: Deno is NOT needed for Twitch), skip the download, and six --print-to-file fields
 /// written to the output file. The URL is passed after <c>--</c> so a pasted link can never be
-/// read as an option.</summary>
+/// read as an option.
+///
+/// The YouTube music path passes its own <paramref name="flags"/> and
+/// <paramref name="fields"/> (see <see cref="YtMusicPlan.Command"/>: no --no-js-runtime, a
+/// different selector and field list) — the argv shape is otherwise identical, so one
+/// command-line builder serves both sources.</summary>
 internal static class YtDlpCommandLine
 {
-    /// <summary>The fixed flags before the print fields.</summary>
+    /// <summary>The fixed flags before the print fields (the Twitch set).</summary>
     public static readonly IReadOnlyList<string> BaseFlags =
     [
         "--no-js-runtime",
@@ -56,12 +63,14 @@ internal static class YtDlpCommandLine
 
     /// <summary>Build the argv for one resolution. <paramref name="executable"/> is the path of
     /// the yt-dlp binary in the target process's own path space; <paramref name="outputFile"/>
-    /// the same for the --print-to-file target.</summary>
-    public static List<string> Build(string executable, string outputFile, string url)
+    /// the same for the --print-to-file target. The default flag/field set is the Twitch one;
+    /// a YouTube resolve passes <see cref="YtMusicPlan.BaseFlags"/> / <see cref="YtMusicPlan.Fields"/>.</summary>
+    public static List<string> Build(string executable, string outputFile, string url,
+        IReadOnlyList<string>? flags = null, IReadOnlyList<string>? fields = null)
     {
         var args = new List<string> { executable };
-        args.AddRange(BaseFlags);
-        foreach (var field in TwitchPrintParse.Fields)
+        args.AddRange(flags ?? BaseFlags);
+        foreach (var field in fields ?? TwitchPrintParse.Fields)
         {
             args.Add("--print-to-file");
             args.Add(field);
@@ -85,7 +94,7 @@ internal sealed class ProcessYtDlpRunner : IYtDlpRunner
         if (!File.Exists(invocation.ExecutablePath))
             return YtDlpResult.NotStarted($"yt-dlp not found at {invocation.ExecutablePath}");
 
-        var argv = YtDlpCommandLine.Build(invocation.ExecutablePath, invocation.OutputFile, invocation.Url);
+        var argv = YtDlpCommandLine.Build(invocation.ExecutablePath, invocation.OutputFile, invocation.Url, invocation.Flags, invocation.Fields);
         var psi = new ProcessStartInfo
         {
             FileName = argv[0],
@@ -206,7 +215,7 @@ internal sealed unsafe class WineUnixYtDlpRunner : IYtDlpRunner
         if (!WineUnixPath.TryToUnix(invocation.StderrFile, out var errUnix))
             return Task.FromResult(YtDlpResult.NotStarted("no wine mapping for the stderr file"));
 
-        var ytdlp = YtDlpCommandLine.Build(exeUnix, outUnix, invocation.Url);
+        var ytdlp = YtDlpCommandLine.Build(exeUnix, outUnix, invocation.Url, invocation.Flags, invocation.Fields);
         var timeout = FindTimeout();
 
         // /usr/bin/timeout [--kill-after] <secs> /bin/sh -c 'err="$1"; shift; exec "$@" >/dev/null 2>"$err"' sh <errFile> <ytdlp...>
@@ -608,29 +617,62 @@ internal sealed class TwitchResolver
         if (target.Kind == TwitchTarget.LinkKind.NotTwitch)
             return new TwitchResolveOutcome(null, TwitchError.NotTwitchUrl, false, false, string.Empty);
 
+        var OUT = await RunYtDlpAsync(target.NormalizedUrl, null, null, ct).ConfigureAwait(false);
+        if (!OUT.Started)
+            return new TwitchResolveOutcome(null, OUT.NotStartedError, false, false, OUT.StderrTail);
+        if (OUT.TimedOut)
+            return new TwitchResolveOutcome(null, TwitchError.ExtractorBroken, true, true,
+                string.IsNullOrEmpty(OUT.StderrTail) ? "yt-dlp timed out" : OUT.StderrTail);
+
+        var parsed = TwitchPrintParse.Parse(OUT.Output);
+        if (OUT.ExitCode != 0 || parsed is null || !parsed.IsUsable)
+        {
+            // yt-dlp exits 1 and writes no output file on failure: the stderr text is the only
+            // evidence of WHY. Classify it into the taxonomy rather than guessing from the exit
+            // code (1 = offline / private / extractor, all different copy in the UI).
+            var error = TwitchPlaybackPlan.ClassifyStderr(OUT.StderrTail);
+            return new TwitchResolveOutcome(null, error, true, false, OUT.StderrTail);
+        }
+
+        return new TwitchResolveOutcome(parsed, TwitchError.None, true, false, OUT.StderrTail);
+    }
+
+    /// <summary>The shared yt-dlp spawn for every source: honours the install/trust/runner gates,
+    /// writes the print output to a fresh temp file and returns the raw result. A null
+    /// <paramref name="flags"/>/<paramref name="fields"/> uses the Twitch command line; the
+    /// YouTube music resolver passes <see cref="YtMusicPlan.BaseFlags"/> / <see cref="YtMusicPlan.Fields"/>.
+    /// When any gate fails, <see cref="RawOutcome.Started"/> is false and the caller maps it to
+    /// its own taxonomy (Twitch: YtDlpMissing).</summary>
+    internal async Task<RawOutcome> RunYtDlpAsync(string url, IReadOnlyList<string>? flags,
+        IReadOnlyList<string>? fields, CancellationToken ct)
+    {
         var pin = PinFor(_platform);
         var exe = ExpectedExecutablePath;
         var runner = RunnerFor(_platform);
         if (pin is null || exe is null)
-            return new TwitchResolveOutcome(null, TwitchError.YtDlpMissing, false, false,
-                "no yt-dlp pin for this platform");
+            return RawOutcome.FailedToStart("no yt-dlp pin for this platform");
 
         if (!runner.Available)
-            return new TwitchResolveOutcome(null, TwitchError.YtDlpMissing, false, false,
-                "yt-dlp runner unavailable on this host");
+            return RawOutcome.FailedToStart("yt-dlp runner unavailable on this host");
 
         if (!IsInstalled)
-            return new TwitchResolveOutcome(null, TwitchError.YtDlpMissing, false, false,
-                "yt-dlp is not installed (or failed its trust check)");
+            return RawOutcome.FailedToStart("yt-dlp is not installed (or failed its trust check)");
 
         var outputFile = _temp.NewPath("resolve-out");
         var stderrFile = _temp.NewPath("resolve-err");
-        var invocation = new YtDlpInvocation(exe, outputFile, stderrFile, target.NormalizedUrl, _timeout);
+        var invocation = new YtDlpInvocation(exe, outputFile, stderrFile, url, _timeout, flags, fields);
 
-        YtDlpResult result;
         try
         {
-            result = await runner.RunAsync(invocation, ct).ConfigureAwait(false);
+            var result = await runner.RunAsync(invocation, ct).ConfigureAwait(false);
+            if (!result.Started)
+            {
+                Cleanup(outputFile, stderrFile);
+                return RawOutcome.FailedToStart(result.StderrTail);
+            }
+            // The runner already read-and-deleted the output file; nothing else to clean.
+            Cleanup(outputFile, stderrFile);
+            return new RawOutcome(true, result.TimedOut, result.ExitCode, result.Output, result.StderrTail);
         }
         catch (OperationCanceledException)
         {
@@ -639,37 +681,48 @@ internal sealed class TwitchResolver
         }
         catch (Exception e)
         {
+            // The runner threw (not a yt-dlp failure): report it as a broken resolver with the
+            // exception text as the stderr tail, the same shape the Twitch path has always used.
             Cleanup(outputFile, stderrFile);
-            return new TwitchResolveOutcome(null, TwitchError.ExtractorBroken, false, false,
-                $"resolver threw: {e.Message}");
+            return new RawOutcome(true, false, 1, string.Empty, "resolver threw: " + e.Message);
         }
+    }
 
-        if (!result.Started)
+    /// <summary>The raw yt-dlp run outcome: <see cref="Started"/> false means a gate refused
+    /// (not installed / no runner); <see cref="Output"/> is the --print text; the stderr tail is
+    /// for the caller's error classifier.</summary>
+    internal sealed record RawOutcome(
+        bool Started, bool TimedOut, int ExitCode, string Output, string StderrTail)
+    {
+        public static RawOutcome FailedToStart(string reason) => new(false, false, -1, string.Empty, reason);
+
+        /// <summary>The install-gate error code the Twitch resolver reports for a not-started run.</summary>
+        public TwitchError NotStartedError => TwitchError.YtDlpMissing;
+    }
+
+    /// <summary>The YouTube music resolver: one parsed <see cref="YtLink"/> → a
+    /// <see cref="YtMusicResolveOutcome"/> carrying the <see cref="YtTrackResolved"/> facts and a
+    /// <see cref="YtError"/> on failure. Same pinned yt-dlp, same Wine/native runners, same
+    /// --print-to-file temp shape; only the command line (<see cref="YtMusicPlan.Command"/>) and
+    /// the parse (read the seven-line output) differ. Never throws; a cancelled run rethrows
+    /// like the Twitch resolver.</summary>
+    public async Task<YtMusicResolveOutcome> ResolveYoutubeAsync(string normalizedUrl, CancellationToken ct)
+    {
+        var cmd = YtMusicPlan.Command();
+        var raw = await RunYtDlpAsync(normalizedUrl, cmd.Flags, cmd.Fields, ct).ConfigureAwait(false);
+        if (!raw.Started)
+            return new YtMusicResolveOutcome(null, YtError.YtDlpMissing, false, false, raw.StderrTail);
+        if (raw.TimedOut)
+            return new YtMusicResolveOutcome(null, YtError.ExtractorBroken, true, true,
+                string.IsNullOrEmpty(raw.StderrTail) ? "yt-dlp timed out" : raw.StderrTail);
+
+        var parsed = YtMusicPlan.Parse(raw.Output);
+        if (raw.ExitCode != 0 || parsed is null || !parsed.IsUsable)
         {
-            Cleanup(outputFile, stderrFile);
-            return new TwitchResolveOutcome(null, TwitchError.YtDlpMissing, false, false, result.StderrTail);
+            var error = YtMusicPlan.ClassifyStderr(raw.StderrTail);
+            return new YtMusicResolveOutcome(null, error, true, false, raw.StderrTail);
         }
-
-        if (result.TimedOut)
-        {
-            Cleanup(outputFile, stderrFile);
-            return new TwitchResolveOutcome(null, TwitchError.ExtractorBroken, true, true,
-                string.IsNullOrEmpty(result.StderrTail) ? "yt-dlp timed out" : result.StderrTail);
-        }
-
-        var parsed = TwitchPrintParse.Parse(result.Output);
-        if (result.ExitCode != 0 || parsed is null || !parsed.IsUsable)
-        {
-            // yt-dlp exits 1 and writes no output file on failure: the stderr text is the only
-            // evidence of WHY. Classify it into the taxonomy rather than guessing from the exit
-            // code (1 = offline / private / extractor, all different copy in the UI).
-            var error = TwitchPlaybackPlan.ClassifyStderr(result.StderrTail);
-            Cleanup(outputFile, stderrFile);
-            return new TwitchResolveOutcome(null, error, true, false, result.StderrTail);
-        }
-
-        Cleanup(outputFile, stderrFile);
-        return new TwitchResolveOutcome(parsed, TwitchError.None, true, false, result.StderrTail);
+        return new YtMusicResolveOutcome(parsed, YtError.None, true, false, raw.StderrTail);
     }
 
     /// <summary>The digest a trust marker must carry: the payload digest when the pin verifies an

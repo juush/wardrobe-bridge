@@ -40,6 +40,15 @@ public enum YtError
     DecodeUnsupported = 8,
 }
 
+/// <summary>What the YouTube resolve returned: the parsed track facts plus the error taxonomy
+/// value on failure (the YouTube errors a refusal maps to). <see cref="Ok"/> mirrors the Twitch
+/// outcome's shape so the UI row copies its pump logic.</summary>
+public sealed record YtMusicResolveOutcome(
+    YtTrackResolved? Resolved, YtError Error, bool Ran, bool TimedOut, string StderrTail)
+{
+    public bool Ok => Resolved is { IsUsable: true } && Error == YtError.None;
+}
+
 /// <summary>The yt-dlp invocation a single-track YouTube resolve uses, rendered purely so the
 /// tests can pin the flags (no process).</summary>
 public sealed record YtMusicCommand(IReadOnlyList<string> Flags, IReadOnlyList<string> Fields);
