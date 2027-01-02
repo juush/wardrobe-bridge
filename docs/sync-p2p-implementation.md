@@ -6,8 +6,11 @@ kinds `sync.tx.*`, classes `TransferManifest`, `TransferOutfit`, `SyncStore`, �
 user-visible copy says "Lucarne".
 
 Status: implemented (control plane, plugin storage, app data plane, Tauri commands, pills,
-outfit document with C+/heels legs, local-mod index, swarm seeding rules).
-Not started: UI beyond header pills/system lines (the user designs the rest with another agent).
+outfit document with C+/heels legs, local-mod index, swarm seeding rules, LIVE MIRROR pure
+rules + plugin wiring + app data plane).
+Not started: UI beyond header pills/system lines and the per-pair sync menu (the user designs
+the rest with another agent); live mirror capture is a tick-driven capture with a Glamourer
+StateChanged subscription (best-effort).
 
 ## Quick orientation (read these 5 files first)
 1. `WardrobeBridge/Security/TransferEnvelopes.cs` — sync.tx.* control-plane payloads (the wire contract).
@@ -188,6 +191,104 @@ transfer offer is the consent (and it covers the outfit document's C+/heels legs
   refuses offers silently when set. Persisted back-compat (unknown bits dropped on load).
 - Bridge routes are fail-closed (loopback Host, no Origin, X-Wardrobe-Token) like all routes.
 
+### Live mirror (the flagship Lucarne mode)
+
+The worn outfit state (Glamourer design + Customize+ bone shape + SimpleHeels subset + job)
+follows the wearer in real time to a PAIRED peer, the way Mare/Lightless do for mods. It is
+**opt-in per pair, on BOTH sides**, and independent of manual shares: a new
+`SyncPairs.Blocked.LiveMirror` bit (8) refuses automatic mirroring while `Blocked.ModData` is
+untouched and manual outfit/mod shares keep working.
+
+Consent + lifecycle (pure: `WardrobeBridge/Security/LiveMirror.cs`, `SyncInbox.cs`):
+- `MirrorState`: Off -> Invited (we sent `sync.live.on`, awaiting their ack) -> Active; the
+  peer's invite lands `InvitedByPeer` (the sync-menu row shows checked only after our own
+  toggle); `PausedCap` is the storage-cap pause (local + peer enabled, only the state flips).
+- Enabling exchanges ONE chat envelope: `sync.live.on {key, channel, mode:"on", gen?}` (key =
+  32 lowercase hex AES key, channel = `live:<sha256(lowercased pair key)[..16]>`); the invitee's
+  answer is `sync.live.on` echoing their own key (ack) or `sync.live.off` (decline). Disabling
+  sends `sync.live.off {key?, reason?}`; a stale key is ignored.
+- The per-pair session (state, key, channel, local/peer enable, generation) persists in
+  `SyncPairStore.Peer` so a restart resumes the live channel without a new invite. A pair
+  transition that stays Paired->Paired keeps the session; a revoke/fresh pair clears it.
+- `LiveMirror.CanRun(paired, blocks, localEnabled, peerEnabled, keyHex)` is the single gate
+  (also `SyncInbox.MirrorActive`); `ChannelFor(pairKey)` is deterministic on both sides.
+
+Capture (plugin): `MessengerService.TickMirrorCaptureAsync` runs from the framework tick when
+any pair's mirror is active (1 s cadence gate). It reads Glamourer state + C+ profile + heels
+subset + job, builds the hash-relevant view (`LiveCapture.ToLite` -> `LiveMirror.HashOf`:
+canonical JSON of design/customize/heels/job — name/id excluded — with sorted object keys and
+normalized numbers), and asks each mirrored peer's `CaptureDebounce` machine: a hash change
+starts/restarts a **2.5 s quiet period**; when the period elapses with no further change the
+hash is emitted once (a flapping back to the last-sent hash costs nothing; paused observers
+emit nothing). `Glamourer.SubscribeStateChanged` (best-effort `StateChanged` subscriber) is
+wired at startup; a label mismatch simply leaves the 1 s poll as the authority. The capture
+fires `MessengerService.MirrorGenerationReady(peer, gen, designJson, customizeJson?, heelsJson,
+job)` and bumps the per-pair generation (`SyncInbox.NextMirrorGen`, 64-bit counter as hex).
+
+Transport: the live state rides the persistent per-pair realtime channel
+`live:<pair-key-hash>`, AES-128-GCM-framed with the per-pair mirror key (same `deriveSubkey` role + `encryptFrame` helpers as the transfer plane, AAD
+`live:<gen>|file:<hash>|chunk:<index>`).
+Messages (`lib/sync-transfer-live.ts`):
+`live {gen, manifest, outfit}` / `live-ack {gen, ok, error?}` / `live-have {gen, chunk, index,
+last}` / `live-want {gen, hashes}` / `live-chunk {gen, hash, index, total, frame, size}`.
+Chunk frames are `encryptFrame`ed with the mirror file subkey and verified against the
+declared sha256 before the plugin stores them.
+
+Receive/apply (app `receiveLiveGeneration`, plugin `HttpBridge`):
+1. `shouldApplyGeneration` — generations are ordered NUMERICALLY (`parseGen`, hex 1..16 chars);
+   a generation <= the last applied is dropped (stale/duplicate/replay), and a doc hash already
+   applied this session is dropped (same worn state twice is not applied twice).
+2. Have-exchange with the plugin (`GET /sync/have`), then the **cap guard**
+   (`capDecision(currentCacheBytes, missingBytes, capBytes, manifestTotalBytes)` — only MISSING
+   bytes count; a cap exceeded PAUSES the mirror with an honest system line
+   "live mirror paused (storage cap)", never a silent failure).
+3. Missing blobs -> `live-want`, sender streams `live-chunk`, receiver reassembles + verifies,
+   `PUT /sync/blob`, `POST /sync/assemble` (synthetic mods, never auto-enabled beyond what
+   receive-outfit already does).
+4. Apply via the existing 3-leg pipeline (Glamourer -> Customize+ -> SimpleHeels,
+   `POST /glamourer/apply`), spaced by an `ApplyRateLimiter` (>= **2 s** between applied
+   generations); per-leg errors surface as system lines ("live mirror apply failed (...)"), never
+   toasts. The receiver `live-ack`s the generation it applied (liveness).
+- Cap pause: `SyncInbox.SetMirrorPaused(peer, paused)` flips the pair state to `PausedCap`
+  (local + peer enabled stay); `GET /sync/live/state` reports `{cache_bytes, cap_bytes}`.
+
+Scale: per-pair channels are fine at venue scale (N <= 10). A many-to-many shell can come later
+by sharing ONE live channel among the paired peers (the topic and key are per-pair today;
+broadcast fan-out is acceptable at this scale, same note as swarm seeding).
+
+UI: the per-pair sync menu gains a **Live mirror** row (`SyncMenu.IdLiveMirror`, checked when
+this side enabled it and `Blocked.LiveMirror` is clear, NOT disabled by "Everything" — the
+Everything block only owns the block bits; `SyncMenu.ActionFor` routes the toggle to
+`MessengerService.ToggleMirror`). System lines: "you enabled/disabled the live mirror",
+"live mirror enabled", "invited you to a live mirror (toggle it in the sync menu)", "live
+mirror disabled", "live mirror paused (storage cap)", "live mirror apply failed (...)". No
+toasts, TabletChrome tokens, reduced motion.
+
+Live mirror test inventory (plugin `WardrobeBridge.Tests/LiveMirrorTests.cs`, 30 cases):
+canonical hash equality across member order/number formatting + name/id insensitivity + per-leg
+sensitivity; `CaptureDebounce` quiet period / restart-on-second-change / flapping back /
+paused / `RequestImmediate` / `ForgetSent`; `CanRun`/`MayAcceptInvite` (LiveMirror block
+distinct from ModData, both-enabled, key required); `ChannelFor` determinism + normalization;
+`GenerationTracker` stale/duplicate drop + `NoteDocHash`; `ApplyRateLimiter`; `CapGuard`
+Fit/PauseCap matrix; `BuildOn`/`BuildOff`/`ParseOn`/`ParseOff` round-trips + invalid-input
+rejection; `SyncInbox` invite->ack->active, invitee opt-in ack echo, off + stale-key ignore,
+pause/unpause, Paired->Paired preservation vs fresh-pair clear, generation persistence;
+`SyncMenu` live-mirror row + `ActionFor`; `LiveCapture` lite hash/per-leg, appearance predicate,
+gen tag round-trip.
+App `tests/sync-transfer-live.test.ts` (13 cases): channel naming determinism, gen parse +
+ordering/dedupe gate, cap guard matrix, apply rate limiter, missing-blob plan, receiver flow
+(cached -> assemble+apply+ack, missing -> live-want, cap pause + system line, stale drop,
+apply failure -> negative ack + line), live chunk framing round-trip + gen-bound AAD, doc hash.
+
+In-game verify (live mirror): (a) a glamour change on one side propagates to the other in both
+directions within ~quiet-period + apply interval; (b) a single quick change is NOT eaten by the
+debounce (one generation arrives); (c) storage cap pause shows the honest system line and does
+not apply; (d) mirror and manual share coexist (manual share still works while mirror is on;
+Blocked.LiveMirror refuses the mirror but keeps manual shares); (e) a state that equals the
+last-sent hash does not cost a generation; (f) Glamourer change notifications: the tick poll
+is the fallback (with StateChanged wired, the capture timing is unchanged — the 1 s cadence +
+quiet period dominate).
+
 ## Wire / route / command inventory
 
 ### Plugin HTTP routes (all token-gated)
@@ -201,16 +302,19 @@ transfer offer is the consent (and it covers the outfit document's C+/heels legs
 | GET | `/sync/status` | — | `{ok, blobs, bytes, cap_bytes, mods}` |
 | GET | `/sync/index` | `x-query-tick: N` optional | `{ok, entries, hashes}` or `{ok, scanned, complete, entries}` |
 | POST | `/sync/receive-outfit` | `{outfit, mods?, source?}` | `{ok, outfit:{id,name}, legs:[{leg,ok,error}]}` |
+| POST | `/sync/live/capture` | — | live-mirror sender capture `{ok, state, customize, heels, job, hash}` (hash = `LiveMirror.HashOf` over design/customize/heels/job) |
+| GET | `/sync/live/state` | — | `{ok, cache_bytes, cap_bytes}` (live-mirror receiver cap facts) |
 | GET | `/config` | — | now includes `sync_storage_cap_bytes` |
 | POST | `/config` | `{sync_storage_cap_bytes}` | sets cap (optional, alongside penumbra_config_dir) |
 
 ### App Tauri commands (`src-tauri/src/sync_transfer.rs`)
 `sync_status`, `sync_have(hashes?)` (hashes → `x-query-hashes`), `sync_index_tick(tick)`
 (`GET /sync/index` with `x-query-tick`), `sync_put_blob(hash, b64, size)`, `sync_assemble(manifest,
-source?)`, `sync_receive_outfit(outfit, mods?, source?)`, `sync_gc_report`, `sync_gc_sweep(confirm)`.
+source?)`, `sync_receive_outfit(outfit, mods?, source?)`, `sync_gc_report`, `sync_gc_sweep(confirm)`,
+`sync_live_capture`, `sync_live_state`.
 Return the bridge JSON as `serde_json::Value`.
 
-### App TS API (`lib/sync-transfer.ts`, `lib/sync-transfer-crypto.ts`)
+### App TS API (`lib/sync-transfer.ts`, `lib/sync-transfer-crypto.ts`, `lib/sync-transfer-live.ts`)
 - Pure: `ChunkProbe`, `nextChunkSizeOnSuccess/Error`, `encodeHaveHashes`, `decodeHaveChunks`,
   `missingHashes`, `missingBytes`, `validateManifest`, `isSafeGamePath`, `channelNameFor`,
   `frameAad`, `frameFile`, `reassembleFile`.
@@ -218,6 +322,10 @@ Return the bridge JSON as `serde_json::Value`.
 - Sessions: `runSender(opts)`, `runReceiver(opts)` with `onProgress(TransferProgress)`.
 - Crypto: `generateTransferKeyHex`, `deriveSubkey`, `encryptFrame`, `decryptFrame`, `sha256HexHex`,
   `bytesToBase64`, `base64ToBytes`.
+- Live mirror (`lib/sync-transfer-live.ts`): `liveChannelFor(pairKey)`, `parseGen`,
+  `shouldApplyGeneration`, `capDecision`, `ApplyRateLimiter`, `liveMissingHashes/Bytes`,
+  `sendLiveGeneration`, `serveLiveWant`, `receiveLiveGeneration`, `acceptLiveChunk`,
+  `reassembleLiveFile`, `liveDocHash`, `liveAck`, `clampChunkSize`, `LIVE_*` constants.
 
 ### Plugin control-plane API (`MessengerService`)
 `TransferStateOf(peer)`, `TransferSecondsLeft(peer)`, `TransferIdOf(peer)`,
