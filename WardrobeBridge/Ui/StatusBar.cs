@@ -163,86 +163,94 @@ internal sealed class StatusBar
         dl.AddText(new Vector2(pillMin.X + pillPad, pillMin.Y + (pillH - ImGui.GetTextLineHeight()) * 0.5f),
             ImGui.ColorConvertFloat4ToU32(TabletChrome.Text), time);
 
-        // Click semantics (user spec): while an app is open the pill acts as the HOME button —
-        // clicking it (anywhere, including the "×" zone) closes the app. On the home screen the
-        // pill reads "-" and clicking minimizes the tablet window. The separate "×" chip
-        // is therefore redundant and not drawn.
-        // Static bar: the bar's position, offsets and pill heights never change with app state;
-        // the centre pill's LABEL reflects the open app (falling back to "➖" on home) and
-        // stays exactly centred as its width follows the text.
+        // SEGMENTED CONTROL (user spec): on the home screen the close (✖) and minimise (➖)
+        // controls are ONE capsule — a single rounded container with two abutting segments and
+        // a shared hairline divider (Security/StatusBarCapsule.cs holds the geometry; tests pin
+        // it). The RIGHT segment keeps the centre pill's exact rect, so the app-header flow and
+        // the ➖'s ink centring do not move; the LEFT segment (✖, HOME-SCREEN ONLY — while an
+        // app is open only the right segment is drawn) is a square flush against it.
+        //  * left segment click  -> CloseWindowRequested (tablet window closes completely)
+        //  * right segment click -> minimize (home) / CloseAppRequested (app open)
+        // Minimising collapses to the mini device (TabletOpen stays true, TabletMinimized flips
+        // true); closing closes the tablet window COMPLETELY (TabletOpen false, shrinking to
+        // nothing) — the plugin and the HTTP bridge keep running.
         var hasApp = !string.IsNullOrWhiteSpace(AppLabel);
         // Home-screen fallback label is the HEAVY MINUS ➖ (U+2796) — the same Noto Emoji face
-        // the close pill's ✖ (U+2716) comes from, so the pair reads matched (a plain text "-"
-        // was a thin hyphen from the text face). It is a SYMBOL, not text: drawn ink-centred
-        // via PillInk (an app name is real text and keeps the ordinary text centring).
+        // the close segment's ✖ (U+2716) comes from, so the pair reads matched. It is a SYMBOL,
+        // not text: drawn ink-centred via PillInk (an app name is real text and keeps the
+        // ordinary text centring).
         var miniLabel = hasApp ? AppLabel!.ToLowerInvariant() : "➖";
         var miniTw = ImGui.CalcTextSize(miniLabel).X;
         var miniH = 25f * scale;
         var miniW = miniTw + 14f * scale;
         var miniMin = new Vector2(pos.X + (width - miniW) * 0.5f, pos.Y + (h - miniH) * 0.5f);
         var miniMax = miniMin + new Vector2(miniW, miniH);
+        var capsule = new StatusBarCapsule.Layout(miniMin, miniMax);
+        var hasClose = StatusBarCapsule.HasLeft(hasApp);
 
-        // CLOSE (✖) pill: the tablet-window close control, IMMEDIATELY LEFT of the centre pill.
-        // HOME-SCREEN ONLY (user directive): while an app is open the pill disappears — an open
-        // app is left via the centre pill (home) or the app's own controls, and closing the
-        // window happens from home. Minimising collapses to the mini device (TabletOpen stays
-        // true, TabletMinimized flips true); closing closes the tablet window COMPLETELY
-        // (TabletOpen false, shrinking to nothing) — the plugin and the HTTP bridge keep
-        // running. Same pill family as the centre pill: same height, corner radius, Surface
-        // wash, themed outline, RowHover on hover; the glyph is the heavy ✖ (U+2716, Noto
-        // Emoji — Security/TabletClosePill.Glyph).
-        if (!hasApp)
-        {
-            var closeRect = TabletClosePill.Rect(miniMin, miniH, scale);
-            var closeMin = closeRect.Min;
-            var closeMax = closeRect.Max;
-            ImGui.SetCursorScreenPos(closeMin);
-            ImGui.InvisibleButton("##status-close", new Vector2(closeMax.X - closeMin.X, closeMax.Y - closeMin.Y));
-            var closeHovered = ImGui.IsItemHovered();
-            var closePressed = ImGui.IsItemClicked(ImGuiMouseButton.Left);
-            dl.AddRectFilled(closeMin, closeMax, TabletChrome.GuiColor(closeHovered ? TabletChrome.RowHover : TabletChrome.WithAlpha(TabletChrome.Surface, 0.72f)), miniH * 0.5f);
-            dl.AddRect(closeMin, closeMax, TabletChrome.GuiColor(TabletChrome.OutlineFor().Stroke), miniH * 0.5f, ImDrawFlags.RoundCornersAll, 1f * scale);
-            var closeGlyphW = ImGui.CalcTextSize(TabletClosePill.Glyph).X;
-            // Optical centring: centre the glyph's INK box on the pill (the text-line-box centring
-            // left the symbol small/high). Falls back to the old line-box origin when the glyph has
-            // no usable ink rect in the active font.
-            var closeFallback = new Vector2(closeMin.X + ((closeMax.X - closeMin.X) - closeGlyphW) * 0.5f, closeMin.Y + (miniH - ImGui.GetTextLineHeight()) * 0.5f);
-            var closeOrigin = TryGlyphInk(TabletClosePill.Glyph, out var closeInk)
-                ? PillInk.Origin(closeMin, closeMax, closeInk, closeFallback)
-                : closeFallback;
-            // Full Text ink, matching the ➖ beside it (the old Muted-at-rest made the ✖ read
-            // faded next to the centre pill; hover is already distinguished by the RowHover wash).
-            dl.AddText(closeOrigin,
-                TabletChrome.GuiColor(TabletChrome.Text), TabletClosePill.Glyph);
-            if (closeHovered)
-                _hoverTooltip = TabletClosePill.Tooltip;
-            // Publish the close pill's rect for the shell's outside-close safe zone (the pill sits
-            // in the status bar, i.e. inside the "click outside the app window" strip): a click on
-            // it closes the window and must never also fire the shell's CloseApp. One-frame-behind
-            // like the notifications chip's rect.
-            NotificationsProvider.Instance.SetClosePillRect(closeMin, closeMax, true);
-            if (closePressed)
-                CloseWindowRequested?.Invoke();
-        }
-        else
-        {
-            // No close pill this frame: clear the published rect so the outside-close safe zone
-            // does not keep serving the last home frame's pill while an app is open.
-            NotificationsProvider.Instance.SetClosePillRect(default, default, false);
-        }
+        // One shared container: one Surface wash, one themed outline, rounded all around.
+        // Hover fills only the HOVERED segment's rect (per-corner rounding keeps the capsule's
+        // outer ends round where the fill would otherwise square them off).
+        var capsuleMin = capsule.CapsuleMin;
+        var capsuleMax = capsule.CapsuleMax;
+        var leftRect = (capsule.LeftMin, capsule.LeftMax);
+        var rightRect = (capsule.RightMin, capsule.RightMax);
 
-        ImGui.SetCursorScreenPos(miniMin);
-        ImGui.InvisibleButton("##status-minimize", new Vector2(miniW, miniH));
+        // Hit testing: two InvisibleButtons that ABUT at the divider (the pure HitSegment's
+        // half-open rule — a point on the shared edge belongs to the right segment — matches
+        // ImGui's item assignment because the rects are disjoint).
+        ImGui.SetCursorScreenPos(capsule.LeftMin);
+        ImGui.InvisibleButton("##status-close", new Vector2(capsule.Height, capsule.Height));
+        var closeHovered = hasClose && ImGui.IsItemHovered();
+        var closePressed = hasClose && ImGui.IsItemClicked(ImGuiMouseButton.Left);
+
+        var rightMin = capsule.RightMin;
+        var rightSize = new Vector2(capsule.RightMax.X - rightMin.X, capsule.RightMax.Y - rightMin.Y);
+        ImGui.SetCursorScreenPos(rightMin);
+        ImGui.InvisibleButton("##status-minimize", rightSize);
         var miniHovered = ImGui.IsItemHovered();
         var miniPressed = ImGui.IsItemClicked(ImGuiMouseButton.Left);
 
-        dl.AddRectFilled(miniMin, miniMax, ImGui.ColorConvertFloat4ToU32(miniHovered ? TabletChrome.RowHover : TabletChrome.WithAlpha(TabletChrome.Surface, 0.72f)), miniH * 0.5f);
-        dl.AddRect(miniMin, miniMax, ImGui.ColorConvertFloat4ToU32(TabletChrome.OutlineFor().Stroke), miniH * 0.5f, ImDrawFlags.RoundCornersAll, 1f * scale);
-        var miniFallback = new Vector2(miniMin.X + (miniW - miniTw) * 0.5f, miniMin.Y + (miniH - ImGui.GetTextLineHeight()) * 0.5f);
-        // The ➖ home fallback is a symbol: ink-centre it like the close glyph. An app name is
-        // real text — its ordinary advance/line-box centring already reads well, so it is left as is.
+        // Base: the full capsule in the resting Surface wash...
+        dl.AddRectFilled(capsuleMin, capsuleMax, TabletChrome.GuiColor(TabletChrome.WithAlpha(TabletChrome.Surface, 0.72f)), capsule.Radius);
+        // ...the hovered segment's RowHover on top (left-rounded for the left segment so the
+        // capsule's outer end stays round; the right segment is plain — its fill's right end is
+        // re-covered by the capsule outline below)...
+        if (closeHovered)
+            dl.AddRectFilled(leftRect.Item1, leftRect.Item2, TabletChrome.GuiColor(TabletChrome.RowHover), capsule.Radius, ImDrawFlags.RoundCornersTopLeft | ImDrawFlags.RoundCornersBottomLeft);
+        else if (miniHovered)
+            dl.AddRectFilled(rightRect.Item1, rightRect.Item2, ImGui.ColorConvertFloat4ToU32(TabletChrome.RowHover), capsule.Radius, ImDrawFlags.RoundCornersTopRight | ImDrawFlags.RoundCornersBottomRight);
+        // ...one capsule outline over everything...
+        dl.AddRect(capsuleMin, capsuleMax, TabletChrome.GuiColor(TabletChrome.OutlineFor().Stroke), capsule.Radius, ImDrawFlags.RoundCornersAll, 1f * scale);
+        // ...and the shared divider (only while both segments exist), inset by the radius so it
+        // does not poke through the rounded ends.
+        if (hasClose)
+            dl.AddRectFilled(capsule.DividerMin, capsule.DividerMax, ImGui.ColorConvertFloat4ToU32(TabletChrome.OutlineFor().Hairline), 0f);
+
+        // Left segment glyph: the heavy ✖ (U+2716, Noto Emoji — Security/TabletClosePill.Glyph),
+        // ink-centred on the LEFT SEGMENT (not the capsule). Full Text ink, matching the ➖.
+        if (hasClose)
+        {
+            var closeGlyphW = ImGui.CalcTextSize(TabletClosePill.Glyph).X;
+            // Optical centring: centre the glyph's INK box on the segment (the text-line-box
+            // centring left the symbol small/high). Falls back to the old line-box origin when
+            // the glyph has no usable ink rect in the active font.
+            var closeFallback = new Vector2(capsule.LeftMin.X + (capsule.Height - closeGlyphW) * 0.5f, capsule.LeftMin.Y + (capsule.Height - ImGui.GetTextLineHeight()) * 0.5f);
+            var closeOrigin = TryGlyphInk(TabletClosePill.Glyph, out var closeInk)
+                ? StatusBarCapsule.GlyphOrigin(capsule, StatusBarCapsule.Segment.Left, closeInk, closeFallback)
+                : closeFallback;
+            dl.AddText(closeOrigin, TabletChrome.GuiColor(TabletChrome.Text), TabletClosePill.Glyph);
+            if (closeHovered)
+                _hoverTooltip = TabletClosePill.Tooltip;
+            if (closePressed)
+                CloseWindowRequested?.Invoke();
+        }
+
+        // Right segment label: ➖ on home (symbol, ink-centred on the segment) or the app name
+        // (real text, ordinary centring). Click = minimize on home, close-app when an app is open.
+        var miniFallback = new Vector2(rightMin.X + (miniW - miniTw) * 0.5f, rightMin.Y + (miniH - ImGui.GetTextLineHeight()) * 0.5f);
         var miniOrigin = !hasApp && TryGlyphInk(miniLabel, out var miniInk)
-            ? PillInk.Origin(miniMin, miniMax, miniInk, miniFallback)
+            ? StatusBarCapsule.GlyphOrigin(capsule, StatusBarCapsule.Segment.Right, miniInk, miniFallback)
             : miniFallback;
         dl.AddText(miniOrigin,
             ImGui.ColorConvertFloat4ToU32(TabletChrome.Text), miniLabel);
@@ -253,6 +261,16 @@ internal sealed class StatusBar
             else
                 MinimizeRequested?.Invoke();
         }
+
+        // Publish the capsule's rect for the shell's outside-close safe zone (the control sits
+        // in the status bar, i.e. inside the "click outside the app window" strip): a click on
+        // either segment closes/minimises and must never ALSO fire the shell's CloseApp. While
+        // an app is open the left segment does not exist, so the safe zone shrinks to the right
+        // segment's rect (one-frame-behind like the notifications chip's rect).
+        if (hasClose)
+            NotificationsProvider.Instance.SetClosePillRect(capsuleMin, capsuleMax, true);
+        else
+            NotificationsProvider.Instance.SetClosePillRect(rightMin, capsuleMax, true);
 
         // App-header actions (Security/AppHeader.cs): the open app's actions, laid out IN LINE
         // beside the centre pill — the app's name and its actions read as one strip. Each app
