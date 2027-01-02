@@ -90,11 +90,11 @@ public static class TwitchPrintParse
             lines.RemoveAt(lines.Count - 1);
         if (lines.Count < 5) return null;
 
-        var url = Clean(lines[0]);
+        var url = Clean(lines[0] ?? string.Empty);
         if (url is null) return null;
 
-        var acodec = Clean(lines[1]);
-        var ext = Clean(lines[2]);
+        var acodec = Clean(lines[1] ?? string.Empty);
+        var ext = Clean(lines[2] ?? string.Empty);
         var duration = ParseDuration(lines[3]);
         // The 5-field form is the primary contract (url, acodec, ext, duration, title). The
         // optional 6th field (protocol) is only read when the line count is exactly 6 AND the
@@ -104,7 +104,7 @@ public static class TwitchPrintParse
         var hasProtocol = lines.Count == 6 && IsProtocolToken(lines[5]);
         var titleEnd = hasProtocol ? 5 : lines.Count;
         var title = JoinTitle(lines, 4, titleEnd);
-        var protocol = hasProtocol ? Clean(lines[5]) : null;
+        var protocol = hasProtocol ? Clean(lines[5] ?? string.Empty) ?? string.Empty : null;
 
         return new TwitchResolved(url, acodec, ext, duration, title, protocol);
     }
@@ -114,14 +114,14 @@ public static class TwitchPrintParse
     /// multi-line title.</summary>
     public static bool IsProtocolToken(string? line)
     {
-        var token = Clean(line);
-        if (token is null) return false;
-        return token.Equals("https", StringComparison.OrdinalIgnoreCase)
-            || token.Equals("http", StringComparison.OrdinalIgnoreCase)
-            || token.Equals("rtmp", StringComparison.OrdinalIgnoreCase)
-            || token.Equals("rtmpe", StringComparison.OrdinalIgnoreCase)
-            || token.StartsWith("m3u8", StringComparison.OrdinalIgnoreCase)
-            || token.StartsWith("http_dash", StringComparison.OrdinalIgnoreCase);
+        var token = Clean(line ?? string.Empty);
+        if (token is not { } value) return false;
+        return value.Equals("https", StringComparison.OrdinalIgnoreCase)
+            || value.Equals("http", StringComparison.OrdinalIgnoreCase)
+            || value.Equals("rtmp", StringComparison.OrdinalIgnoreCase)
+            || value.Equals("rtmpe", StringComparison.OrdinalIgnoreCase)
+            || value.StartsWith("m3u8", StringComparison.OrdinalIgnoreCase)
+            || value.StartsWith("http_dash", StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>The title is field index 4 (to <paramref name="end"/> exclusive): yt-dlp prints
@@ -148,9 +148,9 @@ public static class TwitchPrintParse
         return trimmed;
     }
 
-    private static double? ParseDuration(string line)
+    private static double? ParseDuration(string? line)
     {
-        var clean = Clean(line);
+        var clean = Clean(line ?? string.Empty);
         if (clean is null) return null;
         if (!double.TryParse(clean, System.Globalization.NumberStyles.Float,
                 System.Globalization.CultureInfo.InvariantCulture, out var value))
