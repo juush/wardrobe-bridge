@@ -95,4 +95,47 @@ public static class TileSpring
     public static bool Settled(Vector2 pos, Vector2 vel, Vector2 target)
         => MathF.Abs(pos.X - target.X) < 0.5f && MathF.Abs(pos.Y - target.Y) < 0.5f
            && MathF.Abs(vel.X) < 4f && MathF.Abs(vel.Y) < 4f;
+
+    /// <summary>Peak lean: how far the tile may stretch along its travel, as a fraction of the
+    /// resting size (0.22 = up to 22% longer and correspondingly thinner — a cartoon water
+    /// drag, not a liquid metal blob). Small by design; the effect reads, it never distorts
+    /// legibility.</summary>
+    public const float MaxStretch = 0.22f;
+
+    /// <summary>Travelling speed (px/s at scale 1) that reaches full stretch. Below it the
+    /// stretch scales linearly, above it it clamps.</summary>
+    public const float StretchSpeed = 900f;
+
+    /// <summary>
+    /// The tile's squashing transform for its current velocity: how much to STRETCH along the
+    /// travel direction and the direction unit vector. Volume-preserving (stretch s ⇒ compress
+    /// 1/s in the perpendicular axis), so the tile reads as elastic rather than inflated.
+    ///
+    /// Returns (stretch ≥ 1, dirX, dirY); dir is the zero vector when at rest (stretch 1),
+    /// meaning "draw undeformed".
+    /// </summary>
+    public static (float Stretch, Vector2 Dir) Squash(Vector2 vel, float scale)
+    {
+        var speed = vel.Length() / MathF.Max(scale, 0.0001f);
+        if (speed < 1f)
+            return (1f, Vector2.Zero);
+        var t = MathF.Min(speed / StretchSpeed, 1f);
+        var stretch = 1f + MaxStretch * t;
+        return (stretch, vel / (vel.Length()));
+    }
+
+    /// <summary>
+    /// Applies the squash transform to an offset from the tile's centre: a point at rest
+    /// offset <paramref name="rest"/> (from centre) is drawn stretched along
+    /// <paramref name="dir"/> by <paramref name="stretch"/> and compressed by 1/stretch
+    /// across it. Returns the DEFORMED offset (still relative to centre).
+    /// </summary>
+    public static Vector2 Deform(Vector2 rest, Vector2 dir, float stretch)
+    {
+        if (stretch <= 1f || dir == Vector2.Zero)
+            return rest;
+        var along = Vector2.Dot(rest, dir);
+        var across = rest - along * dir;
+        return across / stretch + dir * (along * stretch);
+    }
 }

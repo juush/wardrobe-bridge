@@ -109,3 +109,57 @@ public class TileSpringTests
         Assert.True(pos.X > 0f && pos.Y > 0f && pos.X < 145f && pos.Y < 90f);
     }
 }
+
+public class TileSquashTests
+{
+    [Fact]
+    public void at_rest_there_is_no_deformation()
+    {
+        var (stretch, dir) = TileSpring.Squash(Vector2.Zero, 1f);
+        Assert.Equal(1f, stretch);
+        Assert.Equal(Vector2.Zero, dir);
+        // Deform with rest squash is identity.
+        Assert.Equal(new Vector2(3f, 4f), TileSpring.Deform(new Vector2(3f, 4f), Vector2.Zero, 1f));
+    }
+
+    [Fact]
+    public void velocity_stretches_along_travel_and_scales_with_speed()
+    {
+        var (s1, d1) = TileSpring.Squash(new Vector2(300f, 0f), 1f);
+        Assert.True(s1 > 1f && s1 < 1f + TileSpring.MaxStretch);
+        Assert.Equal(1f, d1.X, 3f); // pure +x travel: unit dir along x
+        var (s2, _) = TileSpring.Squash(new Vector2(900f, 0f), 1f);
+        Assert.Equal(1f + TileSpring.MaxStretch, s2, 3f); // saturates at StretchSpeed
+        // Slower = less stretch (monotonic).
+        Assert.True(s1 < s2);
+    }
+
+    [Fact]
+    public void deform_preserves_volume_and_aligns_with_travel()
+    {
+        var dir = Vector2.Normalize(new Vector2(1f, 1f));
+        const float stretch = 1.18f;
+        // A point ON the travel axis stretches by exactly `stretch`.
+        var onAxis = dir * 10f;
+        var deformed = TileSpring.Deform(onAxis, dir, stretch);
+        Assert.Equal(onAxis.Length() * stretch, deformed.Length(), 3f);
+        // A point ACROSS the travel axis compresses by 1/stretch.
+        var across = new Vector2(-dir.Y, dir.X) * 10f;
+        Assert.Equal(10f / stretch, TileSpring.Deform(across, dir, stretch).Length(), 3f);
+        // Area preserved for an axis-aligned unit square offset pair: semi-axes are
+        // 4·stretch and 4/stretch, so their product is the original 4×4 = 16.
+        var a = TileSpring.Deform(dir * 4f, dir, stretch).Length();
+        var b = TileSpring.Deform(new Vector2(-dir.Y, dir.X) * 4f, dir, stretch).Length();
+        Assert.Equal(16f, a * b, 2f);
+    }
+
+    [Fact]
+    public void scale_divides_the_speed_so_zoomed_tiles_do_not_overstretch()
+    {
+        var (_, d1) = TileSpring.Squash(new Vector2(600f, 0f), 1f);
+        var (s1, _) = TileSpring.Squash(new Vector2(600f, 0f), 1f);
+        var (s2, _) = TileSpring.Squash(new Vector2(600f, 0f), 2f); // same px speed at 2x scale = half logical speed
+        Assert.True(s2 < s1);
+        Assert.Equal(1f, d1.X, 3f);
+    }
+}

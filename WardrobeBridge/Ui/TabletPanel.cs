@@ -1543,6 +1543,14 @@ public sealed class TabletPanel : IUiPanel
             }
             var dp = app.VisualPos.Value;
 
+            // Squash & stretch (Security/TileSpring.Squash): while the spring carries velocity
+            // the tile leans into its travel — stretched along the motion, compressed across
+            // it (volume-preserving), fading out as it settles. The ICON (fill, image, line
+            // face, glyph) and the LABEL all deform about the tile centre; the tile rect and
+            // hover highlight stay undeformed (they are the chrome, the contents are the jelly).
+            var (stretch, dir) = TileSpring.Squash(app.VisualVel, scale);
+            var tileCentre = dp + new Vector2(tileW, tileH) * 0.5f;
+
             var ip = dp + new Vector2((tileW - iconS) * 0.5f, 10f * scale);
 
             // Hover lift (Security/IconHover): the icon scales gently about its centre and a soft
@@ -1558,13 +1566,25 @@ public sealed class TabletPanel : IUiPanel
             var ip2 = ip + new Vector2(iconS - iconS2, iconS - iconS2) * 0.5f;
             var iconRadius = 12f * IconHover.Scale(hoverT);
 
+            // Icon corners deformed about the tile centre: each corner is an offset-from-centre
+            // pushed through the squash, so the icon box leans with the drag. All four corners
+            // go through Deform, then the box is drawn from the deformed extremes (axis-aligned
+            // draw — at these small stretches the aabb reads as the lean; the rounded corners
+            // keep it soft).
+            var ic0 = tileCentre + TileSpring.Deform(ip2 - tileCentre, dir, stretch);
+            var ic1 = tileCentre + TileSpring.Deform(ip2 + new Vector2(iconS2, 0f) - tileCentre, dir, stretch);
+            var ic2 = tileCentre + TileSpring.Deform(ip2 + new Vector2(0f, iconS2) - tileCentre, dir, stretch);
+            var ic3 = tileCentre + TileSpring.Deform(ip2 + new Vector2(iconS2, iconS2) - tileCentre, dir, stretch);
+            var ibmin = new Vector2(MathF.Min(MathF.Min(ic0.X, ic1.X), MathF.Min(ic2.X, ic3.X)), MathF.Min(MathF.Min(ic0.Y, ic1.Y), MathF.Min(ic2.Y, ic3.Y)));
+            var ibmax = new Vector2(MathF.Max(MathF.Max(ic0.X, ic1.X), MathF.Max(ic2.X, ic3.X)), MathF.Max(MathF.Max(ic0.Y, ic1.Y), MathF.Max(ic2.Y, ic3.Y)));
+
             if (hoverT > 0f)
             {
                 // Soft shadow: a small stack of rounded rects from the outermost/faintest to the
                 // innermost/strongest, each dropping slightly below the icon — layered alphas
                 // read as a soft edge, never one hard rectangle. Painted before the icon fill so
                 // it stays behind the icon.
-                var iconCentre = ip2 + new Vector2(iconS2, iconS2) * 0.5f;
+                var iconCentre = (ibmin + ibmax) * 0.5f;
                 for (var layer = 0; layer < IconHover.ShadowLayers; layer++)
                 {
                     var spread = iconS2 * IconHover.ShadowLayerSpread(layer);
@@ -1574,19 +1594,28 @@ public sealed class TabletPanel : IUiPanel
                 }
             }
 
-            dl.AddRectFilled(ip2, ip2 + new Vector2(iconS2, iconS2), ImGui.ColorConvertFloat4ToU32(app.IconColor), iconRadius);
+            dl.AddRectFilled(ibmin, ibmax, ImGui.ColorConvertFloat4ToU32(app.IconColor), iconRadius);
             // Per-app icon: an app that opts into a raster image (HomeApp.IconImage) draws the
             // bundled picture over the tile fill; apps with a line icon (AppIcon, pure geometry)
             // get the crisp vector face stroked in a colour resolved against the tile's own fill;
-            // the rest keep the centred glyph they shipped with.
-            if (!DrawTileImage(dl, app, ip2, iconS2) && !DrawLineIcon(dl, app, ip2, iconS2, scale))
+            // the rest keep the centred glyph they shipped with. All ride the deformed box (the
+            // helpers take a scalar size — the deformed box is near-square at our small stretch,
+            // so its mean dimension keeps the icon's proportions through the lean).
+            var ibw = ibmax.X - ibmin.X;
+            var ibh = ibmax.Y - ibmin.Y;
+            var ibMean = (ibw + ibh) * 0.5f;
+            if (!DrawTileImage(dl, app, ibmin, ibMean) && !DrawLineIcon(dl, app, ibmin, ibMean, scale))
             {
                 var gs = ImGui.CalcTextSize(app.Glyph);
-                dl.AddText(ip2 + new Vector2((iconS2 - gs.X) * 0.5f, (iconS2 - gs.Y) * 0.5f), ImGui.ColorConvertFloat4ToU32(TabletChrome.Text), app.Glyph);
+                dl.AddText((ibmin + ibmax) * 0.5f - gs * 0.5f, ImGui.ColorConvertFloat4ToU32(TabletChrome.Text), app.Glyph);
             }
 
+            // The label leans with the tile too: its centred rest position (an offset from the
+            // tile centre) goes through the same squash.
             var ls = ImGui.CalcTextSize(app.Label);
-            dl.AddText(new Vector2(dp.X + (tileW - ls.X) * 0.5f, ip.Y + iconS + 6f * scale), ImGui.ColorConvertFloat4ToU32(TabletChrome.Text), app.Label);
+            var labelRest = new Vector2(dp.X + (tileW - ls.X) * 0.5f, ip.Y + iconS + 6f * scale) - tileCentre;
+            var labelPos = tileCentre + TileSpring.Deform(labelRest, dir, stretch);
+            dl.AddText(labelPos, ImGui.ColorConvertFloat4ToU32(TabletChrome.Text), app.Label);
 
             // A click (press+release without moving to another cell) opens the app.
             if (released && !app.DragMoved)
