@@ -209,6 +209,13 @@
     <Compile Include="../WardrobeBridge/Security/YtSearch.cs" Link="YtSearch.cs" />
     <!-- Source-neutral music plan layer: container route + origin for Twitch/YouTube/local. Pure. -->
     <Compile Include="../WardrobeBridge/Security/MusicSource.cs" Link="MusicSource.cs" />
+    <!-- YouTube music tab pure layer: link grammar, single-track yt-dlp plan + print parser. Pure. -->
+    <Compile Include="../WardrobeBridge/Security/YtLink.cs" Link="YtLink.cs" />
+    <Compile Include="../WardrobeBridge/Security/YtMusicPlan.cs" Link="YtMusicPlan.cs" />
+    <!-- Twitch video pure layer: video-format selector, canvas ladder, URL classification. Pure. -->
+    <Compile Include="../WardrobeBridge/Security/TwitchVideoPlan.cs" Link="TwitchVideoPlan.cs" />
+    <!-- libmpv pure decision layer: watchdog thresholds + Step(), option list, log classification. Pure. -->
+    <Compile Include="../WardrobeBridge/Security/MpvCore.cs" Link="MpvCore.cs" />
   </ItemGroup>
 
 </Project>
