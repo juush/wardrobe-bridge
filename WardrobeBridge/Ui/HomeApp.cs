@@ -38,6 +38,17 @@ internal sealed class HomeApp
     /// Purely visual — the tile's hit/click rect never changes.</summary>
     public float? HoverT { get; set; }
 
+    /// <summary>The tile's DRAWN position (Security/TileSpring): trails the logical cell
+    /// position with a lightly underdamped spring so drag/snap movements glide instead of
+    /// teleporting. Null until the grid first draws the tile (initialised to the logical
+    /// position — a tile never flies in from nowhere). Purely visual: the hit/click rect stays
+    /// on the logical cell.</summary>
+    public Vector2? VisualPos { get; set; }
+
+    /// <summary>The drawn position's spring velocity, persisted per tile between frames (see
+    /// TileSpring.Step's semi-implicit integration).</summary>
+    public Vector2 VisualVel { get; set; }
+
     /// <summary>Loads the saved cell if it is inside the current grid.</summary>
     public void Init(int cols, int rows)
     {

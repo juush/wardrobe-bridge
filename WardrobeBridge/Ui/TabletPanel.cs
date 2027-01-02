@@ -1518,11 +1518,32 @@ public sealed class TabletPanel : IUiPanel
                 }
             }
 
+            // LOGICAL position: the hit/click rect, hover detection and drop target always use
+            // the tile's true (snapped) cell — never the spring's drawn position.
             p = app.CellPos(0, gridX, gridY, tileW, tileH, gap);
             if (hovered || active)
                 dl.AddRectFilled(p, p + new Vector2(tileW, tileH), ImGui.ColorConvertFloat4ToU32(TabletChrome.RowHover), 16f);
 
-            var ip = p + new Vector2((tileW - iconS) * 0.5f, 10f * scale);
+            // DRAWN position (Security/TileSpring): the tile's visuals trail the logical cell
+            // with a lightly underdamped spring, so a drag reads as the tile gliding through
+            // water (one small overshoot and settle per cell hop) instead of teleporting.
+            // Reduced motion snaps straight to the logical position. The follower initialises
+            // on the tile's first drawn frame (never flies in from an origin) and adopts the
+            // exact logical position once settled so the resting grid stays pixel-perfect.
+            if (!app.VisualPos.HasValue || ReducedMotion)
+            {
+                app.VisualPos = p;
+                app.VisualVel = Vector2.Zero;
+            }
+            else
+            {
+                var (npos, nvel) = TileSpring.Step(app.VisualPos.Value, app.VisualVel, p, ImGui.GetIO().DeltaTime, ReducedMotion);
+                app.VisualPos = TileSpring.Settled(npos, nvel, p) ? p : npos;
+                app.VisualVel = nvel;
+            }
+            var dp = app.VisualPos.Value;
+
+            var ip = dp + new Vector2((tileW - iconS) * 0.5f, 10f * scale);
 
             // Hover lift (Security/IconHover): the icon scales gently about its centre and a soft
             // stacked shadow fades in beneath it. Visual only — the hover/click rect above is the
@@ -1565,7 +1586,7 @@ public sealed class TabletPanel : IUiPanel
             }
 
             var ls = ImGui.CalcTextSize(app.Label);
-            dl.AddText(new Vector2(p.X + (tileW - ls.X) * 0.5f, ip.Y + iconS + 6f * scale), ImGui.ColorConvertFloat4ToU32(TabletChrome.Text), app.Label);
+            dl.AddText(new Vector2(dp.X + (tileW - ls.X) * 0.5f, ip.Y + iconS + 6f * scale), ImGui.ColorConvertFloat4ToU32(TabletChrome.Text), app.Label);
 
             // A click (press+release without moving to another cell) opens the app.
             if (released && !app.DragMoved)

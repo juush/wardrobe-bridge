@@ -178,6 +178,7 @@
     <!-- Status bar close (✖) pill geometry: square pill immediately left of the centre pill. Pure. -->
     <Compile Include="../WardrobeBridge/Security/TabletClosePill.cs" Link="TabletClosePill.cs" />
     <Compile Include="../WardrobeBridge/Security/StatusBarCapsule.cs" Link="StatusBarCapsule.cs" />
+    <Compile Include="../WardrobeBridge/Security/TileSpring.cs" Link="TileSpring.cs" />
     <!-- Optical centring of a symbol glyph inside a pill (ink box vs the pill centre). Pure. -->
     <Compile Include="../WardrobeBridge/Security/PillInk.cs" Link="PillInk.cs" />
     <!-- Messages "send a mod" picker pure logic: search filter, order, subtitle. Pure. -->
