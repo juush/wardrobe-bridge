@@ -28,6 +28,11 @@
          texture loader cannot decode WebP and the desktop app uploads WebP for PNG/WebP
          sources, so the tablet decodes those itself. Pure managed, no extra dependencies. -->
     <PackageReference Include="SixLabors.ImageSharp" Version="3.1.12" />
+    <!-- Archive extraction for the runtime media components (Security/MediaComponentInstaller.cs):
+         the libmpv Windows artefact is a .7z and the deno artefacts are .zip, neither readable
+         with System.IO.Compression. SharpCompress is pure managed (no native deps), the same
+         library AetherPhone uses for this. Only the 7z/zip readers are called. -->
+    <PackageReference Include="SharpCompress" Version="0.50.5" />
   </ItemGroup>
 
   <ItemGroup>

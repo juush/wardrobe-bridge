@@ -300,6 +300,25 @@ public class MediaComponentPlanTests
     }
 
     [Fact]
+    public void Every_archive_cell_carries_the_extracted_payload_digest()
+    {
+        // Archives get a second-line check: the extracted payload must match its own pinned
+        // digest (the same value recorded in Verification). Direct downloads carry the payload
+        // digest as the download digest itself, so PayloadSha256 may stay null there.
+        var mpv = MediaComponentPlan.FindPin(MediaComponentPlan.Component.Mpv, "windows")!;
+        Assert.Equal("0c05c3ae5f54563dcd69bed60c69d4baa0a5c19f95a044c5c4c0a253197be41f", mpv.PayloadSha256);
+        Assert.Contains(mpv.PayloadSha256!, mpv.Verification);
+
+        var denoWin = MediaComponentPlan.FindPin(MediaComponentPlan.Component.Deno, "windows")!;
+        Assert.Equal("924397800533d3eb0ed0c889b20ad70e18b970d93acd8135bc043f425e528266", denoWin.PayloadSha256);
+        Assert.Contains(denoWin.PayloadSha256!, denoWin.Verification);
+
+        var denoLinux = MediaComponentPlan.FindPin(MediaComponentPlan.Component.Deno, "linux")!;
+        Assert.Equal("368bca08999e02c6911b8f248167b582276b1f547db5712b6e736d7eda1dbda7", denoLinux.PayloadSha256);
+        Assert.Contains(denoLinux.PayloadSha256!, denoLinux.Verification);
+    }
+
+    [Fact]
     public void Linux_mpv_cell_is_not_a_download()
     {
         var pin = MediaComponentPlan.FindPin(MediaComponentPlan.Component.Mpv, "linux")!;

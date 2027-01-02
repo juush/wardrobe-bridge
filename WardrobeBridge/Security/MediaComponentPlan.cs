@@ -125,6 +125,10 @@ public static class MediaComponentPlan
     /// zhongfly/mpv-winbuild build was already gone from GitHub when the downloader was written
     /// (2027-01-02), while a byte-identical mirror stayed up. Empty for cells that are served
     /// directly. Every mirror must carry the same <see cref="Sha256"/> or it is rejected.</param>
+    /// <param name="PayloadSha256">For an archive cell: the SHA-256 of the payload AFTER extraction
+    /// (<see cref="Asset"/>'s right-hand name), verified separately from the archive digest so a
+    /// corrupt extraction is caught. Null for direct downloads (the download's digest is the
+    /// payload's digest) and for the non-download distro mpv cell.</param>
     public sealed record Pin(
         Component Component,
         string Platform,
@@ -133,7 +137,8 @@ public static class MediaComponentPlan
         long SizeBytes,
         string? Sha256,
         string Verification,
-        IReadOnlyList<string>? Mirrors = null)
+        IReadOnlyList<string>? Mirrors = null,
+        string? PayloadSha256 = null)
     {
         /// <summary>Every URL that may serve this pin, in the order the downloader should try:
         /// the mirrors first, then the canonical upstream. A mirror is only ever a transport
@@ -217,7 +222,8 @@ public static class MediaComponentPlan
         29_029_444, "8b61f89716f31a6a1a3c85dc9a16bd7c57c77062b843af8cc8b78f6b5912d2e9",
         "release sha256.txt + GitHub asset digest; libmpv-2.dll SHA-256 "
         + "0c05c3ae5f54563dcd69bed60c69d4baa0a5c19f95a044c5c4c0a253197be41f",
-        Mirrors: ["https://media.aetherphone.net/guides/deps/mogcast/mpv/2026-11-02-a687796d9d/mpv-dev-lgpl-x86_64-20261102-git-a687796d9d.7z"]);
+        Mirrors: ["https://media.aetherphone.net/guides/deps/mogcast/mpv/2026-11-02-a687796d9d/mpv-dev-lgpl-x86_64-20261102-git-a687796d9d.7z"],
+        PayloadSha256: "0c05c3ae5f54563dcd69bed60c69d4baa0a5c19f95a044c5c4c0a253197be41f");
 
     // Linux mpv: no bundled download — the distro's libmpv.so.2 is used. Empty URL means "not a
     // download" and the decision's Pin is null.
@@ -235,7 +241,8 @@ public static class MediaComponentPlan
         $"https://github.com/denoland/deno/releases/download/{DenoVersion}/deno-x86_64-pc-windows-msvc.zip",
         42_917_472, "cba84b26e0df5ae7f74fc66b86a95b866872a86292ebd84fa1e959927edd93bf",
         "release .sha256sum + GitHub asset digest; deno.exe SHA-256 "
-        + "924397800533d3eb0ed0c889b20ad70e18b970d93acd8135bc043f425e528266");
+        + "924397800533d3eb0ed0c889b20ad70e18b970d93acd8135bc043f425e528266",
+        PayloadSha256: "924397800533d3eb0ed0c889b20ad70e18b970d93acd8135bc043f425e528266");
 
     // deno — Linux asset is denoland/deno's x86_64-unknown-linux-gnu zip, extracted to `deno`.
     // Measured 2027-01-02 from the v2.9.8 release: zip 41,963,064 B with digest from the
@@ -247,7 +254,8 @@ public static class MediaComponentPlan
         41_963_064, "e890975bc2549807bbcc0b584ffafda72cc7c93349dd99c80483dd784f6c4609",
         "release deno-x86_64-unknown-linux-gnu.zip.sha256sum; deno SHA-256 "
         + "368bca08999e02c6911b8f248167b582276b1f547db5712b6e736d7eda1dbda7 (measured "
-        + MeasuredOn + ")");
+        + MeasuredOn + ")",
+        PayloadSha256: "368bca08999e02c6911b8f248167b582276b1f547db5712b6e736d7eda1dbda7");
 
     /// <summary>The whole catalogue (both OS-family cells for each component). This is the one
     /// place the pins live; the tests iterate it to prove no cell is missing.</summary>
