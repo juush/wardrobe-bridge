@@ -4,7 +4,6 @@
 
 ### Data notice
 - **Overture's Twitch screen watches the stream and its chat, and looks up the channel's support links** — pasting a Twitch channel, VOD or clip link asks Twitch (through the pinned link resolver) for the video stream and plays it in game; for a live channel the screen also reads the public chat anonymously (no account, no sign-in, no messages sent) and asks Twitch's public GraphQL endpoint for the channel's title, viewer count and support links (Patreon, Ko-fi, Subscribe, …). Those requests carry the channel name and leave your machine the same as opening the Twitch page in a browser; support links only open when you click a pill, and nothing happens unless you press Resolve.
-
 - **Overture's new Music tab sends a YouTube link to YouTube** — pasting a YouTube or YouTube Music link in the Music tab asks YouTube, through the pinned link resolver, for that track's audio stream; the pasted link and the requests YouTube makes to serve it leave your machine, the same as opening the link in a browser. Nothing else is sent, and nothing happens unless you press Resolve.
 
 ### Tablet
