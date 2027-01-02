@@ -212,10 +212,14 @@
     <!-- YouTube music tab pure layer: link grammar, single-track yt-dlp plan + print parser. Pure. -->
     <Compile Include="../WardrobeBridge/Security/YtLink.cs" Link="YtLink.cs" />
     <Compile Include="../WardrobeBridge/Security/YtMusicPlan.cs" Link="YtMusicPlan.cs" />
+    <!-- Music row pure rules: resolve/play labels, state word, facts line. Pure. -->
+    <Compile Include="../WardrobeBridge/Security/MusicRow.cs" Link="MusicRow.cs" />
     <!-- Twitch video pure layer: video-format selector, canvas ladder, URL classification. Pure. -->
     <Compile Include="../WardrobeBridge/Security/TwitchVideoPlan.cs" Link="TwitchVideoPlan.cs" />
     <!-- libmpv pure decision layer: watchdog thresholds + Step(), option list, log classification. Pure. -->
     <Compile Include="../WardrobeBridge/Security/MpvCore.cs" Link="MpvCore.cs" />
+    <!-- Twitch anonymous chat: the pure IRC line parser (tags, PING/PONG, PRIVMSG, USERNOTICE). Pure. -->
+    <Compile Include="../WardrobeBridge/Security/TwitchChatParse.cs" Link="TwitchChatParse.cs" />
   </ItemGroup>
 
 </Project>
