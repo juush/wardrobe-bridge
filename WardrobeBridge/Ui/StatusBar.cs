@@ -42,6 +42,13 @@ internal sealed class StatusBar
     /// <summary>Raised when the centred "minimize" pill is pressed: the tablet window minimises.</summary>
     public event Action? MinimizeRequested;
 
+    /// <summary>Raised when the ✕ close pill (immediately left of the centre pill) is pressed:
+    /// the tablet window closes COMPLETELY (<c>Configuration.TabletOpen</c> false, shrinking to
+    /// nothing) — distinct from minimise, which collapses to the mini device. The plugin and
+    /// the HTTP bridge keep running; the tablet comes back via the existing reopen paths
+    /// (/wr, /wardrobe, the Dalamud main/config UI entry).</summary>
+    public event Action? CloseWindowRequested;
+
     /// <summary>Raised when the centre pill's "×" chip is pressed (only rendered while an app is
     /// open): closes the app and returns the tablet to the home screen.</summary>
     public event Action? CloseAppRequested;
@@ -170,6 +177,36 @@ internal sealed class StatusBar
         var miniW = miniTw + 14f * scale;
         var miniMin = new Vector2(pos.X + (width - miniW) * 0.5f, pos.Y + (h - miniH) * 0.5f);
         var miniMax = miniMin + new Vector2(miniW, miniH);
+
+        // CLOSE (✕) pill: the tablet-window close control, IMMEDIATELY LEFT of the centre pill
+        // (the "minimize"/app-name pill). It is a separate, semantically distinct control:
+        // minimising collapses to the mini device (TabletOpen stays true, TabletMinimized flips
+        // true); closing closes the tablet window COMPLETELY (TabletOpen false, shrinking to
+        // nothing) — the plugin and the HTTP bridge keep running. Same pill family as the
+        // centre pill: same height, corner radius, Surface wash, themed outline, RowHover on
+        // hover; the glyph is the atlas-safe Dingbat ✕ (Security/TabletClosePill.Glyph).
+        var closeRect = TabletClosePill.Rect(miniMin, miniH, scale);
+        var closeMin = closeRect.Min;
+        var closeMax = closeRect.Max;
+        ImGui.SetCursorScreenPos(closeMin);
+        ImGui.InvisibleButton("##status-close", new Vector2(closeMax.X - closeMin.X, closeMax.Y - closeMin.Y));
+        var closeHovered = ImGui.IsItemHovered();
+        var closePressed = ImGui.IsItemClicked(ImGuiMouseButton.Left);
+        dl.AddRectFilled(closeMin, closeMax, TabletChrome.GuiColor(closeHovered ? TabletChrome.RowHover : TabletChrome.WithAlpha(TabletChrome.Surface, 0.72f)), miniH * 0.5f);
+        dl.AddRect(closeMin, closeMax, TabletChrome.GuiColor(TabletChrome.OutlineFor().Stroke), miniH * 0.5f, ImDrawFlags.RoundCornersAll, 1f * scale);
+        var closeGlyphW = ImGui.CalcTextSize(TabletClosePill.Glyph).X;
+        dl.AddText(new Vector2(closeMin.X + ((closeMax.X - closeMin.X) - closeGlyphW) * 0.5f, closeMin.Y + (miniH - ImGui.GetTextLineHeight()) * 0.5f),
+            TabletChrome.GuiColor(closeHovered ? TabletChrome.Text : TabletChrome.Muted), TabletClosePill.Glyph);
+        if (closeHovered)
+            _hoverTooltip = TabletClosePill.Tooltip;
+        // Publish the close pill's rect for the shell's outside-close safe zone (the pill sits
+        // in the status bar, i.e. inside the "click outside the app window" strip): a click on
+        // it closes the window and must never also fire the shell's CloseApp. One-frame-behind
+        // like the notifications chip's rect.
+        NotificationsProvider.Instance.SetClosePillRect(closeMin, closeMax, true);
+        if (closePressed)
+            CloseWindowRequested?.Invoke();
+
         ImGui.SetCursorScreenPos(miniMin);
         ImGui.InvisibleButton("##status-minimize", new Vector2(miniW, miniH));
         var miniHovered = ImGui.IsItemHovered();
@@ -1177,7 +1214,12 @@ internal sealed class NotificationsProvider : IStatusProvider
            // The overflow popup (Security/HeaderOverflow.cs): its rect while it is on screen is a
            // safe zone too — a popup row click is the bar's (swallowed), and the popup's own
            // outside-dismiss click must never also fire the shell's close-the-app strip.
-           || (_hasOverflowPopup && NotifyPanelHit.InRect(mouse, _overflowPopupMin, _overflowPopupMax));
+           || (_hasOverflowPopup && NotifyPanelHit.InRect(mouse, _overflowPopupMin, _overflowPopupMax))
+           // The ✕ close pill sits in the status bar ABOVE the app card — inside the shell's
+           // "click outside the app window closes the app" strip. Its click closes the WINDOW
+           // (TabletOpen false); without this safe zone the same click would ALSO fire the
+           // shell's CloseApp (closing the open app back to home). One click, one action.
+           || (_hasClosePill && NotifyPanelHit.InRect(mouse, _closePillMin, _closePillMax));
 
     private bool _panelSlidIn;
     private Vector2 _panelMin, _panelMax;
@@ -1194,6 +1236,23 @@ internal sealed class NotificationsProvider : IStatusProvider
     /// popup is not on screen so a stale rect never guards a strip click.</summary>
     private Vector2 _overflowPopupMin, _overflowPopupMax;
     private bool _hasOverflowPopup;
+
+    /// <summary>The ✕ close pill's rect and on-screen flag, published by StatusBar.Draw each
+    /// frame it is laid out (the same one-frame-behind convention as the notifications chip's
+    /// rect). Consumed by <see cref="OutsideCloseSafe"/> so a click on the close pill — which
+    /// sits in the status bar above the app card, inside the shell's close-the-app strip — is
+    /// never ALSO a CloseApp. Left at its last layout when the bar is not drawn (the same
+    /// convention as the chip rect): no bar draw means no close-the-app strip to collide with.</summary>
+    private Vector2 _closePillMin, _closePillMax;
+    private bool _hasClosePill;
+
+    /// <summary>Publishes this frame's ✕ close pill rect (or clears it with hasPill=false).</summary>
+    public void SetClosePillRect(Vector2 min, Vector2 max, bool hasPill)
+    {
+        _closePillMin = min;
+        _closePillMax = max;
+        _hasClosePill = hasPill;
+    }
 
     /// <summary>Publishes this frame's overflow popup rect (or clears it with visible=false
     /// when the popup is not on screen).</summary>
