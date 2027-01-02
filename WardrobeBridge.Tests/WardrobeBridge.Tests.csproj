@@ -202,6 +202,8 @@
     <Compile Include="../WardrobeBridge/Security/TwitchStreamRules.cs" Link="TwitchStreamRules.cs" />
     <!-- Twitch (test) row pure rules: resolve/play button labels+gating, state word, facts line. Pure. -->
     <Compile Include="../WardrobeBridge/Security/TwitchTestRow.cs" Link="TwitchTestRow.cs" />
+    <!-- YouTube search pure layer: ytsearch grammar + yt-dlp search print parser. Pure. -->
+    <Compile Include="../WardrobeBridge/Security/YtSearch.cs" Link="YtSearch.cs" />
   </ItemGroup>
 
 </Project>
