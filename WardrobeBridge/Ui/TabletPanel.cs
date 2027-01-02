@@ -275,6 +275,9 @@ public sealed class TabletPanel : IUiPanel
         _twitchAudio = null;
         if (TwitchTestRow.PlaybackHost is Security.TwitchAudioService)
             TwitchTestRow.PlaybackHost = null;
+        if (MusicRow.PlaybackHost is Security.TwitchAudioService)
+            MusicRow.PlaybackHost = null;
+        MusicRow.PlayPlan = null;
     }
 
     /// <summary>True when the given peer's chat is floating in its own window.</summary>
@@ -1930,11 +1933,18 @@ public sealed class TabletPanel : IUiPanel
             try { configDir = Plugin.PluginInterface.ConfigDirectory.FullName; } catch { }
             _twitchRow = new TwitchTestRow(configDir, _log);
         }
+        if (_musicRow is null)
+        {
+            string? configDir = null;
+            try { configDir = Plugin.PluginInterface.ConfigDirectory.FullName; } catch { }
+            _musicRow = new MusicRow(configDir, _log);
+        }
         if (_twitchAudio is null)
         {
             // Slice 3: the Twitch audio playback service + its audio provider (same singleton the
             // radio uses). Constructed lazily here (never in the plugin ctor) like the radio
             // itself; registered as the row's playback host so the Play button becomes live.
+            // The SAME service plays YouTube music plans (PlayPlan) through the same pipeline.
             string? configDir = null;
             try { configDir = Plugin.PluginInterface.ConfigDirectory.FullName; } catch { }
             if (!string.IsNullOrEmpty(configDir))
@@ -1944,6 +1954,8 @@ public sealed class TabletPanel : IUiPanel
                     _twitchAudio = new Security.TwitchAudioService(configDir, _log,
                         Radio.RadioService.TryGetAudioProvider(Plugin.PluginInterface, _log));
                     _twitchAudio.RegisterAsPlaybackHost();
+                    MusicRow.PlaybackHost = _twitchAudio;
+                    MusicRow.PlayPlan = (plan, key, live) => _twitchAudio?.PlayPlan(plan, key, live);
                 }
                 catch (Exception e)
                 {
@@ -1951,7 +1963,7 @@ public sealed class TabletPanel : IUiPanel
                 }
             }
         }
-        _radioScreen ??= new RadioScreen(_radio, _radioSetup, _twitchRow);
+        _radioScreen ??= new RadioScreen(_radio, _radioSetup, _twitchRow, _musicRow);
         _radioScreen.Draw(contentPos, contentSize, scale);
     }
 
@@ -1961,8 +1973,13 @@ public sealed class TabletPanel : IUiPanel
     /// resolver only reads files when a link is actually resolved).</summary>
     private TwitchTestRow? _twitchRow;
 
+    /// <summary>The Music (test) row's harness: owned here like the Twitch row; created lazily on
+    /// the first Overture draw.</summary>
+    private MusicRow? _musicRow;
+
     /// <summary>The Twitch audio playback service (slice 3): owned here next to the radio so it
-    /// survives screen reconstruction; created lazily on the first Overture draw.</summary>
+    /// survives screen reconstruction; created lazily on the first Overture draw. Also plays
+    /// YouTube music plans through the same decode pipeline.</summary>
     private Security.TwitchAudioService? _twitchAudio;
 
     private void SaveAppPositions()

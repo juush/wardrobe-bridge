@@ -16,17 +16,19 @@ internal sealed class RadioScreen
     private readonly RadioService _radio;
     private readonly RadioSetupPanel? _setup;
     private readonly TwitchTestRow _twitch;
+    private readonly MusicRow? _music;
 
     // Layout constants in unscaled units, following KupoScreen's U(scale) pattern.
     private const float UnitPx = 1f;
     private const float MarginUnits = 12f;
     private const float GapUnits = 10f;
 
-    public RadioScreen(RadioService radio, RadioSetupPanel? setup = null, TwitchTestRow? twitch = null)
+    public RadioScreen(RadioService radio, RadioSetupPanel? setup = null, TwitchTestRow? twitch = null, MusicRow? music = null)
     {
         _radio = radio;
         _setup = setup;
         _twitch = twitch ?? new TwitchTestRow(null, null);
+        _music = music ?? new MusicRow(null, null);
     }
 
     private static float U(float scale) => UnitPx * scale;
@@ -62,16 +64,26 @@ internal sealed class RadioScreen
             ? playT
             : _playFillT + (playT - _playFillT) * MathF.Min(1f, ImGui.GetIO().DeltaTime / 0.18f);
 
-        // ---- Source tabs: [ Radio | Twitch ] -----------------------------------------------
+        // ---- Source tabs: [ Radio | Twitch | Music ] ---------------------------------------
         // Segmented control at the top of the card; the selection snaps instantly (reduced
-        // motion — no slide or fade). Radio keeps the player card below; Twitch shows its
-        // test strip instead.
+        // motion — no slide or fade). Radio keeps the player card below; Twitch and Music show
+        // their test strips instead.
         y = DrawSourceTabs(dl, x, w, y, scale) + gap;
-        if (_tab != 0)
+        if (_tab == 1)
         {
             // ---- Twitch (test) strip --------------------------------------------------------
             // Paste a Twitch link, resolve it through the pinned yt-dlp, see the facts.
             y = _twitch.Draw(new Vector2(x, y), w, y, scale);
+            y += gap * 0.5f;
+            ImGui.SetCursorScreenPos(new Vector2(contentPos.X, MathF.Max(y, contentPos.Y + contentSize.Y)));
+            return;
+        }
+        if (_tab == 2)
+        {
+            // ---- Music (test) strip ---------------------------------------------------------
+            // Paste a YouTube / YouTube Music link, resolve it through the pinned yt-dlp,
+            // play the single track through the shared audio pipeline.
+            y = (_music ?? new MusicRow(null, null)).Draw(new Vector2(x, y), w, y, scale);
             y += gap * 0.5f;
             ImGui.SetCursorScreenPos(new Vector2(contentPos.X, MathF.Max(y, contentPos.Y + contentSize.Y)));
             return;
@@ -155,12 +167,12 @@ internal sealed class RadioScreen
 
     private int _tab;
 
-    /// <summary>Draws the [ Radio | Twitch ] segmented control and hit-tests a click to switch
-    /// tabs. Pure geometry from SegmentedControl; draw uses the shared TabletChrome tokens.
-    /// Returns the Y just below the control.</summary>
+    /// <summary>Draws the [ Radio | Twitch | Music ] segmented control and hit-tests a click to
+    /// switch tabs. Pure geometry from SegmentedControl; draw uses the shared TabletChrome
+    /// tokens. Returns the Y just below the control.</summary>
     private float DrawSourceTabs(ImDrawListPtr dl, float x, float w, float y, float scale)
     {
-        const int tabs = 2;
+        const int tabs = 3;
         var h = 26f * U(scale);
         var layout = new SegmentedControl.Layout(new Vector2(x, y), new Vector2(x + w, y + h), tabs);
         var radius = layout.Radius;
@@ -183,7 +195,7 @@ internal sealed class RadioScreen
         }
 
         // Labels centred in each segment.
-        var labels = new[] { "Radio", "Twitch" };
+        var labels = new[] { "Radio", "Twitch", "Music" };
         var th = ImGui.GetTextLineHeight();
         for (var i = 0; i < tabs; i++)
         {
