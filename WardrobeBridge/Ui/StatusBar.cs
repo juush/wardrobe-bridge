@@ -39,7 +39,7 @@ internal sealed class StatusBar
 {
     private readonly List<IStatusProvider> _providers = new();
 
-    /// <summary>Raised when the centred "minimize" pill is pressed: the tablet window minimises.</summary>
+    /// <summary>Raised when the centred "-" pill is pressed: the tablet window minimises.</summary>
     public event Action? MinimizeRequested;
 
     /// <summary>Raised when the ✕ close pill (immediately left of the centre pill) is pressed:
@@ -74,7 +74,7 @@ internal sealed class StatusBar
     }
 
     /// <summary>Name of the app currently open in the tablet, drawn in the centre pill
-    /// (lowercased). Empty/null falls back to "minimize" (the home screen).</summary>
+    /// (lowercased). Empty/null falls back to "-" (the home screen).</summary>
     public static string? AppLabel { get; set; }
 
     /// <summary>App id of the screen currently open in the tablet (""/null on the home
@@ -165,13 +165,13 @@ internal sealed class StatusBar
 
         // Click semantics (user spec): while an app is open the pill acts as the HOME button —
         // clicking it (anywhere, including the "×" zone) closes the app. On the home screen the
-        // pill reads "minimize" and clicking minimizes the tablet window. The separate "×" chip
+        // pill reads "-" and clicking minimizes the tablet window. The separate "×" chip
         // is therefore redundant and not drawn.
         // Static bar: the bar's position, offsets and pill heights never change with app state;
-        // the centre pill's LABEL reflects the open app (falling back to "minimize" on home) and
+        // the centre pill's LABEL reflects the open app (falling back to "-" on home) and
         // stays exactly centred as its width follows the text.
         var hasApp = !string.IsNullOrWhiteSpace(AppLabel);
-        var miniLabel = hasApp ? AppLabel!.ToLowerInvariant() : "minimize";
+        var miniLabel = hasApp ? AppLabel!.ToLowerInvariant() : "-";
         var miniTw = ImGui.CalcTextSize(miniLabel).X;
         var miniH = 25f * scale;
         var miniW = miniTw + 14f * scale;
@@ -179,7 +179,7 @@ internal sealed class StatusBar
         var miniMax = miniMin + new Vector2(miniW, miniH);
 
         // CLOSE (✕) pill: the tablet-window close control, IMMEDIATELY LEFT of the centre pill
-        // (the "minimize"/app-name pill). It is a separate, semantically distinct control:
+        // (the "-"/app-name pill). It is a separate, semantically distinct control:
         // minimising collapses to the mini device (TabletOpen stays true, TabletMinimized flips
         // true); closing closes the tablet window COMPLETELY (TabletOpen false, shrinking to
         // nothing) — the plugin and the HTTP bridge keep running. Same pill family as the
