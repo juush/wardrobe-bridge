@@ -171,11 +171,18 @@ internal sealed class MessagesScreen
     private string _newPeer = string.Empty;
     private string _friendFilter = string.Empty;
     private bool _showNewChat;
+    /// <summary>Slide progress of the new-message dropdown, 0 (hidden) to 1 (at rest) — the
+    /// settings dropdown's motion, stepped through ReducedMotionPolicy.Step.</summary>
+    private float _newChatT;
     /// <summary>The "send a mod" picker overlay (the Messages entry point beside the mod
     /// drawer's block): lists the tablet's mod snapshot, searchable, for the open conversation's
     /// peer. Toggled from the status bar's Messages header; closes on pick, outside click,
     /// right click, or the header button again.</summary>
     private bool _showSendMod;
+    /// <summary>Slide progress of the send-mod dropdown, 0 (hidden above the app area) to 1
+    /// (at rest at the top of the app area) — the settings dropdown's motion, stepped through
+    /// ReducedMotionPolicy.Step so reduced motion snaps.</summary>
+    private float _sendModT;
     private string _sendModFilter = string.Empty;
     private string? _sendModResult;
     private bool _sendModResultOk;
@@ -447,7 +454,7 @@ internal sealed class MessagesScreen
             dl.AddRect(full, full + fullSize, TabletChrome.GuiColor(bubbleOutline.Stroke), cardRadius, ImDrawFlags.RoundCornersAll, 1.5f * scale);
             if (_peer is null)
             {
-                DrawConversationList(full + new Vector2(inset, inset), fullSize - new Vector2(inset * 2f), scale);
+                DrawConversationList(full + new Vector2(inset, inset), fullSize - new Vector2(inset * 2f), scale, full, fullSize);
                 return;
             }
 
@@ -459,22 +466,10 @@ internal sealed class MessagesScreen
             // Friend picker (status bar "+") over the phone chat: the list column (which hosts
             // the picker) is not drawn when the phone shows a full-screen chat, so the picker is
             // anchored to the top-right of the phone's content area here.
-            if (_showNewChat)
-            {
-                var areaPos = full + new Vector2(inset, inset);
-                var areaSize = fullSize - new Vector2(inset * 2f, inset * 2f);
-                var pickerW = ImGui.GetFrameHeight() * PillShrink(scale) + 8f * scale;
-                var pickerP = new Vector2(areaPos.X + areaSize.X - pickerW - 2f * scale, areaPos.Y);
-                DrawFriendDropdown(pickerP, areaSize.X, areaPos.Y, scale);
-            }
-            if (_showSendMod)
-            {
-                var areaPos = full + new Vector2(inset, inset);
-                var areaSize = fullSize - new Vector2(inset * 2f, inset * 2f);
-                var pickerW = ImGui.GetFrameHeight() * PillShrink(scale) + 8f * scale;
-                var pickerP = new Vector2(areaPos.X + areaSize.X - pickerW - 2f * scale, areaPos.Y);
-                DrawSendModPicker(pickerP, areaSize.X, areaPos.Y, scale);
-            }
+            if (_showNewChat || _newChatT > 0.001f)
+                DrawFriendDropdown(full, fullSize, scale);
+            if (_showSendMod || _sendModT > 0.001f)
+                DrawSendModPicker(full, fullSize, scale);
             DrawImagePreview();
             return;
         }
@@ -491,7 +486,7 @@ internal sealed class MessagesScreen
         var listRect = new Vector4(cardPos.X, cardPos.Y, listOuterW, cardSize.Y);
         var listMin = new Vector2(listRect.X, listRect.Y);
         var listMax = new Vector2(listRect.X + listRect.Z, listRect.Y + listRect.W);
-        DrawConversationList(listMin + new Vector2(inset), new Vector2(listRect.Z - inset * 2f, listRect.W - inset * 2f), scale);
+        DrawConversationList(listMin + new Vector2(inset), new Vector2(listRect.Z - inset * 2f, listRect.W - inset * 2f), scale, cardPos, cardSize);
 
         // 2) Chat bubble with the speech-balloon edge.
         _rootFallbackY = cardPos.Y + cardSize.Y * 0.5f;
@@ -700,67 +695,71 @@ internal sealed class MessagesScreen
     private float RootTargetY()
         => _selectedRowCenterY ?? _rootFallbackY;
 
-    /// <summary>The friend picker: a compact dropdown panel anchored under the "+" pill in the
-    /// list header (drawn in the list's own layout, pushing the conversation list down). Lists
-    /// the game's friends (name + online dot), filterable, plus a manual "Name@World" start
-    /// row. Closes on picking someone, on a click outside the panel, on a secondary click, or
-    /// on the "+" pill again.</summary>
-    /// <summary>The friend picker: a compact overlay panel anchored under the "+" pill in the
-    /// list header. Drawn LAST in the list column, in screen space, over the conversation rows,
-    /// so it never pushes the list down; its buttons are submitted last and therefore capture
-    /// clicks (a background button swallows clicks in the panel padding, so nothing leaks to the
-    /// rows underneath). Lists the game's friends (name + online dot), filterable, plus a manual
-    /// "Name@World" start row. Closes on picking someone, on a click outside the panel, on a
-    /// secondary click, or on the "+" pill again.</summary>
-    private void DrawFriendDropdown(Vector2 pillP, float width, float listTop, float scale)
+    /// <summary>
+    /// The "New message" dropdown (the status bar's "+" header action): the SAME in-app
+    /// dropdown presentation as the settings menu (MessagesSettingsMenu.NewChatLayout —
+    /// card-centred floating card, MaxWidth cap, Surface fill + drop shadow + double outline,
+    /// eyebrow title, slide-down ease-out with the reduced-motion snap, own transparent child
+    /// host grown by the shadow drop and clamped to the card) with a search field that filters
+    /// the game's friend list live, the friend rows (name + right-aligned muted world/online
+    /// status, name ellipsised to fit) and the manual "Start Name@World" row at the bottom
+    /// while the filter reads like a Name@World entry. Picking a row opens that conversation.
+    /// Dismissed by an outside left click or a right click; a status-bar header pill is the
+    /// bar's own (the "+" toggles the overlay on its release).
+    /// </summary>
+    private void DrawFriendDropdown(Vector2 cardPos, Vector2 cardSize, float scale)
     {
-        var pad = 8f * scale;
-        var rowH = ImGui.GetFrameHeight();
+        var cardMin = cardPos;
+        var cardMax = cardPos + cardSize;
+        var dt = Math.Clamp(ImGui.GetIO().DeltaTime, 0f, 0.1f);
+        _newChatT = ReducedMotionPolicy.Step(_newChatT, _showNewChat ? 1f : 0f, dt,
+            MessagesSettingsMenu.SlideSeconds, ReducedMotionPolicy.Enabled);
+        if (_newChatT <= 0.001f && !_showNewChat)
+            return;
+
         // The frame the picker was opened: force a fresh friend-list read and skip the
         // outside-click close (the opening click landed on the status bar's "+").
         var justOpened = _friendPickerJustOpened;
         _friendPickerJustOpened = false;
 
-        // Panel: fixed max height, dark glass Surface with the same outline treatment as the
-        // chat cards, anchored under the "+" pill (right-aligned with the pill's right edge,
-        // clamped to the list column so it never spills off the app — on the phone shape the
-        // pill sits near the screen's right edge and an unclamped panel would open off-screen).
-        var panelW = MathF.Min(width - 4f * scale, 300f * scale);
-        var pillW = ImGui.GetFrameHeight() * PillShrink(scale) + 8f * scale;
-        var listLeft = pillP.X - width + pillW + 2f * scale;
-        var panelX = MathF.Max(pillP.X + pillW - panelW, listLeft);
-        var panelMin = new Vector2(panelX, listTop);
-        var frameH = ImGui.GetFrameHeight();
-        var rowsVisible = 5;
+        // Friend list (online first, filtered) + whether the filter reads like a manual
+        // Name@World entry (the manual row sits last, as a row in the same menu).
+        var friends = FriendListService.Filter(justOpened ? _friends.Refresh() : _friends.Get(), _friendFilter);
         var manualRow = FriendListService.LooksLikeNameAtWorld(_friendFilter);
-        var panelH = pad + frameH + 4f * scale + rowsVisible * (rowH + 2f * scale) + (manualRow ? rowH + 2f * scale : 0f) + pad;
-        var panelMax = panelMin + new Vector2(panelW, panelH);
+        const int rowsVisible = 5;
+        var reserveRows = Math.Min(rowsVisible,
+            (int)MathF.Floor((cardSize.Y - MessagesSettingsMenu.TopOffset * scale - MessagesSettingsMenu.Pad * scale * 2f
+                - MessagesSettingsMenu.TitleHeight * scale - MessagesSettingsMenu.TitleGap * scale
+                - MessagesSettingsMenu.SearchRowHeight * scale - MessagesSettingsMenu.SearchRowGap * scale
+                - (manualRow ? MessagesSettingsMenu.RowHeight * scale + MessagesSettingsMenu.RowGap * scale : 0f))
+                / (MessagesSettingsMenu.RowHeight * scale + MessagesSettingsMenu.RowGap * scale)));
+        if (reserveRows < 1)
+            reserveRows = 1;
+        var layout = MessagesSettingsMenu.NewChatLayout(cardMin, cardMax, scale,
+            Math.Min(Math.Max(friends.Count, 1), reserveRows), manualRow);
+        var offsetY = MessagesSettingsMenu.SlideOffset(layout.Min.Y, layout.Max.Y - layout.Min.Y, _newChatT);
+        var panel = MessagesSettingsMenu.Slide(layout.Panel, offsetY);
 
-        // Click outside the panel (or secondary click anywhere) closes it. A click on a status
-        // bar header pill (e.g. the "+" that opened this picker) is the bar's, not an outside
-        // click: it must reach the bar's action, which toggles the picker on its release.
+        // Dismissal: outside left click, or a right click anywhere (the overlay family's rule).
+        // A header pill click is the bar's own — the "+" toggles the state.
         var mouse = ImGui.GetMousePos();
-        var insidePanel = mouse.X >= panelMin.X && mouse.X <= panelMax.X && mouse.Y >= panelMin.Y && mouse.Y <= panelMax.Y;
-        if (!justOpened && !insidePanel && !StatusBar.IsOnHeaderAction(mouse) && ImGui.IsMouseClicked(ImGuiMouseButton.Left))
-        {
-            _showNewChat = false;
-            return;
-        }
-        if (ImGui.IsMouseClicked(ImGuiMouseButton.Right))
+        var inside = MessagesSettingsMenu.Inside(mouse, panel);
+        if (!justOpened && MessagesSettingsMenu.Dismisses(inside, StatusBar.IsOnHeaderAction(mouse),
+                ImGui.IsMouseClicked(ImGuiMouseButton.Left), ImGui.IsMouseClicked(ImGuiMouseButton.Right)))
         {
             _showNewChat = false;
             return;
         }
 
-        // Everything below lives in its OWN transparent child window created AFTER ##msgs-list,
-        // for the same two reasons as KupoScreen's FAB/compose hosts: ImGui renders a parent
-        // window's draw data BEFORE its children's, so anything this (parent) window painted
-        // would land UNDER the list child's rows no matter the call order; and the list child
-        // owns the mouse over its rect, so a button added to the parent would never be hovered.
-        // The host covers the panel plus a small margin for the outline strokes.
+        var pad = MessagesSettingsMenu.Pad * scale;
+        const float shadowDropUnits = 4f;
+        var shadowDrop = shadowDropUnits * scale;
         var hostMargin = 2f * scale;
-        var hostMin = panelMin - new Vector2(hostMargin);
-        var hostMax = panelMax + new Vector2(hostMargin);
+        var hostMin = panel.Min - new Vector2(hostMargin);
+        var hostMax = panel.Max + new Vector2(hostMargin, hostMargin + shadowDrop);
+        hostMin.X = MathF.Max(hostMin.X, cardMin.X - hostMargin);
+        hostMax.X = MathF.Min(hostMax.X, cardMax.X + hostMargin);
+        hostMax.Y = MathF.Min(hostMax.Y, cardMax.Y + hostMargin);
         var hostFlags = ImGuiWindowFlags.NoBackground | ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse
             | ImGuiWindowFlags.NoNav | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoSavedSettings;
         var (baseColors, baseVars) = TabletChrome.StyleDepth();
@@ -771,8 +770,7 @@ internal sealed class MessagesScreen
             ImGui.SetCursorScreenPos(hostMin);
             hostBegan = true;
             ImGui.BeginChild("##msgs-friend-host", hostMax - hostMin, false, hostFlags);
-            var overlayDl = ImGui.GetWindowDrawList();
-            DrawFriendDropdownBody(panelMin, panelMax, panelW, panelH, pad, rowH, justOpened, scale, overlayDl);
+            DrawFriendDropdownBody(panel, layout, friends, manualRow, offsetY, scale);
         }
         finally
         {
@@ -781,6 +779,129 @@ internal sealed class MessagesScreen
             ImGui.PopStyleVar();
         }
         TabletChrome.RestoreStyleDepth(baseColors, baseVars, "MessagesScreen.FriendDropdown");
+    }
+
+    /// <summary>The friend dropdown's contents: panel glass, title eyebrow, search field,
+    /// friend rows and the manual "Start Name@World" row. Must be called inside the
+    /// "##msgs-friend-host" child window so the panel, its widgets and its draw list all render
+    /// above the conversation rows.</summary>
+    private void DrawFriendDropdownBody(Rect panel, MenuLayout layout, IReadOnlyList<FriendEntry> friends,
+        bool manualRow, float offsetY, float scale)
+    {
+        var panelMin = panel.Min;
+        var panelMax = panel.Max;
+        var pad = MessagesSettingsMenu.Pad * scale;
+        var radius = MessagesSettingsMenu.Radius * scale;
+        var dl = ImGui.GetWindowDrawList();
+        var outline = TabletChrome.OutlineFor();
+        // Panel glass: the SAME recipe as the settings / send-mod dropdowns (shadow, Surface
+        // fill, soft + full themed stroke) — theme tokens only, no raw colours.
+        dl.AddRectFilled(panelMin + new Vector2(0f, 4f * scale), panelMax + new Vector2(0f, 4f * scale),
+            TabletChrome.GuiColor(TabletChrome.WithAlpha(outline.Hairline, 0.40f)), radius);
+        dl.AddRectFilled(panelMin, panelMax, TabletChrome.GuiColor(TabletChrome.Surface), radius);
+        dl.AddRect(panelMin, panelMax, TabletChrome.GuiColor(TabletChrome.WithAlpha(outline.Stroke, 0.40f)), radius, ImDrawFlags.RoundCornersAll, 3f * scale);
+        dl.AddRect(panelMin, panelMax, TabletChrome.GuiColor(outline.Stroke), radius, ImDrawFlags.RoundCornersAll, 1.5f * scale);
+        var lineH = ImGui.GetTextLineHeight();
+        var titleLineH = lineH * MessagesSettingsMenu.TitleScale;
+        var titleBand = MessagesSettingsMenu.TitleHeight * scale;
+        dl.AddText(ImGui.GetFont(), ImGui.GetFontSize() * MessagesSettingsMenu.TitleScale,
+            new Vector2(panelMin.X + pad, panelMin.Y + pad + (titleBand - titleLineH) * 0.5f),
+            TabletChrome.GuiColor(TabletChrome.Muted), MessagesSettingsMenu.NewChatTitle);
+
+        // Search field: narrows the friends and doubles as the manual Name@World entry.
+        // (Submitted BEFORE the list so typing keeps keyboard focus.)
+        var search = MessagesSettingsMenu.SearchRect(panel, scale);
+        ImGui.SetCursorScreenPos(search.Min);
+        ImGui.SetNextItemWidth(search.Width);
+        ImGui.PushStyleColor(ImGuiCol.FrameBg, TabletChrome.GuiColor(TabletChrome.WithAlpha(TabletChrome.Track, 0.55f)));
+        ImGui.InputTextWithHint("##msgs-friend-filter", "Name@World or search", ref _friendFilter, 64);
+        ImGui.PopStyleColor();
+        // The filter doubles as the manual entry when it looks like "Name@World".
+        _newPeer = FriendListService.LooksLikeNameAtWorld(_friendFilter) ? _friendFilter.Trim() : string.Empty;
+
+        // Friend rows: the first reserved row's slot down to the manual row (or the panel pad).
+        var rowH = layout.Rows[0].Height;
+        var rowW = layout.Rows[0].Width;
+        var rowsTop = layout.Rows[0].Min.Y + offsetY;
+        var manualSlot = manualRow ? layout.Rows[^1] : default;
+        var rowsBottom = manualRow
+            ? manualSlot.Min.Y + offsetY - MessagesSettingsMenu.RowGap * scale
+            : panel.Max.Y - pad;
+        var rowsH = MathF.Max(rowH, rowsBottom - rowsTop);
+        var changed = false;
+        ImGui.SetCursorScreenPos(new Vector2(panelMin.X + pad, rowsTop));
+        ImGui.PushStyleColor(ImGuiCol.ChildBg, TabletChrome.GuiColor(TabletChrome.WithAlpha(TabletChrome.Surface, 0f)));
+        // NoScrollbar: the friend dropdown's rail is hidden too (wheel scroll still works).
+        ImGui.BeginChild("##msgs-friend-rows", new Vector2(rowW, rowsH), false, ImGuiWindowFlags.NoScrollbar);
+        var rowDl = ImGui.GetWindowDrawList();
+        if (friends.Count == 0)
+        {
+            ImGui.PushStyleColor(ImGuiCol.Text, TabletChrome.GuiColor(TabletChrome.Muted));
+            ImGui.TextWrapped(_friends.Unavailable
+                ? "Friend list unavailable — open your in-game friend list once, then tap + again."
+                : "No friends found.");
+            ImGui.PopStyleColor();
+        }
+        else
+        {
+            foreach (var f in friends)
+            {
+                var p = ImGui.GetCursorScreenPos();
+                var label = $"{f.Name}@{f.World}";
+                ImGui.PushID(f.Key);
+                var hit = ImGui.InvisibleButton("##friend", new Vector2(rowW, rowH));
+                var hovered = ImGui.IsItemHovered();
+                rowDl.AddRectFilled(p, p + new Vector2(rowW, rowH),
+                    TabletChrome.GuiColor(hovered ? TabletChrome.RowHover : TabletChrome.WithAlpha(TabletChrome.Surface, 0f)), 6f * scale);
+                // Online dot: green when StatusIconId != 0, muted track otherwise.
+                var dotC = f.Online ? TabletChrome.Green : TabletChrome.WithAlpha(TabletChrome.Track, 0.8f);
+                rowDl.AddCircleFilled(new Vector2(p.X + 8f * scale, p.Y + rowH * 0.5f), 3.5f * scale, TabletChrome.GuiColor(dotC));
+                // Name + right-aligned muted secondary (world · online status), the name
+                // ellipsised to fit so the two never overlap.
+                var sub = f.Online ? "Online" : "Offline";
+                var subW = ImGui.CalcTextSize(sub).X + 10f * scale;
+                var nameMaxW = MathF.Max(0f, rowW - 18f * scale - 8f * scale - subW);
+                rowDl.AddText(new Vector2(p.X + 18f * scale, p.Y + (rowH - lineH) * 0.5f),
+                    TabletChrome.GuiColor(TabletChrome.Text), FitText(label, nameMaxW));
+                rowDl.AddText(new Vector2(p.X + rowW - subW - 2f * scale, p.Y + (rowH - lineH) * 0.5f),
+                    TabletChrome.GuiColor(TabletChrome.Muted), sub);
+                if (hit)
+                {
+                    _messenger!.GetOrCreate(label, f.Name);
+                    OpenConversation(label);
+                    _showNewChat = false;
+                    _friendFilter = string.Empty;
+                    _newPeer = string.Empty;
+                    changed = true;
+                }
+                ImGui.PopID();
+                if (changed) break;
+            }
+        }
+        ImGui.EndChild();
+        ImGui.PopStyleColor();
+
+        // Manual entry row: any plausible "Name@World" text starts (or selects) that chat, even
+        // when the game's friend list doesn't know it. Styled as the last row of the menu.
+        if (!changed && manualRow)
+        {
+            var mp = new Vector2(panelMin.X + pad, manualSlot.Min.Y + offsetY);
+            var manual = _newPeer.Trim();
+            ImGui.SetCursorScreenPos(mp);
+            var clicked = ImGui.InvisibleButton("##msgs-new-peer-manual", new Vector2(rowW, rowH));
+            var hovered = ImGui.IsItemHovered();
+            dl.AddRectFilled(mp, mp + new Vector2(rowW, rowH),
+                TabletChrome.GuiColor(hovered ? TabletChrome.RowHover : TabletChrome.WithAlpha(TabletChrome.Surface, 0f)), 6f * scale);
+            dl.AddText(new Vector2(mp.X + 8f * scale, mp.Y + (rowH - lineH) * 0.5f),
+                TabletChrome.GuiColor(hovered ? TabletChrome.Text : TabletChrome.Muted), FitText("Start " + manual, rowW - 16f * scale));
+            if (clicked)
+            {
+                OpenConversation(manual);
+                _showNewChat = false;
+                _newPeer = string.Empty;
+                _friendFilter = string.Empty;
+            }
+        }
     }
 
     /// <summary>
@@ -1039,54 +1160,74 @@ internal sealed class MessagesScreen
         }
     }
 
-    /// <summary>The picker's panel geometry + rows for one frame's mod snapshot and filter
-    /// (shared by the tablet and the phone chat: both anchor the overlay to their top-right).</summary>
-    private static (Vector2 Min, Vector2 Max, float PanelW, float Pad, float RowH) SendPickPanel(
-        Vector2 pillP, float width, float listTop, float scale)
+    /// <summary>
+    /// Draws the "Send a mod" dropdown over the app card: the SAME floating-card presentation
+    /// as the settings dropdown (MessagesSettingsMenu.SendModLayout — card-centred, MaxWidth cap,
+    /// Surface fill + drop shadow + double outline, eyebrow title, slide-down ease-out with the
+    /// reduced-motion snap, own transparent child host grown by the shadow drop and clamped to
+    /// the card) plus a search field, the mod rows (full-row hit target, hover wash, name +
+    /// right-aligned subtitle with the name ellipsised to fit) and the reserved outcome line.
+    /// The row click offers the mod to the OPEN conversation's peer and reports the result in
+    /// the outcome band; nothing is sent until the receiver accepts. Dismissed by an outside
+    /// left click or a right click; a status-bar header pill is the bar's own (the Send mod
+    /// pill toggles the overlay on its release).
+    /// </summary>
+    private void DrawSendModPicker(Vector2 cardPos, Vector2 cardSize, float scale)
     {
-        var pad = 8f * scale;
-        var rowH = ImGui.GetFrameHeight();
-        var panelW = MathF.Min(width - 4f * scale, 320f * scale);
-        var pillW = ImGui.GetFrameHeight() * PillShrink(scale) + 8f * scale;
-        var listLeft = pillP.X - width + pillW + 2f * scale;
-        var panelX = MathF.Max(pillP.X + pillW - panelW, listLeft);
-        var panelMin = new Vector2(panelX, listTop);
-        var frameH = ImGui.GetFrameHeight();
-        var rowsVisible = 5;
-        var panelH = pad + frameH + 4f * scale + rowsVisible * (rowH + 2f * scale) + pad;
-        // The outcome line (one wrapped line of text) sits under the rows on the same panel:
-        // when a result exists its height is reserved inside the panel (this is the same
-        // frame the body lays out), and reading the live field keeps the geometry identical
-        // to the body's own rowsH computation.
-        _ = panelH;
-        return (panelMin, panelMin + new Vector2(panelW, panelH), panelW, pad, rowH);
-    }
+        var cardMin = cardPos;
+        var cardMax = cardPos + cardSize;
+        var dt = Math.Clamp(ImGui.GetIO().DeltaTime, 0f, 0.1f);
+        _sendModT = ReducedMotionPolicy.Step(_sendModT, _showSendMod ? 1f : 0f, dt,
+            MessagesSettingsMenu.SlideSeconds, ReducedMotionPolicy.Enabled);
+        if (_sendModT <= 0.001f && !_showSendMod)
+            return;
 
-    /// <summary>Draw the "Send a mod" overlay (panel glass, search box, mod rows, outcome line).
-    /// Same overlay discipline as the friend dropdown: a transparent child host created AFTER
-    /// the list child so the panel paints over the rows and owns the mouse. The row click
-    /// decides the peer from the open conversation; nothing is sent until Accept on the
-    /// receiver's side.</summary>
-    private void DrawSendModPicker(Vector2 pillP, float width, float listTop, float scale)
-    {
-        var (panelMin, panelMax, panelW, pad, rowH) = SendPickPanel(pillP, width, listTop, scale);
-        // Outside/right click closes: the opening click landed on a status-bar header pill.
+        var snapshot = TabletModCache.Latest;
+        var rows = BuildPickerRows(snapshot);
+        var visible = ModSendPickerModel.Filter(rows, _sendModFilter);
+        // Rows visible in the list region: the row height is the bar's frame height and the
+        // region fits 5 rows (same as before); reserved layout rows = 5 so the panel height is
+        // stable as the wheel scrolls the list child.
+        const int rowsVisible = 5;
+        // The reserved rows are clamped to what the app card can actually show (phone shape):
+        // the panel then fits the card instead of running past its bottom edge.
+        var reserveRows = Math.Min(rowsVisible,
+            (int)MathF.Floor((cardSize.Y - MessagesSettingsMenu.TopOffset * scale - MessagesSettingsMenu.Pad * scale * 2f
+                - MessagesSettingsMenu.TitleHeight * scale - MessagesSettingsMenu.TitleGap * scale
+                - MessagesSettingsMenu.SearchRowHeight * scale - MessagesSettingsMenu.SearchRowGap * scale
+                - MessagesSettingsMenu.ResultRowHeight * scale)
+                / (MessagesSettingsMenu.RowHeight * scale + MessagesSettingsMenu.RowGap * scale)));
+        if (reserveRows < 1)
+        {
+            _showSendMod = false;
+            return;
+        }
+        var layout = MessagesSettingsMenu.SendModLayout(cardMin, cardMax, scale, reserveRows);
+        var offsetY = MessagesSettingsMenu.SlideOffset(layout.Min.Y, layout.Max.Y - layout.Min.Y, _sendModT);
+        var panel = MessagesSettingsMenu.Slide(layout.Panel, offsetY);
+
+        // Dismissal: outside left click, or a right click anywhere (the overlay family's rule).
+        // A header pill click is the bar's own — the Send mod pill toggles the state.
         var mouse = ImGui.GetMousePos();
-        var insidePanel = mouse.X >= panelMin.X && mouse.X <= panelMax.X && mouse.Y >= panelMin.Y && mouse.Y <= panelMax.Y;
-        if (!insidePanel && !StatusBar.IsOnHeaderAction(mouse) && ImGui.IsMouseClicked(ImGuiMouseButton.Left))
+        var inside = MessagesSettingsMenu.Inside(mouse, panel);
+        if (MessagesSettingsMenu.Dismisses(inside, StatusBar.IsOnHeaderAction(mouse),
+                ImGui.IsMouseClicked(ImGuiMouseButton.Left), ImGui.IsMouseClicked(ImGuiMouseButton.Right)))
         {
             _showSendMod = false;
-            return;
-        }
-        if (ImGui.IsMouseClicked(ImGuiMouseButton.Right))
-        {
-            _showSendMod = false;
-            return;
         }
 
+        var pad = MessagesSettingsMenu.Pad * scale;
+        // Drop shadow under the panel (same treatment as the settings dropdown / app-window
+        // card): a theme token, never a raw colour. The host rect grows by the shadow's drop so
+        // the host's clip never cuts it off.
+        const float shadowDropUnits = 4f;
+        var shadowDrop = shadowDropUnits * scale;
         var hostMargin = 2f * scale;
-        var hostMin = panelMin - new Vector2(hostMargin);
-        var hostMax = panelMax + new Vector2(hostMargin);
+        var hostMin = panel.Min - new Vector2(hostMargin);
+        var hostMax = panel.Max + new Vector2(hostMargin, hostMargin + shadowDrop);
+        hostMin.X = MathF.Max(hostMin.X, cardMin.X - hostMargin);
+        hostMax.X = MathF.Min(hostMax.X, cardMax.X + hostMargin);
+        hostMax.Y = MathF.Min(hostMax.Y, cardMax.Y + hostMargin);
         var hostFlags = ImGuiWindowFlags.NoBackground | ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse
             | ImGuiWindowFlags.NoNav | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoSavedSettings;
         var (baseColors, baseVars) = TabletChrome.StyleDepth();
@@ -1097,7 +1238,7 @@ internal sealed class MessagesScreen
             ImGui.SetCursorScreenPos(hostMin);
             hostBegan = true;
             ImGui.BeginChild("##msgs-sendmod-host", hostMax - hostMin, false, hostFlags);
-            DrawSendModPickerBody(panelMin, panelMax, panelW, pad, rowH, scale);
+            DrawSendModPickerBody(panel, layout, snapshot, visible, offsetY, scale);
         }
         finally
         {
@@ -1108,40 +1249,54 @@ internal sealed class MessagesScreen
         TabletChrome.RestoreStyleDepth(baseColors, baseVars, "MessagesScreen.SendModPicker");
     }
 
-    private void DrawSendModPickerBody(Vector2 panelMin, Vector2 panelMax, float panelW, float pad, float rowH, float scale)
+    private void DrawSendModPickerBody(Rect panel, MenuLayout layout, IReadOnlyList<TabletModRow>? snapshot,
+        IReadOnlyList<ModPickerRow> visible, float offsetY, float scale)
     {
+        var panelMin = panel.Min;
+        var panelMax = panel.Max;
         var dl = ImGui.GetWindowDrawList();
+        var pad = MessagesSettingsMenu.Pad * scale;
+        var radius = MessagesSettingsMenu.Radius * scale;
+
+        // Panel glass: the SAME recipe as the settings dropdown (shadow, Surface fill, soft +
+        // full themed stroke) — theme tokens only, no raw colours.
         var outline = TabletChrome.OutlineFor();
-        dl.AddRectFilled(panelMin, panelMax, TabletChrome.GuiColor(TabletChrome.Surface), 10f * scale);
-        dl.AddRect(panelMin, panelMax, TabletChrome.GuiColor(TabletChrome.WithAlpha(outline.Stroke, 0.40f)), 10f * scale, ImDrawFlags.RoundCornersAll, 3f * scale);
-        dl.AddRect(panelMin, panelMax, TabletChrome.GuiColor(outline.Stroke), 10f * scale, ImDrawFlags.RoundCornersAll, 1.5f * scale);
+        dl.AddRectFilled(panelMin + new Vector2(0f, 4f * scale), panelMax + new Vector2(0f, 4f * scale),
+            TabletChrome.GuiColor(TabletChrome.WithAlpha(outline.Hairline, 0.40f)), radius);
+        dl.AddRectFilled(panelMin, panelMax, TabletChrome.GuiColor(TabletChrome.Surface), radius);
+        dl.AddRect(panelMin, panelMax, TabletChrome.GuiColor(TabletChrome.WithAlpha(outline.Stroke, 0.40f)), radius, ImDrawFlags.RoundCornersAll, 3f * scale);
+        dl.AddRect(panelMin, panelMax, TabletChrome.GuiColor(outline.Stroke), radius, ImDrawFlags.RoundCornersAll, 1.5f * scale);
 
-        var headerLineH = ImGui.GetTextLineHeight();
-        // The outcome line lives INSIDE the panel: a two-line slot is reserved every frame
-        // (the panel height never changes with a result), so the rows get the rest of the
-        // glass and the text cannot spill past it.
-        var regionH = panelMax.Y - panelMin.Y;
-        var frameH = ImGui.GetFrameHeight();
-        var resultH = headerLineH * 2f + 6f * scale;
-        var peer = _peer;
-        var peerLabel = peer is null ? "your friend" : PeerLabel(peer);
+        // Title eyebrow: small muted line, same as the settings dropdown.
+        var lineH = ImGui.GetTextLineHeight();
+        var titleLineH = lineH * MessagesSettingsMenu.TitleScale;
+        var titleBand = MessagesSettingsMenu.TitleHeight * scale;
+        dl.AddText(ImGui.GetFont(), ImGui.GetFontSize() * MessagesSettingsMenu.TitleScale,
+            new Vector2(panelMin.X + pad, panelMin.Y + pad + (titleBand - titleLineH) * 0.5f),
+            TabletChrome.GuiColor(TabletChrome.Muted), MessagesSettingsMenu.SendModTitle);
 
-        // Search box FIRST so typing keeps focus while the rows below redraw.
-        ImGui.SetCursorScreenPos(new Vector2(panelMin.X + pad, panelMin.Y + pad));
-        ImGui.SetNextItemWidth(panelW - pad * 2f);
+        // Search field FIRST so typing keeps focus while the rows below redraw: full inner
+        // width, themed FrameBg Track (same recipe as the old picker).
+        var search = MessagesSettingsMenu.SearchRect(panel, scale);
+        ImGui.SetCursorScreenPos(search.Min);
+        ImGui.SetNextItemWidth(search.Width);
         ImGui.PushStyleColor(ImGuiCol.FrameBg, TabletChrome.GuiColor(TabletChrome.WithAlpha(TabletChrome.Track, 0.55f)));
         ImGui.InputTextWithHint("##msgs-sendmod-filter", "Search your mods", ref _sendModFilter, 64);
         ImGui.PopStyleColor();
 
-        var snapshot = TabletModCache.Latest;
-        var rows = BuildPickerRows(snapshot);
-        var visible = ModSendPickerModel.Filter(rows, _sendModFilter);
-
-        var rowsTop = panelMin.Y + pad + frameH + 4f * scale;
-        var rowsH = regionH - (pad + frameH + 4f * scale) - pad - resultH;
-        ImGui.SetCursorScreenPos(new Vector2(panelMin.X + pad, rowsTop));
+        // Rows: the scrolling list child occupies the first reserved row's slot and the region
+        // down to the outcome band.
+        var firstRow = layout.Rows[0];
+        var rowsTop = firstRow.Min.Y + offsetY;
+        var result = MessagesSettingsMenu.ResultRect(panel, scale);
+        var rowsH = MathF.Max(firstRow.Height, result.Min.Y - rowsTop - MessagesSettingsMenu.RowGap * scale);
+        var rowW = panel.Width - pad * 2f;
+        var rowH = firstRow.Height;
+        var peer = _peer;
+        var peerLabel = peer is null ? "your friend" : PeerLabel(peer);
+        ImGui.SetCursorScreenPos(new Vector2(panel.Min.X + pad, rowsTop));
         ImGui.PushStyleColor(ImGuiCol.ChildBg, TabletChrome.GuiColor(TabletChrome.WithAlpha(TabletChrome.Surface, 0f)));
-        ImGui.BeginChild("##msgs-sendmod-rows", new Vector2(panelW - pad * 2f, MathF.Max(20f, rowsH)), false, ImGuiWindowFlags.NoScrollbar);
+        ImGui.BeginChild("##msgs-sendmod-rows", new Vector2(rowW, rowsH), false, ImGuiWindowFlags.NoScrollbar);
         var rowDl = ImGui.GetWindowDrawList();
         var changed = false;
         if (peer is null)
@@ -1153,14 +1308,16 @@ internal sealed class MessagesScreen
         else if (visible.Count == 0)
         {
             ImGui.PushStyleColor(ImGuiCol.Text, TabletChrome.GuiColor(TabletChrome.Muted));
-            ImGui.TextWrapped(snapshot is null || snapshot.Length == 0
+            ImGui.TextWrapped(snapshot is null || snapshot.Count == 0
                 ? "No mods loaded yet — open Mods once, then try again."
                 : "No mods match that search.");
             ImGui.PopStyleColor();
         }
         else
         {
-            var rowW = panelW - pad * 2f;
+            // The name ellipsises before the right-aligned subtitle: the widest name is the
+            // row minus both 8px insets and the widest possible subtitle's room — measured per
+            // row against the ACTUAL subtitle so a long name yields to whatever is on its row.
             foreach (var r in visible)
             {
                 var p = ImGui.GetCursorScreenPos();
@@ -1169,15 +1326,17 @@ internal sealed class MessagesScreen
                 var hovered = ImGui.IsItemHovered();
                 rowDl.AddRectFilled(p, p + new Vector2(rowW, rowH),
                     TabletChrome.GuiColor(hovered ? TabletChrome.RowHover : TabletChrome.WithAlpha(TabletChrome.Surface, 0f)), 6f * scale);
-                rowDl.AddText(new Vector2(p.X + 8f * scale, p.Y + (rowH - headerLineH) * 0.5f),
-                    TabletChrome.GuiColor(TabletChrome.Text), r.Name);
                 var sub = ModSendPickerModel.Subtitle(r);
+                var subW = sub.Length > 0 ? ImGui.CalcTextSize(sub).X + 10f * scale : 0f;
+                var nameMaxW = MathF.Max(0f, rowW - 16f * scale - subW);
+                rowDl.AddText(new Vector2(p.X + 8f * scale, p.Y + (rowH - lineH) * 0.5f),
+                    TabletChrome.GuiColor(TabletChrome.Text), FitText(r.Name, nameMaxW));
                 if (sub.Length > 0)
                 {
-                    var tw = ImGui.CalcTextSize(sub).X;
-                    rowDl.AddText(new Vector2(p.X + rowW - tw - 8f * scale, p.Y + (rowH - headerLineH) * 0.5f),
+                    rowDl.AddText(new Vector2(p.X + rowW - subW - 2f * scale, p.Y + (rowH - lineH) * 0.5f),
                         TabletChrome.GuiColor(TabletChrome.Muted), sub);
                 }
+
                 if (hit)
                 {
                     string? reject = null;
@@ -1196,12 +1355,14 @@ internal sealed class MessagesScreen
         ImGui.EndChild();
         ImGui.PopStyleColor();
 
+        // Outcome line: bottom-aligned inside the reserved band so the panel height never
+        // changes with a result (green ok / muted failure).
         if (_sendModResult is not null)
         {
-            var resultTextH = MathF.Min(ImGui.CalcTextSize(_sendModResult, false, panelW - pad * 2f).Y, resultH);
-            ImGui.SetCursorScreenPos(new Vector2(panelMin.X + pad, panelMax.Y - pad - resultTextH));
+            var resultTextH = MathF.Min(ImGui.CalcTextSize(_sendModResult, false, result.Width).Y, result.Height);
+            ImGui.SetCursorScreenPos(new Vector2(result.Min.X, result.Max.Y - resultTextH));
             ImGui.PushStyleColor(ImGuiCol.Text, TabletChrome.GuiColor(_sendModResultOk ? TabletChrome.Green : TabletChrome.Muted));
-            ImGui.PushTextWrapPos(panelMax.X - pad);
+            ImGui.PushTextWrapPos(result.Max.X);
             ImGui.TextWrapped(_sendModResult);
             ImGui.PopTextWrapPos();
             ImGui.PopStyleColor();
@@ -1240,7 +1401,7 @@ internal sealed class MessagesScreen
 
     // ---- conversation list -------------------------------------------------------------
 
-    private void DrawConversationList(Vector2 pos, Vector2 size, float scale)
+    private void DrawConversationList(Vector2 pos, Vector2 size, float scale, Vector2 cardPos, Vector2 cardSize)
     {
         var dl = ImGui.GetWindowDrawList();
         var x = pos.X;
@@ -1502,8 +1663,8 @@ internal sealed class MessagesScreen
 
         // Friend picker overlay: painted over the list (never pushing it down). Its widgets are
         // submitted after the rows, so clicks stay with the panel.
-        if (_showNewChat)
-            DrawFriendDropdown(pillP, size.X, listY, scale);
+        if (_showNewChat || _newChatT > 0.001f)
+            DrawFriendDropdown(cardPos, cardSize, scale);
 
         // Sync menu (block rows + Unpair): same overlay discipline, anchored top-right under
         // the status bar's "Sync" pill.
@@ -1512,9 +1673,10 @@ internal sealed class MessagesScreen
         else
             _syncMenuOpen = false;
 
-        // "Send a mod" picker overlay: the Messages entry point (header action opens it).
-        if (_showSendMod)
-            DrawSendModPicker(pillP, size.X, listY, scale);
+        // "Send a mod" dropdown overlay: the Messages entry point (header action opens it),
+        // card-centred like the settings dropdown (it gets the app card rect).
+        if (_showSendMod || _sendModT > 0.001f)
+            DrawSendModPicker(cardPos, cardSize, scale);
     }
 
     /// <summary>Scale factor for the phone chat's header pills (back + pop out) and the text

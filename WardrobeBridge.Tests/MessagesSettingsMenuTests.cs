@@ -248,6 +248,134 @@ public class MessagesSettingsMenuTests
         Assert.False(MessagesSettingsMenu.Next(open: false, cogClicked: false));
     }
 
+    // ---- the "Send a mod" dropdown (same presentation + a search box) ------------------------
+
+    [Fact]
+    public void The_send_mod_dropdown_reuses_the_settings_card_centring_and_width_cap()
+    {
+        var settings = MessagesSettingsMenu.Layout(CardMin, CardMax, scale: 1f, rowCount: 1);
+        var layout = MessagesSettingsMenu.SendModLayout(CardMin, CardMax, scale: 1f, rowCount: 5);
+        // Same card: centred, MaxWidth cap, TopOffset below the card, SideMargin either side.
+        Assert.Equal(settings.Min.X, layout.Min.X, 3);
+        Assert.Equal(settings.Max.X, layout.Max.X, 3);
+        Assert.Equal(CardMin.Y + MessagesSettingsMenu.TopOffset, layout.Min.Y, 3);
+        Assert.Equal(MessagesSettingsMenu.MaxWidth, layout.Max.X - layout.Min.X, 3);
+        var leftGap = layout.Min.X - CardMin.X;
+        var rightGap = CardMax.X - layout.Max.X;
+        Assert.Equal(leftGap, rightGap, 3);
+        Assert.True(leftGap >= MessagesSettingsMenu.SideMargin);
+        // Phone-narrow card: clamped to the card minus SideMargin either side.
+        var phone = MessagesSettingsMenu.SendModLayout(new Vector2(10f, 20f), new Vector2(290f, 400f), scale: 1f, rowCount: 5);
+        Assert.Equal(MessagesSettingsMenu.SideMargin, phone.Min.X - 10f, 3);
+        Assert.Equal(MessagesSettingsMenu.SideMargin, 290f - phone.Max.X, 3);
+        // Scales with the draw scale.
+        var scaled = MessagesSettingsMenu.SendModLayout(CardMin, CardMax, scale: 1.3f, rowCount: 5);
+        Assert.Equal(MessagesSettingsMenu.MaxWidth * 1.3f, scaled.Max.X - scaled.Min.X, 3);
+        Assert.Equal(MessagesSettingsMenu.RowHeight * 1.3f, scaled.Rows[0].Height, 3);
+    }
+
+    [Fact]
+    public void The_send_mod_dropdown_stacks_title_search_rows_and_the_reserved_result_band()
+    {
+        var layout = MessagesSettingsMenu.SendModLayout(CardMin, CardMax, scale: 1f, rowCount: 5);
+        var panel = layout.Panel;
+        var pad = MessagesSettingsMenu.Pad;
+        // Title eyebrow band at the top, then the search slot, then the rows.
+        var search = MessagesSettingsMenu.SearchRect(panel, scale: 1f);
+        Assert.Equal(panel.Min.X + pad, search.Min.X, 3);
+        Assert.Equal(panel.Max.X - pad, search.Max.X, 3);
+        Assert.Equal(MessagesSettingsMenu.SearchRowHeight, search.Height, 3);
+        Assert.Equal(panel.Min.Y + pad + MessagesSettingsMenu.TitleHeight + MessagesSettingsMenu.TitleGap, search.Min.Y, 3);
+        // First row directly under the search field.
+        Assert.Equal(search.Max.Y + MessagesSettingsMenu.SearchRowGap, layout.Rows[0].Min.Y, 3);
+        Assert.Equal(search.Min.X, layout.Rows[0].Min.X, 3);
+        Assert.Equal(search.Max.X, layout.Rows[0].Max.X, 3);
+        // Rows stack with RowGap, full height, never overlapping.
+        for (var i = 1; i < layout.Rows.Count; i++)
+            Assert.Equal(layout.Rows[i - 1].Max.Y + MessagesSettingsMenu.RowGap, layout.Rows[i].Min.Y, 3);
+        // Reserved result band at the bottom: full inner width, ResultRowHeight tall, above the
+        // bottom Pad, and it does not overlap the last row.
+        var result = MessagesSettingsMenu.ResultRect(panel, scale: 1f);
+        Assert.Equal(panel.Min.X + pad, result.Min.X, 3);
+        Assert.Equal(panel.Max.X - pad, result.Max.X, 3);
+        Assert.Equal(MessagesSettingsMenu.ResultRowHeight, result.Height, 3);
+        Assert.Equal(panel.Max.Y - pad, result.Max.Y, 3);
+        Assert.True(layout.Rows[^1].Max.Y <= result.Min.Y);
+        // Zero rows: no rows, panel still has title + search + result band.
+        var empty = MessagesSettingsMenu.SendModLayout(CardMin, CardMax, scale: 1f, rowCount: 0);
+        Assert.Empty(empty.Rows);
+        Assert.True(empty.Max.Y > empty.Min.Y + MessagesSettingsMenu.Pad * 2f + MessagesSettingsMenu.TitleHeight + MessagesSettingsMenu.SearchRowHeight + MessagesSettingsMenu.ResultRowHeight);
+        // Panel height is fixed by the reserved band: a result line never changes geometry.
+        Assert.Equal(layout.Max.Y - layout.Min.Y, MessagesSettingsMenu.SendModLayout(CardMin, CardMax, scale: 1f, rowCount: 5).Max.Y - MessagesSettingsMenu.SendModLayout(CardMin, CardMax, scale: 1f, rowCount: 5).Min.Y, 3);
+    }
+
+    [Fact]
+    public void The_send_mod_dropdown_slides_with_the_settings_motion_and_dismisses_the_same_way()
+    {
+        var layout = MessagesSettingsMenu.SendModLayout(CardMin, CardMax, scale: 1f, rowCount: 5);
+        var h = layout.Max.Y - layout.Min.Y;
+        Assert.Equal(-(h + 4f), MessagesSettingsMenu.SlideOffset(layout.Min.Y, h, 0f), 3);
+        Assert.Equal(0f, MessagesSettingsMenu.SlideOffset(layout.Min.Y, h, 1f), 3);
+        // The same Dismisses rule covers the send-mod panel: outside left / right click closes,
+        // a header pill is the bar's own, inside the rows never dismisses on its own.
+        Assert.True(MessagesSettingsMenu.Dismisses(insidePanel: false, onHeaderAction: false, leftClicked: true, rightClicked: false));
+        Assert.False(MessagesSettingsMenu.Dismisses(insidePanel: true, onHeaderAction: false, leftClicked: true, rightClicked: false));
+        Assert.False(MessagesSettingsMenu.Dismisses(insidePanel: false, onHeaderAction: true, leftClicked: true, rightClicked: false));
+        Assert.True(MessagesSettingsMenu.Dismisses(insidePanel: true, onHeaderAction: false, leftClicked: false, rightClicked: true));
+        Assert.Equal("Send a mod", MessagesSettingsMenu.SendModTitle);
+    }
+
+    // ---- the "New message" dropdown (same presentation + a search box) -----------------------
+
+    [Fact]
+    public void The_new_message_dropdown_reuses_the_settings_card_centring_title_and_search_slot()
+    {
+        var settings = MessagesSettingsMenu.Layout(CardMin, CardMax, scale: 1f, rowCount: 1);
+        var layout = MessagesSettingsMenu.NewChatLayout(CardMin, CardMax, scale: 1f, rowCount: 5);
+        Assert.Equal(settings.Min.X, layout.Min.X, 3);
+        Assert.Equal(settings.Max.X, layout.Max.X, 3);
+        Assert.Equal(CardMin.Y + MessagesSettingsMenu.TopOffset, layout.Min.Y, 3);
+        Assert.Equal(MessagesSettingsMenu.MaxWidth, layout.Max.X - layout.Min.X, 3);
+        // Title eyebrow + search field share the send-mod panel's slot.
+        var search = MessagesSettingsMenu.SearchRect(layout.Panel, scale: 1f);
+        Assert.Equal(layout.Min.X + MessagesSettingsMenu.Pad, search.Min.X, 3);
+        Assert.Equal(layout.Max.X - MessagesSettingsMenu.Pad, search.Max.X, 3);
+        Assert.Equal(MessagesSettingsMenu.SearchRowHeight, search.Height, 3);
+        Assert.Equal(search.Max.X, layout.Rows[0].Max.X, 3);
+        Assert.Equal(search.Max.Y + MessagesSettingsMenu.SearchRowGap, layout.Rows[0].Min.Y, 3);
+        Assert.Equal(MessagesSettingsMenu.RowHeight, layout.Rows[0].Height, 3);
+        Assert.Equal("New message", MessagesSettingsMenu.NewChatTitle);
+        // Phone-narrow card: clamped to the card minus SideMargin either side.
+        var phone = MessagesSettingsMenu.NewChatLayout(new Vector2(10f, 20f), new Vector2(290f, 400f), scale: 1f, rowCount: 5);
+        Assert.Equal(MessagesSettingsMenu.SideMargin, phone.Min.X - 10f, 3);
+        Assert.Equal(MessagesSettingsMenu.SideMargin, 290f - phone.Max.X, 3);
+    }
+
+    [Fact]
+    public void The_new_message_dropdown_appends_the_manual_row_last_and_stacks_rows_with_gaps()
+    {
+        var withManual = MessagesSettingsMenu.NewChatLayout(CardMin, CardMax, scale: 1f, rowCount: 3, manualRow: true);
+        var without = MessagesSettingsMenu.NewChatLayout(CardMin, CardMax, scale: 1f, rowCount: 3, manualRow: false);
+        Assert.Equal(4, withManual.Rows.Count);
+        Assert.Equal(3, without.Rows.Count);
+        // The manual row is the last row, one RowGap below the last friend row.
+        Assert.Equal(withManual.Rows[2].Max.Y + MessagesSettingsMenu.RowGap, withManual.Rows[3].Min.Y, 3);
+        Assert.True(withManual.Max.Y > without.Max.Y);
+        // Rows never overlap and share the same inner width/padding.
+        for (var i = 0; i < withManual.Rows.Count; i++)
+        {
+            Assert.Equal(withManual.Min.X + MessagesSettingsMenu.Pad, withManual.Rows[i].Min.X, 3);
+            Assert.Equal(withManual.Max.X - MessagesSettingsMenu.Pad, withManual.Rows[i].Max.X, 3);
+            if (i > 0) Assert.Equal(withManual.Rows[i - 1].Max.Y + MessagesSettingsMenu.RowGap, withManual.Rows[i].Min.Y, 3);
+        }
+        // The slide + dismissal match the settings dropdown exactly.
+        var h = withManual.Max.Y - withManual.Min.Y;
+        Assert.Equal(-(h + 4f), MessagesSettingsMenu.SlideOffset(withManual.Min.Y, h, 0f), 3);
+        Assert.Equal(0f, MessagesSettingsMenu.SlideOffset(withManual.Min.Y, h, 1f), 3);
+        Assert.True(MessagesSettingsMenu.Dismisses(insidePanel: false, onHeaderAction: false, leftClicked: true, rightClicked: false));
+        Assert.False(MessagesSettingsMenu.Dismisses(insidePanel: false, onHeaderAction: true, leftClicked: true, rightClicked: false));
+    }
+
     [Fact]
     public void The_cog_sits_after_the_plus_pill_in_the_header_strip()
     {

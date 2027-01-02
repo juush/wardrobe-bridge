@@ -187,6 +187,127 @@ public static class MessagesSettingsMenu
     /// <summary>The panel rect shifted down the slide by <paramref name="offsetY"/>.</summary>
     public static Rect Slide(Rect rest, float offsetY) => new(rest.Min + new Vector2(0f, offsetY), rest.Max + new Vector2(0f, offsetY));
 
+    // ---- the "Send a mod" dropdown (the SAME dropdown presentation + a search box) ----------
+
+    /// <summary>The send-mod dropdown's title eyebrow.</summary>
+    public const string SendModTitle = "Send a mod";
+
+    /// <summary>Reserved height of the search field row, unscaled (the InputText frame plus a
+    /// small breathing gap under the title).</summary>
+    public const float SearchRowHeight = 24f;
+
+    /// <summary>Gap under the search field before the mod rows begin (unscaled).</summary>
+    public const float SearchRowGap = 6f;
+
+    /// <summary>Reserved height of the SETTLED outcome line band at the bottom of the panel,
+    /// unscaled: two text lines plus a breathing gap — reserved on every frame so the panel
+    /// height never changes with a result.</summary>
+    public const float ResultRowHeight = 32f;
+
+    /// <summary>
+    /// The "Send a mod" dropdown's rest layout: the SAME floating card as the settings dropdown
+    /// (centred in the card, capped at <see cref="MaxWidth"/>, <see cref="SideMargin"/> either
+    /// side, <see cref="TopOffset"/> below the card top, one inner <see cref="Pad"/>) with the
+    /// card's vertical rhythm: title eyebrow → search field row → <paramref name="rowCount"/>
+    /// full-height rows (<see cref="RowHeight"/> with <see cref="RowGap"/>) → the reserved
+    /// outcome band (<see cref="ResultRowHeight"/>). Every rect is the rest (unslid) geometry;
+    /// the caller slides the whole card through <see cref="Slide"/> and shifts the rects by the
+    /// same offset.
+    /// </summary>
+    public static MenuLayout SendModLayout(Vector2 cardMin, Vector2 cardMax, float scale, int rowCount)
+    {
+        var pad = Pad * scale;
+        var sideMargin = SideMargin * scale;
+        var titleH = TitleHeight * scale;
+        var titleGap = TitleGap * scale;
+        var searchH = SearchRowHeight * scale;
+        var searchGap = SearchRowGap * scale;
+        var rowH = RowHeight * scale;
+        var rowGap = RowGap * scale;
+        var resultH = ResultRowHeight * scale;
+        var usableW = MathF.Max(0f, cardMax.X - cardMin.X - 2f * sideMargin);
+        var panelW = MathF.Min(usableW, MaxWidth * scale);
+        var rowsH = rowCount > 0 ? rowCount * rowH + MathF.Max(0, rowCount - 1) * rowGap : 0f;
+        var panelH = pad + titleH + titleGap + searchH + searchGap + rowsH + resultH + pad;
+        var panelX = cardMin.X + (cardMax.X - cardMin.X - panelW) * 0.5f;
+        var min = new Vector2(panelX, cardMin.Y + TopOffset * scale);
+        var max = new Vector2(min.X + panelW, min.Y + panelH);
+        var rows = new Rect[rowCount];
+        var rowW = panelW - pad * 2f;
+        var top = min.Y + pad + titleH + titleGap + searchH + searchGap;
+        for (var i = 0; i < rowCount; i++)
+        {
+            var rowMin = new Vector2(min.X + pad, top + i * (rowH + rowGap));
+            rows[i] = new Rect(rowMin, rowMin + new Vector2(rowW, rowH));
+        }
+        return new MenuLayout(min, max, rows, true);
+    }
+
+    /// <summary>The search field rect inside a send-mod panel: the full inner width, in the row
+    /// directly under the title eyebrow (the same slot <see cref="SendModLayout"/> reserved).</summary>
+    public static Rect SearchRect(Rect panel, float scale)
+    {
+        var pad = Pad * scale;
+        var top = panel.Min.Y + pad + TitleHeight * scale + TitleGap * scale;
+        return new Rect(new Vector2(panel.Min.X + pad, top),
+            new Vector2(panel.Max.X - pad, top + SearchRowHeight * scale));
+    }
+
+    /// <summary>The reserved outcome band at the bottom of a send-mod panel: the full inner
+    /// width, <see cref="ResultRowHeight"/> tall, above the bottom <see cref="Pad"/>. The result
+    /// text is drawn bottom-aligned inside it so the band is a fixed slot every frame.</summary>
+    public static Rect ResultRect(Rect panel, float scale)
+    {
+        var pad = Pad * scale;
+        var bottom = panel.Max.Y - pad;
+        return new Rect(new Vector2(panel.Min.X + pad, bottom - ResultRowHeight * scale),
+            new Vector2(panel.Max.X - pad, bottom));
+    }
+
+    // ---- the "New message" dropdown (the SAME dropdown presentation + a search box) ---------
+
+    /// <summary>The new-message dropdown's title eyebrow.</summary>
+    public const string NewChatTitle = "New message";
+
+    /// <summary>
+    /// The "New message" dropdown's rest layout: the SAME floating card as the settings and
+    /// send-mod dropdowns (centred in the card, capped at <see cref="MaxWidth"/>,
+    /// <see cref="SideMargin"/> either side, <see cref="TopOffset"/> below the card top, one
+    /// inner <see cref="Pad"/>): title eyebrow → search field row (the filter / manual
+    /// Name@World box) → the friend rows → the manual "Start Name@World" row at the bottom
+    /// (present only while the filter looks like a Name@World entry — [manualRow]). The rows
+    /// rect list is the friend rows followed by the manual row when present; every rect is the
+    /// rest (unslid) geometry — the caller slides the whole card through [Slide].
+    /// </summary>
+    public static MenuLayout NewChatLayout(Vector2 cardMin, Vector2 cardMax, float scale, int rowCount, bool manualRow = false)
+    {
+        var pad = Pad * scale;
+        var sideMargin = SideMargin * scale;
+        var titleH = TitleHeight * scale;
+        var titleGap = TitleGap * scale;
+        var searchH = SearchRowHeight * scale;
+        var searchGap = SearchRowGap * scale;
+        var rowH = RowHeight * scale;
+        var rowGap = RowGap * scale;
+        var usableW = MathF.Max(0f, cardMax.X - cardMin.X - 2f * sideMargin);
+        var panelW = MathF.Min(usableW, MaxWidth * scale);
+        var totalRows = rowCount + (manualRow ? 1 : 0);
+        var rowsH = totalRows > 0 ? totalRows * rowH + MathF.Max(0, totalRows - 1) * rowGap : 0f;
+        var panelH = pad + titleH + titleGap + searchH + searchGap + rowsH + pad;
+        var panelX = cardMin.X + (cardMax.X - cardMin.X - panelW) * 0.5f;
+        var min = new Vector2(panelX, cardMin.Y + TopOffset * scale);
+        var max = new Vector2(min.X + panelW, min.Y + panelH);
+        var rows = new Rect[totalRows];
+        var rowW = panelW - pad * 2f;
+        var top = min.Y + pad + titleH + titleGap + searchH + searchGap;
+        for (var i = 0; i < totalRows; i++)
+        {
+            var rowMin = new Vector2(min.X + pad, top + i * (rowH + rowGap));
+            rows[i] = new Rect(rowMin, rowMin + new Vector2(rowW, rowH));
+        }
+        return new MenuLayout(min, max, rows, true);
+    }
+
     /// <summary>Index of the row containing <paramref name="mouse"/> (inclusive edges, the
     /// same rule as <see cref="NotifyPanelHit.InRect"/>), or −1 when none. The rects must be
     /// the SLID ones the frame drew.</summary>
