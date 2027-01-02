@@ -30,7 +30,15 @@ public static class TransferEnvelopes
         public int Mods { get; set; }
         public int Files { get; set; }
         public long Bytes { get; set; }
+        /// <summary>Display name of the single mod offered (≤ 80 chars; empty for an older
+        /// build's summary-only offer). Additive/optional on the wire so old payloads parse.</summary>
+        public string Mod { get; set; } = "";
+        /// <summary>Author of the offered mod (≤ 80 chars; empty when unknown / older build).</summary>
+        public string Author { get; set; } = "";
     }
+
+    /// <summary>Longest mod name / author the offer carries (mirrors TransferManifest).</summary>
+    public const int MaxOfferModChars = 80;
 
     public sealed class ReplyPayload
     {
@@ -58,16 +66,29 @@ public static class TransferEnvelopes
         WriteIndented = false,
     };
 
-    /// <summary>Build the sync.tx.offer envelope for a validated manifest summary. Null when
-    /// the inputs are invalid or the built envelope would exceed 1200 bytes.</summary>
+    /// <summary>Build the sync.tx.offer envelope for a validated manifest summary
+    /// (summary-only; the mod name/author block stays empty — the pre-mod-send shape).</summary>
     public static string? BuildOffer(string txId, string keyHex, string channel, int mods, int files, long bytes)
+        => BuildOffer(txId, keyHex, channel, mods, files, bytes, null, null);
+
+    /// <summary>Build the sync.tx.offer envelope for a single-mod send: the summary PLUS the
+    /// offered mod's display name and author (both ≤ 80 chars, trimmed; oversize values are
+    /// refused rather than silently truncated — the caller clamps before building). Null when
+    /// the inputs are invalid or the built envelope would exceed 1200 bytes.</summary>
+    public static string? BuildOffer(string txId, string keyHex, string channel, int mods, int files, long bytes,
+        string? modName, string? author)
     {
         if (!IsValidTransferId(txId) || !TransferCrypto.IsValidKeyHex(keyHex) || !IsValidChannel(channel, txId))
+            return null;
+        var name = (modName ?? "").Trim();
+        var by = (author ?? "").Trim();
+        if (name.Length > MaxOfferModChars || by.Length > MaxOfferModChars)
             return null;
         var payload = new OfferPayload
         {
             Tx = txId, Key = keyHex, Channel = channel,
             Mods = Math.Max(0, mods), Files = Math.Max(0, files), Bytes = Math.Max(0, bytes),
+            Mod = name, Author = by,
         };
         var json = JsonSerializer.Serialize(payload, Json);
         return SyncEnvelope.TryBuild(SyncEnvelope.KindTxOffer, json, out var env) ? env : null;
@@ -86,6 +107,12 @@ public static class TransferEnvelopes
             if (!IsValidTransferId(p.Tx) || !TransferCrypto.IsValidKeyHex(p.Key) || !IsValidChannel(p.Channel, p.Tx))
                 return null;
             if (p.Mods < 0 || p.Files < 0 || p.Bytes < 0)
+                return null;
+            // The mod-name/author block is ADDITIVE (an older offerer leaves it absent → the
+            // deserializer defaults to ""). Normalize + bound it (fail closed on oversize).
+            p.Mod = (p.Mod ?? "").Trim();
+            p.Author = (p.Author ?? "").Trim();
+            if (p.Mod.Length > MaxOfferModChars || p.Author.Length > MaxOfferModChars)
                 return null;
             return p;
         }

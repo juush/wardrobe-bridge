@@ -253,6 +253,53 @@ public class TransferEnvelopeTests
             Assert.Equal(k, parsed);
         }
     }
+
+    [Fact]
+    public void Offer_carries_mod_name_and_author_within_the_1200_byte_budget()
+    {
+        var id = "0123456789abcdef";
+        var name = new string('n', TransferEnvelopes.MaxOfferModChars);
+        var author = new string('a', TransferEnvelopes.MaxOfferModChars);
+        var env = TransferEnvelopes.BuildOffer(id, TransferCrypto.GenerateKeyHex(), "txn:" + id, 1, 512, 8_000_000_000, name, author);
+        Assert.NotNull(env);
+        Assert.True(Encoding.UTF8.GetByteCount(env!) <= SyncEnvelope.MaxEnvelopeBytes);
+        Assert.True(SyncEnvelope.TryParse(env, out var kind, out var data));
+        Assert.Equal(SyncEnvelope.KindTxOffer, kind);
+        var p = TransferEnvelopes.ParseOffer(data);
+        Assert.NotNull(p);
+        Assert.Equal(name, p!.Mod);
+        Assert.Equal(author, p.Author);
+        Assert.Equal(8_000_000_000L, p.Bytes);
+    }
+
+    [Fact]
+    public void Offer_trims_the_mod_block_and_rejects_oversize()
+    {
+        var id = "0123456789abcdef";
+        var env = TransferEnvelopes.BuildOffer(id, TransferCrypto.GenerateKeyHex(), "txn:" + id, 1, 4, 100, "  Hair  ", "  me  ");
+        Assert.NotNull(env);
+        Assert.True(SyncEnvelope.TryParse(env, out _, out var data));
+        var p = TransferEnvelopes.ParseOffer(data);
+        Assert.Equal("Hair", p!.Mod);
+        Assert.Equal("me", p.Author);
+
+        var tooLong = new string('x', TransferEnvelopes.MaxOfferModChars + 1);
+        Assert.Null(TransferEnvelopes.BuildOffer(id, TransferCrypto.GenerateKeyHex(), "txn:" + id, 1, 4, 100, tooLong, ""));
+        Assert.Null(TransferEnvelopes.BuildOffer(id, TransferCrypto.GenerateKeyHex(), "txn:" + id, 1, 4, 100, "Hair", tooLong));
+    }
+
+    [Fact]
+    public void Offer_without_the_mod_block_still_parses_empty()
+    {
+        // An older offerer sends the summary-only shape; the additive fields default to "".
+        var id = "0123456789abcdef";
+        var key = TransferCrypto.GenerateKeyHex();
+        var old = "{\"tx\":\"" + id + "\",\"key\":\"" + key + "\",\"channel\":\"txn:" + id + "\",\"mods\":1,\"files\":2,\"bytes\":3}";
+        var p = TransferEnvelopes.ParseOffer(old);
+        Assert.NotNull(p);
+        Assert.Equal("", p!.Mod);
+        Assert.Equal("", p.Author);
+    }
 }
 
 public class BlockedModDataTests
