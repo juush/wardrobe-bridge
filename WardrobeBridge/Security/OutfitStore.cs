@@ -38,6 +38,13 @@ public static class OutfitStore
         public string Name { get; init; } = "";
         public List<string> Mods { get; init; } = new();
         public JsonElement? Design { get; init; }
+        /// <summary>Customize+ bone shape ({ Bones: { bone: {...} } }) captured with the outfit,
+        /// optional (v2 key; old outfits lack it and the apply skips the C+ leg).</summary>
+        public JsonElement? Customize { get; init; }
+        /// <summary>SimpleHeels portable subset + per-model HeelsConfig captured with the outfit,
+        /// optional (v2 key; stored as the JSON string <see cref="HeelsExtras.ToJson"/> produces,
+        /// parsed on apply).</summary>
+        public string? Heels { get; init; }
         public string? Job { get; init; }
         public bool AutoApply { get; init; }
         public long CreatedAt { get; init; }
@@ -50,7 +57,9 @@ public static class OutfitStore
     /// </summary>
     private sealed class Document
     {
-        public int Version { get; set; } = 1;
+        /// <summary>2 adds the optional customize/heels keys. v1 documents read as-is (the two
+        /// keys are simply absent); saving always writes the current version.</summary>
+        public int Version { get; set; } = 2;
         public List<Outfit> Outfits { get; set; } = new();
     }
 
@@ -101,7 +110,7 @@ public static class OutfitStore
             Directory.CreateDirectory(dir);
             var path = Path.Combine(dir, FileName);
             var tmp = path + ".tmp";
-            var doc = new Document { Version = 1, Outfits = Clamp(outfits.ToList()) };
+            var doc = new Document { Version = 2, Outfits = Clamp(outfits.ToList()) };
             File.WriteAllText(tmp, JsonSerializer.Serialize(doc, SerializerOptions));
             File.Move(tmp, path, overwrite: true);
             return true;
@@ -137,6 +146,12 @@ public static class OutfitStore
         JsonElement? design = null;
         if (raw.Design is { } d && d.ValueKind == JsonValueKind.Object)
             design = d;
+        JsonElement? customize = null;
+        if (raw.Customize is { } cz && cz.ValueKind == JsonValueKind.Object
+            && OutfitExtras.ValidateCustomize(cz) is null)
+            customize = cz;
+        var heels = raw.Heels;
+        if (!string.IsNullOrWhiteSpace(heels) && HeelsExtras.FromJson(heels) is null) heels = null;
         var job = raw.Job?.Trim();
         if (string.IsNullOrEmpty(job)) job = null;
         else job = job!.ToUpperInvariant();
@@ -148,6 +163,8 @@ public static class OutfitStore
             Name = name.Length == 0 ? "Unnamed outfit" : name,
             Mods = mods,
             Design = design,
+            Customize = customize,
+            Heels = string.IsNullOrWhiteSpace(heels) ? null : heels,
             Job = job,
             AutoApply = raw.AutoApply,
             CreatedAt = createdAt,
@@ -222,6 +239,20 @@ public static class OutfitStore
             else return null; // design present but neither object nor null: malformed
         }
 
+        JsonElement? customize = null;
+        if (element.TryGetProperty("customize", out var czEl))
+        {
+            if (czEl.ValueKind == JsonValueKind.Object) customize = czEl.Clone();
+            else if (czEl.ValueKind != JsonValueKind.Null) return null;
+        }
+        string? heels = null;
+        if (element.TryGetProperty("heels", out var hEl))
+        {
+            if (hEl.ValueKind == JsonValueKind.String) heels = hEl.GetString();
+            else if (hEl.ValueKind == JsonValueKind.Null) heels = null;
+            else return null;
+        }
+
         string? job = null;
         if (element.TryGetProperty("job", out var jobEl))
         {
@@ -254,6 +285,8 @@ public static class OutfitStore
             Name = name ?? "",
             Mods = mods,
             Design = design,
+            Customize = customize,
+            Heels = heels,
             Job = job,
             AutoApply = autoApply,
             CreatedAt = createdAt,
@@ -273,6 +306,8 @@ public static class OutfitStore
             name = o.Name,
             mods = o.Mods,
             design = o.Design,
+            customize = o.Customize,
+            heels = o.Heels,
             job = o.Job,
             autoApply = o.AutoApply,
             createdAt = o.CreatedAt,
@@ -290,6 +325,8 @@ public static class OutfitStore
             name = o.Name,
             mods = o.Mods,
             design = o.Design,
+            customize = o.Customize,
+            heels = o.Heels,
             job = o.Job,
             autoApply = o.AutoApply,
             createdAt = o.CreatedAt,
