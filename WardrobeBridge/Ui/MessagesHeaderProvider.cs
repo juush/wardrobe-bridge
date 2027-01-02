@@ -187,6 +187,9 @@ internal sealed class MessagesHeaderProvider : AppHeader.IAppHeaderProvider
                 Label = "Send mod",
                 Kind = AppHeader.ActionKind.Toggle,
                 Order = 35,
+                // Right-anchored tail (user directive): Send mod + the sync/transfer pills hug
+                // the bar's right edge beside the clock side instead of trailing the name pill.
+                AnchorRight = true,
                 Tooltip = "Send a mod to this friend",
                 Invoked = _callbacks.SendMod,
             });
@@ -234,6 +237,9 @@ internal sealed class MessagesHeaderProvider : AppHeader.IAppHeaderProvider
                         Label = glyph.Length > 0 ? null : label,
                         Kind = destructive ? AppHeader.ActionKind.Primary : AppHeader.ActionKind.Toggle,
                         Order = 40 + i,
+                        // Right-anchored tail: sync pills sit to the RIGHT of Send mod, at the
+                        // strip's right end (user directive: "the sync button on the right").
+                        AnchorRight = true,
                         Enabled = true,
                         Tone = destructive
                             ? AppHeader.ActionTone.Destructive
@@ -272,6 +278,8 @@ internal sealed class MessagesHeaderProvider : AppHeader.IAppHeaderProvider
                     Label = glyph.Length > 0 ? null : label,
                     Kind = destructive ? AppHeader.ActionKind.Primary : AppHeader.ActionKind.Toggle,
                     Order = 50 + i,
+                    // Right-anchored tail: transfer pills are the last pills in the strip.
+                    AnchorRight = true,
                     Enabled = true,
                     Tone = destructive ? AppHeader.ActionTone.Destructive : AppHeader.ActionTone.Emphasised,
                     Tooltip = SyncPrompt.TransferTooltip(id),

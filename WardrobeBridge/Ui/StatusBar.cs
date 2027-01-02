@@ -107,6 +107,20 @@ internal sealed class StatusBar
     /// must never also CloseApp). Empty when no actions were drawn.</summary>
     public static IReadOnlyList<AppHeader.Slot> LastHeaderSlots { get; private set; } = Array.Empty<AppHeader.Slot>();
 
+    /// <summary>
+    /// Lays out the app-header action strip for the bar: the side-aware layout with the strip's
+    /// right limit, so right-anchored actions (Send mod + the sync/transfer pills) end exactly
+    /// at <paramref name="rightLimitX"/> (the bar's right inset) instead of trailing off the
+    /// app-name pill. Positive-infinity (or no anchored actions) reproduces the classic flow.
+    /// Pure pass-through to <see cref="AppHeader.Layout"/> so the bar and the tests share it.
+    /// </summary>
+    public static IReadOnlyList<AppHeader.Slot> LayoutHeaderActions(
+        IReadOnlyList<AppHeader.AppHeaderAction> actions, IReadOnlyList<float> textWidths,
+        float barTop, float barHeight, float centreMinX, float centreMaxX,
+        float pillH, float pillPad, float gap, float rightLimitX)
+        => AppHeader.Layout(actions, textWidths, barTop, barHeight, centreMinX, centreMaxX,
+            pillH, pillPad, gap, leftId: null, rightLimitX: rightLimitX);
+
     /// <summary>True when <paramref name="point"/> lies on one of the header-action pills drawn
     /// last frame (the bar's own widgets). App overlays that dismiss on an outside click (the
     /// Messages friend picker) consult this so a click on a header pill — e.g. the "+" that
@@ -320,8 +334,8 @@ internal sealed class StatusBar
             // Side-aware: the back action rides LEFT of the app-name pill (miniMin.X is its
             // left edge), the rest flow RIGHT from miniMax.X — the strip reads
             // [<] [app name] [+] [Pop out].
-            headerSlots = AppHeader.Layout(actions, textWidths, pos.Y, h, miniMin.X, miniMax.X,
-                pillH, 14f * scale, 6f * scale);
+            headerSlots = LayoutHeaderActions(actions, textWidths, pos.Y, h, miniMin.X, miniMax.X,
+                pillH, 14f * scale, 6f * scale, headerRightX);
             // The overflow pill is measured in the same face the action pills use (the
             // renderer draws it with the same pill metrics: max(pillH, text + pad*2)).
             var overflowTextW = ImGui.CalcTextSize(HeaderOverflow.Glyph).X;
