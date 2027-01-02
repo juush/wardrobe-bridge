@@ -247,14 +247,12 @@ internal sealed class AetherLensScreen
 
     private void DrawFeed(AetherLensPost[] posts, Vector2 contentPos, Vector2 contentSize, float scale)
     {
-        // Header: app title, vertically centred in a frame-height row like the messenger header.
-        var titleH = ImGui.GetFrameHeight();
-        ImGui.GetWindowDrawList().AddText(new Vector2(contentPos.X + 4f * scale, contentPos.Y + (titleH - ImGui.GetTextLineHeight()) * 0.5f),
-            TabletChrome.GuiColor(TabletChrome.Text), "AetherLens");
-
-        ImGui.SetCursorScreenPos(new Vector2(contentPos.X, contentPos.Y + titleH));
+        // No in-screen app title (status-bar relocation): the status bar's centre pill already
+        // names the app ("aetherlens"), so the feed fills the whole app window — the title row
+        // used to repeat the bar and wasted 18-20px at the top of every screen.
+        ImGui.SetCursorScreenPos(contentPos);
         ImGui.PushStyleColor(ImGuiCol.ChildBg, TabletChrome.GuiColor(TabletChrome.WithAlpha(TabletChrome.Surface, 0f)));
-        ImGui.BeginChild("##aetherlens-feed", new Vector2(contentSize.X, contentSize.Y - titleH), false, ImGuiWindowFlags.None);
+        ImGui.BeginChild("##aetherlens-feed", new Vector2(contentSize.X, contentSize.Y), false, ImGuiWindowFlags.None);
 
         if (posts.Length == 0)
         {
@@ -387,31 +385,15 @@ internal sealed class AetherLensScreen
 
         var dl = ImGui.GetWindowDrawList();
 
-        // Back row: "< back" pill (frame-height, same pill treatment as the messenger controls)
-        // with the author name to its right, vertically centred.
-        var backH = ImGui.GetFrameHeight();
-        var backLabel = "< back";
-        var backW = ImGui.CalcTextSize(backLabel).X + 20f * scale;
-        var backP = new Vector2(contentPos.X + 2f * scale, contentPos.Y);
-        ImGui.SetCursorScreenPos(backP);
-        if (ImGui.InvisibleButton("##aetherlens-back", new Vector2(backW, backH)))
-        {
-            ClosePost();
-            return;
-        }
-        var backHovered = ImGui.IsItemHovered();
-        dl.AddRectFilled(backP, backP + new Vector2(backW, backH),
-            TabletChrome.GuiColor(backHovered ? TabletChrome.RowHover : TabletChrome.WithAlpha(TabletChrome.Surface, 0.72f)), 8f * scale);
-        dl.AddRect(backP, backP + new Vector2(backW, backH),
-            TabletChrome.GuiColor(backHovered ? TabletChrome.Accent : TabletChrome.OutlineFor().Stroke), 8f * scale, ImDrawFlags.RoundCornersAll, 1f * scale);
-        dl.AddText(new Vector2(backP.X + (backW - ImGui.CalcTextSize(backLabel).X) * 0.5f, backP.Y + (backH - ImGui.GetTextLineHeight()) * 0.5f),
-            TabletChrome.GuiColor(TabletChrome.Text), backLabel);
-        // The "@username" next to the back pill is a link to the author's profile card; the
-        // rest of the detail view is not a profile target.
+        // Back to the feed: the IN-APP "<" now lives in the status bar (AppHeader.BackId,
+        // AetherLensHeaderProvider) so the detail view keeps no in-screen "< back" pill — the
+        // author row sits at the top of the card instead.
+        // The "@username" here is a link to the author's profile card; the rest of the detail
+        // view is not a profile target.
         var detailAuthor = AuthorOf(post);
         var detailAuthorW = ImGui.CalcTextSize(detailAuthor).X;
-        var detailAuthorX = backP.X + backW + 10f * scale;
-        var detailAuthorY = backP.Y + (backH - ImGui.GetTextLineHeight()) * 0.5f;
+        var detailAuthorX = contentPos.X + 2f * scale;
+        var detailAuthorY = contentPos.Y;
         dl.AddText(new Vector2(detailAuthorX, detailAuthorY), TabletChrome.GuiColor(TabletChrome.Text), detailAuthor);
         if (post.AuthorId.Length > 0)
         {
@@ -422,7 +404,7 @@ internal sealed class AetherLensScreen
                 ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
         }
 
-        var top = contentPos.Y + backH + 4f * scale;
+        var top = contentPos.Y + ImGui.GetTextLineHeight() + 6f * scale;
         var bodyH = contentSize.Y - (top - contentPos.Y);
         var gap = 10f * scale;
 

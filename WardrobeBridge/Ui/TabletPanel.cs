@@ -88,6 +88,10 @@ public sealed class TabletPanel : IUiPanel
     /// <summary>The Messages app's status-bar header-action provider (the pilot); registered
     /// with AppHeaderRegistry in the constructor.</summary>
     private readonly MessagesHeaderProvider _messagesHeader;
+    /// <summary>The AetherLens header provider (post-detail back action in the bar).</summary>
+    private readonly AetherLensHeaderProvider _aetherLensHeader;
+    /// <summary>The Penumbra header provider (Folders + Update filter in the bar).</summary>
+    private readonly PenumbraHeaderProvider _penumbraHeader;
 
     internal Configuration Config => _config;
     internal MessagesScreen Messages => _messages;
@@ -209,6 +213,21 @@ public sealed class TabletPanel : IUiPanel
             },
         });
         AppHeaderRegistry.Register(_messagesHeader);
+        // Status-bar relocation (stage 2): AetherLens post detail's back action and Penumbra's
+        // Folders + Update controls moved out of the app screens into the top bar. Same
+        // app-agnostic registry as the Messages pilot — the shell asks by the open app's id.
+        _aetherLensHeader = new AetherLensHeaderProvider(new AetherLensHeaderProvider.Callbacks
+        {
+            Back = () => _aetherLens.ClosePost(),
+        });
+        AppHeaderRegistry.Register(_aetherLensHeader);
+        _penumbraHeader = new PenumbraHeaderProvider(new PenumbraHeaderProvider.Callbacks
+        {
+            Back = PenumbraBack,
+            Folders = GoFolders,
+            ToggleUpdates = () => _onlyUpdates = !_onlyUpdates,
+        });
+        AppHeaderRegistry.Register(_penumbraHeader);
         if (messenger is not null)
             messenger.IsPeerVisible = peer => _popout.IsVisible(peer, SelectedPeer);
         _profileCard = new ProfileCard(textures, log);
@@ -842,14 +861,43 @@ public sealed class TabletPanel : IUiPanel
                 // The notifications panel's shape tabs draw the live shape; the bar raises
                 // ShapeChanged on a pill click and the shell maps it onto the config + saves.
                 StatusBar.PanelShape = DeviceLayout.Of((int)_config.Shape);
-                var selectedPeer = _screen == Screen.Messages ? _messages.SelectedPeer : null;
-                StatusBar.AppHeaderState = new MessagesHeaderProvider.State
+                // Per-screen header state (only the open app's provider reads it; the others
+                // keep their previous Current — irrelevant while their screen is not open).
+                var aetherPostOpen = _screen == Screen.AetherLens && _aetherLens.IsOpenPost;
+                var penumbraOpen = _screen == Screen.Folders || _screen == Screen.Mods || _screen == Screen.Detail;
+                if (_screen == Screen.Messages)
                 {
-                    SelectedPeer = selectedPeer,
-                    PoppedOut = selectedPeer is not null && _popout.Shows(selectedPeer),
-                    CanMessage = _messenger is not null && _config.MessagingEnabled,
-                };
-                _messagesHeader.Current = (MessagesHeaderProvider.State)StatusBar.AppHeaderState;
+                    var selectedPeer = _messages.SelectedPeer;
+                    var messageState = new MessagesHeaderProvider.State
+                    {
+                        SelectedPeer = selectedPeer,
+                        PoppedOut = selectedPeer is not null && _popout.Shows(selectedPeer),
+                        CanMessage = _messenger is not null && _config.MessagingEnabled,
+                    };
+                    _messagesHeader.Current = messageState;
+                    StatusBar.AppHeaderState = messageState;
+                }
+                else if (_screen == Screen.AetherLens)
+                {
+                    var aetherState = new AetherLensHeaderProvider.State { PostOpen = aetherPostOpen };
+                    _aetherLensHeader.Current = aetherState;
+                    StatusBar.AppHeaderState = aetherState;
+                }
+                else if (penumbraOpen)
+                {
+                    var penumbraState = new PenumbraHeaderProvider.State
+                    {
+                        FoldersOpen = _screen == Screen.Folders,
+                        FolderFiltered = _folderFilter.Length > 0,
+                        OnlyUpdates = _onlyUpdates,
+                    };
+                    _penumbraHeader.Current = penumbraState;
+                    StatusBar.AppHeaderState = penumbraState;
+                }
+                else
+                {
+                    StatusBar.AppHeaderState = null;
+                }
                 // The status bar keeps its FIXED home at the screen's top-left inset — it must
                 // NOT ride on the app card's rect (contentPos is now the vertically centred
                 // card top; deriving the bar from it slid the clock down and the bundle looked
@@ -1054,6 +1102,7 @@ public sealed class TabletPanel : IUiPanel
             var threshold = MiniDevice.DragThreshold * scale;
             if (ImGui.IsMouseClicked(ImGuiMouseButton.Left) && hovered && !NotificationsProvider.Instance.ClickSwallowHeld
                 && !NotificationsProvider.Instance.MouseOnPanel(mouse) && !OnStatusHeaderAction(mouse)
+                && !NotificationsProvider.Instance.MouseOnOverflow(mouse)
                 && !Security.DragOcclusion.Blocked(mouse, FloatingWindowRects.Current))
             {
                 _miniPressActive = true;
@@ -1251,6 +1300,7 @@ public sealed class TabletPanel : IUiPanel
         // rects published each frame by the windows themselves into Ui/FloatingWindowRects).
         if (ImGui.IsMouseClicked(ImGuiMouseButton.Left) && !ImGui.IsAnyItemHovered()
             && !NotificationsProvider.Instance.ClickSwallowHeld && !NotificationsProvider.Instance.MouseOnPanel(io.MousePos)
+            && !NotificationsProvider.Instance.MouseOnOverflow(io.MousePos)
             && !Security.DragOcclusion.Blocked(io.MousePos, FloatingWindowRects.Current))
         {
             var mouse = io.MousePos;
@@ -2118,33 +2168,10 @@ public sealed class TabletPanel : IUiPanel
         var mods = _mods ?? Array.Empty<ModEntry>();
         var query = _search.Trim();
 
-        // Folder picker button + filter toggles (Update) on their own row.
-        var foldersW = 104f * scale;
-        var goFolders = ImGui.InvisibleButton("##go-folders", new Vector2(foldersW, ImGui.GetFrameHeight()));
-        var pBtn = ImGui.GetItemRectMin();
-        var sBtn = ImGui.GetItemRectSize();
-        ImGui.GetWindowDrawList().AddRectFilled(pBtn, pBtn + sBtn, ImGui.ColorConvertFloat4ToU32(TabletChrome.AccentDim), 10f);
-        ImGui.GetWindowDrawList().AddText(pBtn + new Vector2(10f * scale, (sBtn.Y - ImGui.GetTextLineHeight()) * 0.5f), ImGui.ColorConvertFloat4ToU32(TabletChrome.Text), _folderFilter.Length > 0 ? "All mods" : "Folders");
-        if (goFolders)
-        {
-            _folderFilter = string.Empty;
-            _search = string.Empty;
-            _screen = Screen.Folders;
-            ResetColumns();
-            return;
-        }
-
-        // "Update" filter: only mods with an available update (list pushed from the app).
-        ImGui.SameLine(0f, 8f * scale);
-        var updatesW = 78f * scale;
-        var updateHit = ImGui.InvisibleButton("##filter-update", new Vector2(updatesW, ImGui.GetFrameHeight()));
-        var uPos = ImGui.GetItemRectMin();
-        var uSize = ImGui.GetItemRectSize();
-        ImGui.GetWindowDrawList().AddRectFilled(uPos, uPos + uSize, ImGui.ColorConvertFloat4ToU32(_onlyUpdates ? TabletChrome.Accent : TabletChrome.Surface), 10f);
-        ImGui.GetWindowDrawList().AddText(uPos + new Vector2(10f * scale, (uSize.Y - ImGui.GetTextLineHeight()) * 0.5f), ImGui.ColorConvertFloat4ToU32(_onlyUpdates ? TabletChrome.Body : TabletChrome.Text), "Update");
-        if (updateHit)
-            _onlyUpdates = !_onlyUpdates;
-
+        // No in-screen Folders / Update row (status-bar relocation): both controls are now the
+        // "penumbra" strip's header actions (PenumbraHeaderProvider: folders + updates). The
+        // search field stays in-screen; the mod list itself never had one — the folders screen
+        // does (DrawFolders -> DrawSearchBar).
         var filtered = mods.Where(m =>
             (query.Length == 0 ||
              m.Name.Contains(query, StringComparison.OrdinalIgnoreCase) ||
@@ -2183,6 +2210,41 @@ public sealed class TabletPanel : IUiPanel
         if (string.IsNullOrEmpty(folder)) return false;
         return folder.Equals(filter, StringComparison.OrdinalIgnoreCase) ||
                folder.StartsWith(filter + "/", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>The Penumbra "Folders" header action: with a folder filter narrowing the mod
+    /// list it clears the filter back to all mods; otherwise it opens the folder browser
+    /// (clearing search + filter, columns reset) — the behaviour the old in-screen button had.
+    /// A no-op while the folder browser is already the screen on show.</summary>
+    private void GoFolders()
+    {
+        if (_screen == Screen.Folders)
+            return;
+        if (_folderFilter.Length > 0)
+        {
+            _folderFilter = string.Empty;
+            return;
+        }
+        _search = string.Empty;
+        _screen = Screen.Folders;
+        ResetColumns();
+    }
+
+    /// <summary>The Penumbra IN-APP back (status-bar "&lt;"): the folder browser returns to the
+    /// mod list, and a filtered mod list clears its folder filter. The mod list's back is the
+    /// shell's close-app (centre pill / strip outside-click), never this action.</summary>
+    private void PenumbraBack()
+    {
+        if (_screen == Screen.Folders)
+        {
+            _screen = Screen.Mods;
+            ResetColumns();
+            return;
+        }
+        if (_screen != Screen.Folders && _screen != Screen.Mods && _screen != Screen.Detail)
+            return;
+        if (_folderFilter.Length > 0)
+            _folderFilter = string.Empty;
     }
 
     private void RefreshFoldersIfStale()

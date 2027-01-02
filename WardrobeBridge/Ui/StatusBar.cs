@@ -195,8 +195,21 @@ internal sealed class StatusBar
         // Slots are only built while the strip is on screen: hidden while the app window
         // animates (the pill does not slide with the app), and only the prefix that fits the
         // bar is drawn/hit-tested (never an invisible tail stealing the app's clicks).
+        // The header strip's right inset: the same 6*scale edge the float masks already use.
+        var headerRightX = pos.X + width - 6f * scale;
         IReadOnlyList<AppHeader.Slot> headerSlots = Array.Empty<AppHeader.Slot>();
         var headerVisible = 0;
+        // Overflow (Security/HeaderOverflow.cs): when the app's action list is longer than the
+        // strip fits, the bar paints a "•••" pill as the last fitting slot and moves the tail
+        // into a foreground-draw-list popup under the bar's right edge. The overflow pill is
+        // laid out AFTER the visible action pills in the same pill family (same height/metrics),
+        // and only existswhen the plain prefix is strictly shorter than the list.
+        var haveOverflow = false;
+        var overflowPillMin = default(Vector2);
+        var overflowPillMax = default(Vector2);
+        IReadOnlyList<AppHeader.Slot> hiddenSlots = Array.Empty<AppHeader.Slot>();
+        var popupOpen = _overflowOpen;
+        var popupLayout = default(OverflowLayout);
         if (actions.Count > 0 && !AppHeader.ActionsHidden(AppAnimating, ReducedMotion))
         {
             var textWidths = new float[actions.Count];
@@ -207,26 +220,68 @@ internal sealed class StatusBar
             // [<] [app name] [+] [Pop out].
             headerSlots = AppHeader.Layout(actions, textWidths, pos.Y, h, miniMin.X, miniMax.X,
                 pillH, 14f * scale, 6f * scale);
-            // The visible prefix: the left-side slot always fits (it's left of the centre), the
-            // right-side slots fit while they stay inside the bar — FittingCount's Max.X test
-            // works on the action-ordered list (left slots have Max.X < centre, so count).
-            headerVisible = AppHeader.FittingCount(headerSlots, pos.X + width - 6f * scale);
+            // The overflow pill is measured in the same face the action pills use (the
+            // renderer draws it with the same pill metrics: max(pillH, text + pad*2)).
+            var overflowTextW = ImGui.CalcTextSize(HeaderOverflow.Glyph).X;
+            var overflowPillW = MathF.Max(pillH, overflowTextW + 14f * scale * 2f);
+            // The visible prefix: everything fits -> no overflow pill; a tail would not fit ->
+            // the prefix the overflow leaves room for (FittingWithOverflow); if even the pill
+            // would not fit, the plain prefix is kept (FittingWithOverflow returns it).
+            headerVisible = HeaderOverflow.FittingWithOverflow(headerSlots, headerRightX,
+                overflowPillW, 6f * scale);
+            if (headerVisible < headerSlots.Count)
+            {
+                // The overflow pill sits in the right flow, right after the last visible pill.
+                var lastRight = headerVisible - 1;
+                while (lastRight >= 0 && headerSlots[lastRight].Side != AppHeader.SlotSide.Right)
+                    lastRight--;
+                if (lastRight >= 0)
+                {
+                    var y0 = pos.Y + (h - pillH) * 0.5f;
+                    overflowPillMin = new Vector2(headerSlots[lastRight].Max.X + 6f * scale, y0);
+                    overflowPillMax = overflowPillMin + new Vector2(overflowPillW, pillH);
+                    haveOverflow = true;
+                    // The hidden tail: everything after the visible prefix (in resolved order).
+                    var tail = new AppHeader.Slot[headerSlots.Count - headerVisible];
+                    for (var i = 0; i < tail.Length; i++)
+                        tail[i] = headerSlots[headerVisible + i];
+                    hiddenSlots = tail;
+                }
+            }
         }
         // Publish the FITTED prefix (the pills actually drawn/hittable this frame) for the
         // shell's strip-close handler, which runs before the bar in the frame and must know a
         // click is a header action's, not the strip's (a header click must never also CloseApp).
-        if (headerVisible > 0)
+        // The overflow pill is one of the bar's own widgets too: published as a synthetic slot
+        // (id "overflow") so the strip guard treats it as a header click, not a close-the-app.
+        if (headerVisible > 0 || haveOverflow)
         {
-            var visibleSlots = new AppHeader.Slot[headerVisible];
+            var visibleSlots = new AppHeader.Slot[headerVisible + (haveOverflow ? 1 : 0)];
             for (var i = 0; i < headerVisible; i++)
                 visibleSlots[i] = headerSlots[i];
+            if (haveOverflow)
+                visibleSlots[headerVisible] = new AppHeader.Slot(
+                    new AppHeader.AppHeaderAction { Id = OverflowSlotId, Glyph = HeaderOverflow.Glyph, Tooltip = HeaderOverflow.Tooltip },
+                    overflowPillMin, overflowPillMax, AppHeader.SlotSide.Right);
             LastHeaderSlots = visibleSlots;
         }
         else
             LastHeaderSlots = Array.Empty<AppHeader.Slot>();
+        // The overflow popup's laid-out geometry (rows for the hidden tail): computed BEFORE
+        // the click routing so the routing and the draw agree on the rects. The popup is drawn
+        // on the foreground list further below (with the notifications panel).
+        if (haveOverflow && popupOpen)
+        {
+            var rowW = 180f * scale;
+            var rowH = 25f * scale;
+            var barBottom = pos.Y + h;
+            popupLayout = HeaderOverflow.LayoutPopup(hiddenSlots.Count, boundsMin, boundsMax,
+                barBottom, scale, rowW, rowH);
+        }
         // Draw the visible action pills (after the centre pill: the strip reads left to right).
         // Each is an own InvisibleButton whose click is fired by the routing block below.
         var headerHitId = (string?)null;
+        var overflowHit = false;
         for (var i = 0; i < headerVisible; i++)
         {
             var slot = headerSlots[i];
@@ -258,6 +313,31 @@ internal sealed class StatusBar
                 dl.AddText(new Vector2(slot.Min.X + (w - actionTw) * 0.5f, slot.Min.Y + (slot.Height - ImGui.GetTextLineHeight()) * 0.5f),
                     TabletChrome.GuiColor(textCol), text);
             }
+        }
+        // The overflow pill ("•••"): the bar's own widget, same pill family as the actions
+        // (min-width pill, Surface wash, themed outline, Text ink). Its own InvisibleButton
+        // reports the completed click on release; the routing below opens/closes the popup from
+        // the PRESS decision (the same press-latch pattern the header actions use).
+        if (haveOverflow)
+        {
+            var ow = overflowPillMax.X - overflowPillMin.X;
+            var oh = overflowPillMax.Y - overflowPillMin.Y;
+            ImGui.SetCursorScreenPos(overflowPillMin);
+            if (ImGui.InvisibleButton("##status-header-overflow", new Vector2(ow, oh)))
+                overflowHit = true;
+            var ohov = ImGui.IsItemHovered();
+            if (ohov)
+                ImGui.SetTooltip(HeaderOverflow.Tooltip);
+            var open = _overflowOpen;
+            var fill = ohov || open ? TabletChrome.RowHover : TabletChrome.WithAlpha(TabletChrome.Surface, 0.72f);
+            dl.AddRectFilled(overflowPillMin, overflowPillMax, TabletChrome.GuiColor(fill), oh * 0.5f);
+            dl.AddRect(overflowPillMin, overflowPillMax,
+                TabletChrome.GuiColor(open ? TabletChrome.Accent : TabletChrome.OutlineFor().Stroke),
+                oh * 0.5f, ImDrawFlags.RoundCornersAll, 1f * scale);
+            var gtw = ImGui.CalcTextSize(HeaderOverflow.Glyph).X;
+            dl.AddText(new Vector2(overflowPillMin.X + (ow - gtw) * 0.5f,
+                    overflowPillMin.Y + (oh - ImGui.GetTextLineHeight()) * 0.5f),
+                TabletChrome.GuiColor(TabletChrome.Text), HeaderOverflow.Glyph);
         }
 
         // Right: chips from providers, laid out right-to-left. The rightmost chip's gap to the
@@ -367,23 +447,48 @@ internal sealed class StatusBar
             if (hasBounds) bubbleDl.PopClipRect();
         }
 
+        // Overflow popup (Security/HeaderOverflow.cs): a foreground-draw-list overlay like the
+        // notifications panel, anchored under the bar's right edge — one fixed row per hidden
+        // header action, drawn in the hidden tail's resolved order. It is NOT an ImGui window:
+        // the click routing below owns every click on it (published through the same provider
+        // broadcast the panel uses, plus the provider's popup rect for the shell's
+        // OutsideCloseSafe so a popup click never reaches the close-the-app strip).
+        // Reduced motion: the popup snaps open/closed (no fade) — the alpha follows the open
+        // state directly.
+        var popupVisible = haveOverflow && _overflowOpen && hiddenSlots.Count > 0;
+        if (popupVisible)
+        {
+            var popupDl = ImGui.GetForegroundDrawList();
+            if (hasBounds) popupDl.PushClipRect(boundsMin, boundsMax, true);
+            DrawOverflowPopup(popupDl, hiddenSlots, popupLayout, scale);
+            if (hasBounds) popupDl.PopClipRect();
+        }
+        // Publish the popup's rect for the shell's outside-close safe zone (OutsideCloseSafe)
+        // and for its frame-accurate hit test (MouseOnOverflow): a popup click is the bar's,
+        // never the shell's "click outside the app window closes the app" strip. Cleared when
+        // the popup is not on screen so a stale rect never guards a strip click.
+        NotificationsProvider.Instance.SetOverflowPopupRect(popupLayout.Min, popupLayout.Max, popupVisible);
+
         // Click routing: the notification panel's rules (pure, tested: Security/NotifyPanelHit.cs)
-        // COMPOSED with the header actions' (Security/AppHeader.cs -> HeaderClickRouting).
-        // The panel is a foreground-draw-list overlay with NO ImGui window, so without an
-        // explicit hit test every click on it fell through to the tablet shell (its "outside
-        // the app window" strip called CloseApp) and to the app's widgets underneath. The
-        // decision is resolved here — the shell draws the app content BEFORE this bar — and
-        // broadcast on the provider, which the shell and the app/drawer handlers consult
-        // (ClickSwallowHeld / MouseOnPanel).
+        // COMPOSED with the header actions' (Security/AppHeader.cs -> HeaderClickRouting) and the
+        // overflow popup's (Security/HeaderOverflow.cs -> HeaderOverflow.Resolve). The panel is
+        // a foreground-draw-list overlay with NO ImGui window, so without an explicit hit test
+        // every click on it fell through to the tablet shell (its "outside the app window"
+        // strip called CloseApp) and to the app's widgets underneath. The decision is resolved
+        // here — the shell draws the app content BEFORE this bar — and broadcast on the
+        // provider, which the shell and the app/drawer handlers consult (ClickSwallowHeld /
+        // MouseOnPanel / MouseOnOverflow).
         //
-        // The composition (HeaderClickRouting.Resolve): a chip hit always toggles (it overlaps
-        // the panel header and the bar's right edge); an open, visible, laid-out panel swallows
-        // its rect; a click anywhere else while the panel is open dismisses the panel only —
-        // INCLUDING a click on a header action, which must dismiss the panel and NOT fire the
-        // action; otherwise a click on a visible header action belongs to the action (never
-        // swallowed, the bar's own); anything else is the app/shell's, exactly as before.
+        // The composition (HeaderOverflow.Resolve): the chip always toggles and the open panel
+        // swallows/dismisses first (HeaderClickRouting's rules — INCLUDING a click on a header
+        // action or the overflow pill while the panel is open, which dismisses the panel only);
+        // then the overflow popup: with the popup open a row fires that hidden action (swallowed,
+        // popup closes) and anywhere else dismisses the popup only (the panel's Outside rule);
+        // with the popup closed the overflow pill toggles it open; otherwise the plain header
+        // action rules (a visible action fires; anything else is the app/shell's).
         var notify = NotificationsProvider.Instance;
         var mousePos = ImGui.GetIO().MousePos;
+        // The plain panel + header composition (unchanged rules) — the overflow composes on it.
         var clickTarget = HeaderClickRouting.Resolve(
             panelOpen: notify.BubbleOpen,
             panelVisible: panelVisible,
@@ -403,11 +508,37 @@ internal sealed class StatusBar
             && NotifyPanelShapeToggle.TabIndexAt(mousePos, _shapeRowMin, _shapeRowMax, _shapeLabelW[0], _shapeLabelW[1], _shapeRowScale) >= 0)
             clickTarget = HeaderClickRouting.Target.ShapeToggle;
 
+        // The overflow's own decision, composed on top (Security/HeaderOverflow.cs ->
+        // HeaderOverflow.Resolve). The notifications-panel targets keep priority (they already
+        // claimed the click above); the overflow only gets its say when the panel claims
+        // nothing (Underneath) — the popup rows, the pill toggle and the popup's outside
+        // dismiss. The routing answer is a plain enum: the popup's open state and a row hit
+        // index are carried alongside.
+        var overflowTarget = HeaderOverflow.Resolve(
+            popupOpen: popupVisible,
+            panelOpen: notify.BubbleOpen, panelVisible: panelVisible, hasPanelRect: panelVisible,
+            mousePos, chipMin, chipMax, haveChip, _bubbleMin, _bubbleMax,
+            headerSlots, headerVisible,
+            hasOverflowPill: haveOverflow, overflowPillMin: overflowPillMin, overflowPillMax: overflowPillMax,
+            popupLayout,
+            _hasToggleRect, _toggleMin, _toggleMax,
+            _hasAvatarRect, _avatarMin, _avatarMax,
+            _rowMins, _rowMaxs);
+        // A click the notifications panel owns (chip/panel/widgets): keep HeaderClickRouting's
+        // answer — the overflow composes UNDER it (it cannot override the panel's priority).
+        var overflowClaimed = overflowTarget.TargetKind != OverflowTarget.Kind.None
+            && overflowTarget.TargetKind != OverflowTarget.Kind.Panel;
+        if (overflowTarget.TargetKind == OverflowTarget.Kind.Panel)
+            overflowClaimed = false; // the panel's rule stands (clickTarget already holds it)
+
         // Swallow: a click on the OPEN panel belongs to the panel alone — it dismisses the panel
         // and must reach nothing underneath (no CloseApp, no app widget, no drag, no profile
-        // card backdrop dismiss). The flag is re-latched on every left-click frame (the press
-        // frame sets it and the release frame keeps/sets it again, because the release frame's
-        // IsMouseClicked is what the shell's handlers check); a frame with no click clears it.
+        // card backdrop dismiss); an overflow popup ROW is swallowed the same way (the popup
+        // covers app content, the app underneath must never react). The pill toggle and the
+        // popup's outside dismiss are the bar's click-through rules (not swallowed). The flag
+        // is re-latched on every left-click frame (the press frame sets it and the release
+        // frame keeps/sets it again, because the release frame's IsMouseClicked is what the
+        // shell's handlers check); a frame with no click clears it.
         //
         // HEADER PILLS: ImGui's InvisibleButton reports a click on the RELEASE frame (its
         // default PressedOnClickRelease) while IsMouseClicked is true only on the PRESS frame —
@@ -420,10 +551,17 @@ internal sealed class StatusBar
         // frame: nothing ever fired ("none of the status bar buttons do anything").
         if (ImGui.IsMouseClicked(ImGuiMouseButton.Left))
         {
-            notify.ClicksSwallowedThisFrame = HeaderClickRouting.SwallowsClick(clickTarget);
+            notify.ClicksSwallowedThisFrame = HeaderClickRouting.SwallowsClick(clickTarget)
+                || (overflowClaimed && overflowTarget.SwallowsClick);
             _headerPressTarget = clickTarget;
             _headerPressId = HeaderClickRouting.ResolveAction(clickTarget, headerSlots, headerVisible, mousePos);
             _panelPressRow = HeaderClickRouting.ResolveRow(clickTarget, mousePos, _rowMins, _rowMaxs);
+            // The overflow's press-time decision: remembered for the release frame (the pill's
+            // InvisibleButton reports its click there) and the row fire.
+            _overflowPressRow = overflowClaimed && overflowTarget.TargetKind == OverflowTarget.Kind.Row
+                ? overflowTarget.Row : -1;
+            _overflowPressToggle = overflowClaimed && overflowTarget.TargetKind == OverflowTarget.Kind.Toggle;
+
             if (clickTarget == HeaderClickRouting.Target.Panel)
                 notify.BubbleOpen = false; // swallowed + dismisses the panel
             else if (clickTarget == HeaderClickRouting.Target.Outside)
@@ -443,13 +581,61 @@ internal sealed class StatusBar
             }
             // Target.Chip: the chip's own InvisibleButton already toggled BubbleOpen above.
             // Target.Action: armed — fired below when the pill reports the click completes.
+            //
+            // Overflow (only when the panel claimed nothing — overflowClaimed):
+            if (overflowClaimed)
+            {
+                if (overflowTarget.TargetKind == OverflowTarget.Kind.Toggle)
+                {
+                    // The pill toggles the popup open (its InvisibleButton's completed click on
+                    // the release frame is the same frame; open NOW so the popup is drawn this
+                    // frame — the pill press is the decision, the render follows it).
+                    _overflowOpen = true;
+                }
+                else if (overflowTarget.TargetKind == OverflowTarget.Kind.Row)
+                {
+                    // A popup row fires its hidden action on the PRESS? No — like the header
+                    // pills, the fire happens on the release frame through the row latch. The
+                    // popup closes when the action fires.
+                    // (Handled below, after the press latch.)
+                }
+                else if (overflowTarget.TargetKind == OverflowTarget.Kind.Dismiss)
+                {
+                    _overflowOpen = false; // outside click dismisses the popup only
+                }
+            }
         }
-        else if (ImGui.IsMouseDown(ImGuiMouseButton.Left) && !HeaderClickRouting.SwallowsClick(clickTarget))
+        else if (ImGui.IsMouseDown(ImGuiMouseButton.Left)
+                 && !HeaderClickRouting.SwallowsClick(clickTarget)
+                 && !(overflowClaimed && overflowTarget.SwallowsClick))
         {
-            // A held button that is not on the panel (the next reader is a handler later this
-            // frame): never left claiming the swallow.
+            // A held button that is not on the panel/popup row (the next reader is a handler
+            // later this frame): never left claiming the swallow.
             notify.ClicksSwallowedThisFrame = false;
         }
+        // The overflow popup row fire: a press on a row arms `_overflowPressRow`; the row is
+        // a draw-list rect (no ImGui item), so the release frame fires the SAME row index when
+        // the button comes up inside it — the same press-memory rule as the notification rows.
+        if (_overflowPressRow >= 0 && ImGui.IsMouseReleased(ImGuiMouseButton.Left))
+        {
+            var row = _overflowPressRow;
+            _overflowPressRow = -1;
+            if (row < hiddenSlots.Count && hiddenSlots.Count > 0)
+            {
+                var action = hiddenSlots[row].Action;
+                if (action is { Enabled: true })
+                    action.Invoked?.Invoke();
+                _overflowOpen = false; // a fired row closes the popup
+            }
+        }
+        // The pill's completed click (release frame) opens the popup: ImGui's InvisibleButton
+        // reports the click on release while the routing decision above is taken on the press
+        // (IsMouseClicked). The press already opened the popup for the press frame (drawn next
+        // frame); the release keeps it open — unless the press was an outside dismiss (the
+        // panel was open), which the press branch cleared. `overflowHit` is only consulted to
+        // confirm the widget really completed its click on the same widget the press named.
+        if (overflowHit && _overflowPressToggle)
+            _overflowOpen = true;
         // The widget's completed click (release frame): fire when the press was this action's.
         if (headerHitId is not null
             && HeaderClickRouting.FiresOnRelease(_headerPressTarget, _headerPressId, headerHitId))
@@ -465,7 +651,11 @@ internal sealed class StatusBar
             _headerPressTarget = HeaderClickRouting.Target.Underneath;
             _headerPressId = null;
             _panelPressRow = -1;
+            _overflowPressToggle = false;
         }
+        // A click on the popup's rect outside every row (the panel padding) dismisses the popup
+        // like its rows' outside rule — the press branch above already handled the popup's
+        // decision; nothing more to publish (the provider's rect + open flag cover the shell).
 
         // One-shot header requests: the app's provider may ask for an action to fire this frame
         // (a keyboard shortcut or a click-through from the app's own chrome). Fired through the
@@ -550,6 +740,21 @@ internal sealed class StatusBar
     /// fires the same index — the same press-latch pattern the header actions use.</summary>
     private int _panelPressRow = -1;
 
+    /// <summary>The overflow popup's open state (Security/HeaderOverflow.cs): the "•••" pill
+    /// toggles it; an outside click or a fired row closes it. The shell reads the popup's rect
+    /// through the notifications provider (MouseOnOverflow / OutsideCloseSafe).</summary>
+    private bool _overflowOpen;
+    /// <summary>The hidden-tail row the PRESS claimed on the overflow popup (-1 when none): the
+    /// release frame fires the same index (the notification rows' press-memory rule).</summary>
+    private int _overflowPressRow = -1;
+    /// <summary>True when the PRESS landed on the overflow pill itself (the widget's completed
+    /// click on the release frame is the same widget's — keeps the popup open).</summary>
+    private bool _overflowPressToggle;
+
+    /// <summary>The synthetic slot id the overflow pill publishes in LastHeaderSlots (never
+    /// collides with an app action id: the '#' prefix is reserved for the bar's own slots).</summary>
+    public const string OverflowSlotId = "#overflow";
+
     /// <summary>Opens the signed-in user's own profile card (the profile-bubble click): the
     /// card is drawn by TabletPanel over everything else in the tablet; ProfileStore.Open with
     /// the app-pushed user id makes the app answer /profile/requests with the public profile.</summary>
@@ -627,6 +832,44 @@ internal sealed class StatusBar
         var knobR = h * 0.5f - 2f * scale;
         var knobX = on ? max.X - knobR - 2f * scale : pillMin.X + knobR + 2f * scale;
         dl.AddCircleFilled(new Vector2(knobX, pillMin.Y + h * 0.5f), knobR, Col(TabletChrome.Text));
+    }
+
+    /// <summary>
+    /// Draws the overflow popup (Security/HeaderOverflow.cs): a rounded panel anchored under the
+    /// bar's right edge with one fixed-height row per hidden header action, in the hidden tail's
+    /// resolved order. Theme tokens only (Surface body, OutlineFor stroke, Text ink, RowHover
+    /// on the hovered row); no raw colours. Reduced motion: no fade/slide — the popup is drawn
+    /// at full alpha the frame it opens (the caller only calls this while it is open).
+    /// </summary>
+    private static void DrawOverflowPopup(ImDrawListPtr dl, IReadOnlyList<AppHeader.Slot> hiddenSlots,
+        OverflowLayout layout, float scale)
+    {
+        if (!layout.HasRows || hiddenSlots.Count == 0)
+            return;
+        var radius = 12f * scale;
+        // Body: Surface with a subtle shadow, the shared themed stroke.
+        dl.AddRectFilled(layout.Min, layout.Max, TabletChrome.GuiColor(TabletChrome.Surface), radius);
+        dl.AddRect(layout.Min, layout.Max, TabletChrome.GuiColor(TabletChrome.OutlineFor().Stroke),
+            radius, ImDrawFlags.RoundCornersAll, 1.5f * scale);
+        var mouse = ImGui.GetIO().MousePos;
+        var rowRadius = 8f * scale;
+        for (var i = 0; i < hiddenSlots.Count && i < layout.Rows.Count; i++)
+        {
+            var row = layout.Rows[i];
+            var action = hiddenSlots[i].Action;
+            var hovered = ImGui.IsMouseHoveringRect(row.Min, row.Max);
+            var fill = hovered ? TabletChrome.RowHover : TabletChrome.Track;
+            dl.AddRectFilled(row.Min, row.Max, TabletChrome.GuiColor(fill), rowRadius);
+            var ink = action.Enabled ? TabletChrome.Text : TabletChrome.Muted;
+            if (action.Tone == AppHeader.ActionTone.Emphasised && action.Enabled)
+                ink = TabletChrome.Accent;
+            else if (action.Tone == AppHeader.ActionTone.Destructive && action.Enabled)
+                ink = TabletChrome.Muted;
+            var text = action.Text;
+            var tw = ImGui.CalcTextSize(text).X;
+            dl.AddText(new Vector2(row.Min.X + 10f * scale, row.Min.Y + (row.Height - ImGui.GetTextLineHeight()) * 0.5f),
+                TabletChrome.GuiColor(ink), text);
+        }
     }
 
     private void DrawNotificationsPanel(ImDrawListPtr dl, Vector2 chipMin, Vector2 chipMax, float width, float scale, float t, Vector2 boundsMin, Vector2 boundsMax, bool hasBounds)
@@ -893,7 +1136,11 @@ internal sealed class NotificationsProvider : IStatusProvider
     /// </summary>
     public bool OutsideCloseSafe(Vector2 mouse)
         => NotifyPanelHit.IsSafeFromOutsideClose(BubbleOpen, mouse, _dockedMin, _dockedMax,
-            _chipMin, _chipMax, _hasChip, _hasToggle, _toggleMin, _toggleMax);
+            _chipMin, _chipMax, _hasChip, _hasToggle, _toggleMin, _toggleMax)
+           // The overflow popup (Security/HeaderOverflow.cs): its rect while it is on screen is a
+           // safe zone too — a popup row click is the bar's (swallowed), and the popup's own
+           // outside-dismiss click must never also fire the shell's close-the-app strip.
+           || (_hasOverflowPopup && NotifyPanelHit.InRect(mouse, _overflowPopupMin, _overflowPopupMax));
 
     private bool _panelSlidIn;
     private Vector2 _panelMin, _panelMax;
@@ -902,6 +1149,29 @@ internal sealed class NotificationsProvider : IStatusProvider
     /// click). Cleared when the panel is off screen.</summary>
     private Vector2 _toggleMin, _toggleMax;
     private bool _hasToggle;
+
+    /// <summary>The overflow popup's rect and on-screen flag, published by StatusBar.Draw each
+    /// frame the popup is laid out (Security/HeaderOverflow.cs). Consumed by
+    /// <see cref="OutsideCloseSafe"/> and <see cref="MouseOnOverflow"/> — the shell's strip-close
+    /// and drag guards treat a popup click as the bar's, never the strip's. Cleared when the
+    /// popup is not on screen so a stale rect never guards a strip click.</summary>
+    private Vector2 _overflowPopupMin, _overflowPopupMax;
+    private bool _hasOverflowPopup;
+
+    /// <summary>Publishes this frame's overflow popup rect (or clears it with visible=false
+    /// when the popup is not on screen).</summary>
+    public void SetOverflowPopupRect(Vector2 min, Vector2 max, bool visible)
+    {
+        _overflowPopupMin = min;
+        _overflowPopupMax = max;
+        _hasOverflowPopup = visible;
+    }
+
+    /// <summary>Direct geometry hit test for the overflow popup, for the shell's strip check
+    /// (the same lag-free rule as <see cref="MouseOnPanel"/>): true only while the popup is on
+    /// screen and the point lies inside its rect.</summary>
+    public bool MouseOnOverflow(Vector2 mouse)
+        => _hasOverflowPopup && NotifyPanelHit.InRect(mouse, _overflowPopupMin, _overflowPopupMax);
 
     /// <summary>Publishes this frame's "Alerts" switch rect (or clears it with hasToggle=false
     /// when the panel is not on screen).</summary>

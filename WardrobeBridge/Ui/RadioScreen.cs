@@ -58,10 +58,9 @@ internal sealed class RadioScreen
             ? playT
             : _playFillT + (playT - _playFillT) * MathF.Min(1f, ImGui.GetIO().DeltaTime / 0.18f);
 
-        // ---- Station name + state line ----------------------------------------------------
-        dl.AddText(new Vector2(x, y), Col(TextColor()), "Radio");
-        y += ImGui.GetTextLineHeight() + gap * 0.25f;
-
+        // ---- State line --------------------------------------------------------------------
+        // No in-screen "Radio" title (status-bar relocation): the status bar's centre pill
+        // already names the app ("radio"), so the state line now starts the card.
         var state = _radio.State;
         dl.AddText(new Vector2(x, y), Col(MutedColor()), RadioStateMachine.StateLine(state));
         y += ImGui.GetTextLineHeight() + gap;
