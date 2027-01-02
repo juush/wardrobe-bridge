@@ -124,4 +124,61 @@ public class PillInkTests
             "a high ink box must be drawn lower than line-box centring placed it");
         Assert.True(PillInk.IsCentred(PillMin, PillMax, ink, new Vector2(PillInk.Origin(PillMin, PillMax, ink, Vector2.Zero).X, inkOriginY), Tol));
     }
+
+    [Fact]
+    public void The_atlas_box_scaled_to_the_draw_size_centres_the_glyph_as_it_is_rendered()
+    {
+        // The tablet atlas is baked at 18px (ImFont::FontSize) but the window font scale draws at
+        // 20px: AddText scales the glyph by 20/18. Centring the UNSCALED atlas box leaves the ink
+        // centre off by (ratio-1)*inkCentre; scaling the box first must land the same ORIGIN as
+        // centring the draw-size box directly.
+        var atlas = new PillInk.GlyphBox(3f, -12f, 15f, -3f);
+        var ratio = PillInk.GlyphBox.Ratio(18f, 20f);
+        Assert.Equal(20f / 18f, ratio, 5);
+
+        var scaled = atlas.Scaled(ratio);
+        Assert.Equal(atlas.X0 * ratio, scaled.X0, 5);
+        Assert.Equal(atlas.Y0 * ratio, scaled.Y0, 5);
+        Assert.Equal(atlas.X1 * ratio, scaled.X1, 5);
+        Assert.Equal(atlas.Y1 * ratio, scaled.Y1, 5);
+
+        var originFromScaled = PillInk.Origin(PillMin, PillMax, scaled, Vector2.Zero);
+        var explicitDrawBox = new PillInk.GlyphBox(3f * ratio, -12f * ratio, 15f * ratio, -3f * ratio);
+        Assert.Equal(PillInk.Origin(PillMin, PillMax, explicitDrawBox, Vector2.Zero), originFromScaled);
+        Assert.True(PillInk.IsCentred(PillMin, PillMax, scaled, originFromScaled, Tol));
+    }
+
+    [Fact]
+    public void An_unscaled_atlas_box_moves_the_glyph_high_at_the_tablet_draw_scale()
+    {
+        // The bug the scale fixes: centring the atlas-size box (18px) while the glyph renders at
+        // 20px leaves the rendered ink centre HIGH (y smaller) by (ratio-1) * inkCentreY, and the
+        // origin is too LARGE in y for a high (negative ink centre) glyph. The scaled path must
+        // shift that origin back.
+        var atlas = new PillInk.GlyphBox(3f, -12f, 15f, -3f);
+        var ratio = PillInk.GlyphBox.Ratio(18f, 20f);
+        var unscaledOrigin = PillInk.Origin(PillMin, PillMax, atlas, Vector2.Zero);
+        var scaledOrigin = PillInk.Origin(PillMin, PillMax, atlas.Scaled(ratio), Vector2.Zero);
+
+        // The rendered ink is the scaled box drawn at the origin: its centre must be the pill centre.
+        var renderedCentreY = scaledOrigin.Y + atlas.Scaled(ratio).InkCentreY;
+        Assert.Equal((PillMin.Y + PillMax.Y) * 0.5f, renderedCentreY, 3);
+        // Unscaled centring put the rendered ink centre HIGH (smaller y) — the user's screenshot.
+        var buggyRenderedCentreY = unscaledOrigin.Y + atlas.Scaled(ratio).InkCentreY;
+        Assert.True(buggyRenderedCentreY < renderedCentreY,
+            "centring the atlas-size box draws the 20px glyph too high");
+        // Because the ink centre is NEGATIVE (above the baseline), scaling it moves the centre
+        // further up, so the origin must move DOWN (larger y) to pull the bigger glyph back.
+        Assert.True(scaledOrigin.Y > unscaledOrigin.Y,
+            "the scaled origin must sit lower to pull the bigger glyph back to centre");
+    }
+
+    [Theory]
+    [InlineData(18f, 18f, 1f)]
+    [InlineData(0f, 20f, 1f)]
+    [InlineData(float.NaN, 20f, 1f)]
+    public void A_ratio_is_one_for_an_unknown_or_degenerate_atlas_size(float atlasPx, float drawPx, float expected)
+    {
+        Assert.Equal(expected, PillInk.GlyphBox.Ratio(atlasPx, drawPx), 5);
+    }
 }

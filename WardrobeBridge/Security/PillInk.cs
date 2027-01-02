@@ -36,6 +36,21 @@ public static class PillInk
         public float InkHeight => Y1 - Y0;
         public float InkCentreX => (X0 + X1) * 0.5f;
         public float InkCentreY => (Y0 + Y1) * 0.5f;
+
+        /// <summary>
+        /// The SAME ink box at a draw scale: ImGui's <c>ImFontGlyph::X0/Y0/X1/Y1</c> are ATLAS
+        /// pixels (the font's baked <c>FontSize</c>), while the draw code renders glyphs at
+        /// <c>GetFontSize()</c> (that size times the window font scale). A ratio off 1 means the
+        /// box must be scaled before <see cref="Origin"/> computes an origin, or the ink centre is
+        /// the atlas-size centre while the glyph is drawn at the active size (it then sits off
+        /// centre by <c>(ratio - 1) * InkCentre</c>).</summary>
+        public GlyphBox Scaled(float ratio)
+            => new(X0 * ratio, Y0 * ratio, X1 * ratio, Y1 * ratio);
+
+        /// <summary>The draw-size ratio for an atlas built at <paramref name="atlasPx"/> drawn at
+        /// <paramref name="drawPx"/>; 1 when the atlas size is unknown (never divide by 0).</summary>
+        public static float Ratio(float atlasPx, float drawPx)
+            => atlasPx > 0f && float.IsFinite(atlasPx) && float.IsFinite(drawPx) ? drawPx / atlasPx : 1f;
     }
 
     /// <summary>

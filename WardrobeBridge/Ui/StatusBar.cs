@@ -810,12 +810,16 @@ internal sealed class StatusBar
             : TabletChrome.OutlineFor().Stroke;
 
     /// <summary>
-    /// The INK bounding box of a single symbol/glyph in the ACTIVE font (the tablet font is
-    /// pushed around the draw), for <see cref="PillInk"/> optical centring. Looks the codepoint
-    /// up with <c>ImFontPtr.FindGlyph</c> on <c>ImGui.GetFont()</c> and returns its X0/Y0/X1/Y1
-    /// (the visible ink rect, relative to the text origin). Returns false when the codepoint is
-    /// not a single BMP char, the lookup yields the fallback/missing glyph, or the box is empty —
-    /// the caller then keeps the old line-box centring (PillInk falls back the same way).
+    /// The INK bounding box of a single symbol/glyph as it is DRAWN in the tablet draw, for
+    /// <see cref="PillInk"/> optical centring. Looks the codepoint up with
+    /// <c>ImFontPtr.FindGlyph</c> on <c>ImGui.GetFont()</c>; the returned X0/Y0/X1/Y1 are ATLAS
+    /// pixels (the font's baked <c>FontSize</c> — the tablet atlas is built at 18px) and must be
+    /// scaled by <c>GetFontSize() / FontSize</c> (the window font scale TabletPanel applies, 20px
+    /// over the 18px atlas) to match the size the glyph is actually rendered at. Without that
+    /// scale the ink centre is the atlas-size centre while AddText draws the glyph ~11% larger,
+    /// so the glyph sits HIGH in its pill by <c>(scale-1) * inkCentreY</c>. Returns false when the
+    /// codepoint is not a single BMP char, the lookup yields the fallback/missing glyph, or the
+    /// box is empty — the caller then keeps the old line-box centring (PillInk falls back too).
     /// </summary>
     private static bool TryGlyphInk(string glyph, out PillInk.GlyphBox ink)
     {
@@ -826,10 +830,15 @@ internal sealed class StatusBar
         // unsafe block and read the ink rect through the ImFontGlyphPtr wrapper.
         unsafe
         {
-            ImFontGlyphPtr g = ImGui.GetFont().FindGlyph(glyph[0]);
+            var font = ImGui.GetFont();
+            ImFontGlyphPtr g = font.FindGlyph(glyph[0]);
             if (g.IsNull || g.Codepoint != (uint)glyph[0])
                 return false;
-            ink = new PillInk.GlyphBox(g.X0, g.Y0, g.X1, g.Y1);
+            // The glyph box is in ATLAS pixels (font->FontSize); the draw code scales it to the
+            // active draw size (GetFontSize(), i.e. font->FontSize * window font scale). Apply
+            // the same ratio here so the ink centre is in DRAW pixels.
+            var ratio = PillInk.GlyphBox.Ratio(font.FontSize, ImGui.GetFontSize());
+            ink = new PillInk.GlyphBox(g.X0, g.Y0, g.X1, g.Y1).Scaled(ratio);
             return ink.IsUsable;
         }
     }
