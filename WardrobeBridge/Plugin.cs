@@ -43,6 +43,8 @@ public sealed class Plugin : IDalamudPlugin
     private readonly Penumbra _penumbra;
     private readonly ModFolders _folders;
     private readonly Glamourer _glamourer;
+    private readonly CustomizePlus _customize;
+    private readonly SimpleHeels _heels;
     private readonly UiHost _ui;
     private readonly TabletPanel _tablet;
     private readonly ModMeta _meta;
@@ -84,12 +86,16 @@ public sealed class Plugin : IDalamudPlugin
         var meta = new ModMeta(_penumbra, Log);
         _meta = meta;
         _glamourer = new Glamourer(PluginInterface, Objects, Framework, Log);
+        // Outfit apply legs 2 and 3: Customize+ (2.2.1.3 IPC) and SimpleHeels (0.11.1.14 IPC;
+        // the per-model HeelsConfig is read from pluginConfigs/SimpleHeels.json).
+        _customize = new CustomizePlus(PluginInterface, Objects, Framework, Log);
+        _heels = new SimpleHeels(PluginInterface, Objects, Framework, Log);
         var jobTracker = new JobTracker(Objects, Framework);
         var modelCapture = new ModelCapture(Objects, Framework, Log, _penumbra, DataManager);
         // One item-option mapper shared by the desktop app's HTTP routes and the in-game
         // tablet/phone drawer (Ui/ModItemApply): both frontends then behave identically.
         var itemOptions = new ItemOptionService(_penumbra, meta, DataManager, Log);
-        _bridge = new HttpBridge(_configuration, _penumbra, _glamourer, jobTracker, modelCapture, meta, folders, Log, PluginInterface, DataManager, itemOptions);
+        _bridge = new HttpBridge(_configuration, _penumbra, _glamourer, jobTracker, modelCapture, meta, folders, Log, PluginInterface, DataManager, itemOptions, _customize, _heels);
         _bridge.Start();
 
         // Headless for now: no panels are registered. Future UI modules call _ui.Add(panel).
@@ -200,6 +206,8 @@ public sealed class Plugin : IDalamudPlugin
         Commands.RemoveHandler("/wardrobe");
         _bridge.Dispose();
         _penumbra.Dispose();
+        _customize.Dispose();
+        _heels.Dispose();
         _tablet.Messages.DisposeAtlas();
         _tablet.DisposeRadio();
         Messenger?.Dispose();

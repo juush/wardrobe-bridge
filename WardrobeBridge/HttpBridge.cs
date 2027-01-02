@@ -32,6 +32,10 @@ public sealed class HttpBridge : IDisposable
     private readonly IDataManager _dataManager;
     /// <summary>The shared item-option mapper both the desktop app routes and the phone drawer use.</summary>
     private readonly ItemOptionService _itemOptions;
+    /// <summary>The C+ and SimpleHeels legs of an outfit capture/apply (optional; null -> the
+    /// legacy 1-leg Glamourer apply and no extra capture data).</summary>
+    private readonly CustomizePlus? _customize;
+    private readonly SimpleHeels? _heels;
     private readonly TcpListener _listener;
     private readonly CancellationTokenSource _cts = new();
     private readonly string? _token;
@@ -61,7 +65,7 @@ public sealed class HttpBridge : IDisposable
     /// publish even when the fingerprint hasn't changed yet).</summary>
     private int _modsSnapshotBuilt;
 
-    public HttpBridge(Configuration config, Penumbra penumbra, Glamourer glamourer, JobTracker jobTracker, ModelCapture modelCapture, ModMeta meta, ModFolders folders, IPluginLog log, IDalamudPluginInterface pluginInterface, IDataManager dataManager, ItemOptionService? itemOptions = null)
+    public HttpBridge(Configuration config, Penumbra penumbra, Glamourer glamourer, JobTracker jobTracker, ModelCapture modelCapture, ModMeta meta, ModFolders folders, IPluginLog log, IDalamudPluginInterface pluginInterface, IDataManager dataManager, ItemOptionService? itemOptions = null, CustomizePlus? customize = null, SimpleHeels? heels = null)
     {
         _config = config;
         _pluginInterface = pluginInterface;
@@ -74,6 +78,8 @@ public sealed class HttpBridge : IDisposable
         _log = log;
         _dataManager = dataManager;
         _itemOptions = itemOptions ?? new ItemOptionService(penumbra, meta, dataManager, log);
+        _customize = customize;
+        _heels = heels;
         _listener = new TcpListener(IPAddress.Loopback, _config.Port);
         // Per-install API token: persisted in the plugin config folder (and mirrored to
         // <Penumbra config>/wardrobe_token.txt on start / config change so the app can read it).
@@ -304,6 +310,11 @@ public sealed class HttpBridge : IDisposable
         if (req.Method == "POST" && req.Path == "/glamourer/revert")
         {
             handler = HandleGlamourerRevertAsync;
+            return true;
+        }
+        if (req.Method == "POST" && req.Path == "/outfits/capture")
+        {
+            handler = HandleOutfitsCaptureAsync;
             return true;
         }
         return false;
@@ -859,9 +870,28 @@ public sealed class HttpBridge : IDisposable
     }
 
     /// <summary>
-    /// POST /glamourer/apply -> { state: JObject, lock?: bool } applies a captured Glamourer design
-    /// (raw state JSON, full character-state shape) to the local player. Thin executor: the app owns
-    /// outfits and decides what to send. Awaited (never blocks a pool thread on the framework hop).
+    /// POST /glamourer/apply -> { state: JObject, lock?: bool, outfit_id?: string, customize?:
+    /// object, heels?: string, clear_heels?: bool, clear_customize?: bool } is the outfit apply
+    /// pipeline, three legs in <see cref="OutfitExtras.ApplyOrder"/> order: Glamourer ->
+    /// Customize+ -> SimpleHeels. Each leg reports its own result under "legs"; the top-level
+    /// "ok" is true when every leg that ran succeeded.
+    ///
+    /// Leg 1 (Glamourer) requires "state" as before. Legs 2/3 get their payload from the
+    /// request's "customize"/"heels" keys when present, else from the stored outfit identified
+    /// by "outfit_id" (OutfitStore's optional v2 keys). Old outfits without those keys skip
+    /// those legs gracefully (ok:true, skipped:true, reason:"no_*_data").
+    ///
+    /// C+ leg: skipped when there is no shape / it is empty (no bones); applied via
+    /// SetTemporaryProfileOnCharacter; clear_customize (opt-in) deletes the temporary profile.
+    /// Heels leg: skipped when no heels data and clear_heels is false; applied via
+    /// SimpleHeels.RegisterPlayer (captured portable snapshot + injected HeelsConfig); the
+    /// config-file fallback reports state:"pending_restart" (SimpleHeels reads its file only at
+    /// startup); clear_heels (opt-in, default false) calls UnregisterPlayer instead.
+    ///
+    /// Response: { ok, available, error, legs: [ { leg, ok, skipped, error, state, reason } ],
+    ///   glamourer: { ok, available, error }, customize: {...}, heels: {...} }.
+    /// The top-level "error" is the first failed leg's error; "available" is Glamourer's.
+    /// Awaited (never blocks a pool thread on the framework hop).
     /// </summary>
     private async Task<HttpResponse> HandleGlamourerApplyAsync(HttpRequest req)
     {
@@ -873,10 +903,187 @@ public sealed class HttpBridge : IDisposable
             return new(400, new { error = "Expected { \"state\": { ... } }." });
 
         var lockState = json.Value<bool?>("lock") ?? false;
-        var (error, ok, available) = await _glamourer.ApplyStateAsync(state, lockState).ConfigureAwait(false);
-        if (!ok)
-            return new(200, new { ok = false, available, error });
-        return new(200, new { ok = true, available = true, error = (string?)null });
+        var clearHeels = json.Value<bool?>("clear_heels") ?? false;
+        var clearCustomize = json.Value<bool?>("clear_customize") ?? false;
+
+        // Extras: request payload wins over the stored outfit (outfit_id) for each leg.
+        System.Text.Json.JsonElement? reqCustomize = null;
+        string? reqHeels = null;
+        var hasReqCustomize = false;
+        var hasReqHeels = false;
+        if (json["customize"] is JToken czToken && czToken.Type != JTokenType.Null)
+        {
+            reqCustomize = OutfitExtras.ParseCustomize(czToken.ToString(Formatting.None));
+            hasReqCustomize = true;
+        }
+        if (json["heels"] is JToken hToken && hToken.Type != JTokenType.Null)
+        {
+            reqHeels = hToken.Type == JTokenType.String ? hToken.Value<string>() : hToken.ToString(Formatting.None);
+            hasReqHeels = true;
+        }
+        System.Text.Json.JsonElement? storedCustomize = null;
+        string? storedHeels = null;
+        var outfitId = json.Value<string>("outfit_id");
+        if (!string.IsNullOrWhiteSpace(outfitId) && (!hasReqCustomize || !hasReqHeels))
+        {
+            List<OutfitStore.Outfit> storedOutfits;
+            lock (_outfitsLock) storedOutfits = OutfitStore.Load(ConfigDir);
+            var stored = storedOutfits.FirstOrDefault(o => string.Equals(o.Id, outfitId, StringComparison.Ordinal));
+            if (stored is not null)
+            {
+                if (!hasReqCustomize) storedCustomize = stored.Customize;
+                if (!hasReqHeels) storedHeels = stored.Heels;
+            }
+        }
+        var customize = hasReqCustomize ? reqCustomize : storedCustomize;
+        var heelsJson = hasReqHeels ? reqHeels : storedHeels;
+
+        // Leg 1: Glamourer.
+        var (gError, gOk, gAvailable) = await _glamourer.ApplyStateAsync(state, lockState).ConfigureAwait(false);
+        var gLeg = new OutfitExtras.LegResult(gOk, gError);
+
+        // Leg 2: Customize+ (decide first, then apply; the decision encodes skip/validate/clear).
+        var cLeg = OutfitExtras.LegResult.Skip("no_customize_data");
+        if (clearCustomize)
+        {
+            if (_customize is null)
+                cLeg = OutfitExtras.LegResult.Fail("Customize+ is not available.");
+            else
+            {
+                var (ce, co, _) = await _customize.DeleteTemporaryAsync().ConfigureAwait(false);
+                cLeg = new OutfitExtras.LegResult(co, ce, co ? "clear" : null);
+            }
+        }
+        else
+        {
+            // Decide with pluginAvailable=true so the shape is validated and the shape checks
+            // run before touching IPC; the wrapper reports availability itself.
+            var decision = OutfitExtras.DecideCustomize(customize, pluginAvailable: true);
+            if (!decision.Skipped && decision.Ok && customize is { ValueKind: System.Text.Json.JsonValueKind.Object } czShape)
+            {
+                if (_customize is null)
+                    cLeg = OutfitExtras.LegResult.Fail("Customize+ is not available.");
+                else
+                {
+                    var flat = OutfitExtras.FlattenCustomize(czShape);
+                    if (flat is null)
+                        cLeg = OutfitExtras.LegResult.Fail("Customize shape could not be flattened.");
+                    else
+                    {
+                        var (ce, co, _) = await _customize.ApplyTemporaryAsync(flat.Value).ConfigureAwait(false);
+                        cLeg = new OutfitExtras.LegResult(co, ce, co ? "ipc" : null);
+                    }
+                }
+            }
+            else
+            {
+                cLeg = decision;
+            }
+        }
+        var customizeAvailable = _customize is not null;
+
+        // Leg 3: SimpleHeels. pluginAvailable=true here so the decision only encodes the path
+        // and validation; the wrapper reports availability itself (and the file fallback).
+        var hd = OutfitExtras.DecideHeels(heelsJson, clearHeels, pluginAvailable: true);
+        var heelsAvailable = _heels is not null;
+        var hLeg = hd.Ok
+            ? (hd.Path == OutfitExtras.HeelsPath.Skip
+                ? OutfitExtras.LegResult.Skip(hd.Reason)
+                : OutfitExtras.LegResult.Success())
+            : OutfitExtras.LegResult.Fail(hd.Error!);
+        if (hd.Ok && hd.Path != OutfitExtras.HeelsPath.Skip)
+        {
+            if (_heels is null)
+                hLeg = OutfitExtras.LegResult.Fail("SimpleHeels is not available.");
+            else if (hd.Path == OutfitExtras.HeelsPath.IpcUnregister)
+            {
+                var (he, ho) = await _heels.ClearAsync().ConfigureAwait(false);
+                hLeg = new OutfitExtras.LegResult(ho, he, ho ? "clear" : null);
+            }
+            else if (heelsJson is not null)
+            {
+                var (he, ho, heelsState) = await _heels.ApplyAsync(heelsJson).ConfigureAwait(false);
+                hLeg = new OutfitExtras.LegResult(ho, he, heelsState);
+            }
+        }
+
+        var legs = new (string Leg, OutfitExtras.LegResult R)[]
+        {
+            (OutfitExtras.ApplyOrder[0], gLeg),
+            (OutfitExtras.ApplyOrder[1], cLeg),
+            (OutfitExtras.ApplyOrder[2], hLeg),
+        };
+        var allOk = legs.All(l => l.R.Ok);
+        // A skipped heels leg with a reason but no error is an unavailable/skip: ok already true.
+        var firstError = legs.FirstOrDefault(l => !l.R.Ok).R.Error;
+        return new(200, new
+        {
+            ok = allOk,
+            available = gAvailable,
+            error = firstError,
+            legs = legs.Select(l => new
+            {
+                leg = l.Leg,
+                ok = l.R.Ok,
+                skipped = l.R.Skipped,
+                error = l.R.Error,
+                state = l.R.State,
+                reason = l.R.Skipped ? l.R.State : null,
+            }).ToArray(),
+            glamourer = new { ok = gLeg.Ok, available = gAvailable, error = gLeg.Error },
+            customize = new { ok = cLeg.Ok, skipped = cLeg.Skipped, available = customizeAvailable, error = cLeg.Error, state = cLeg.State },
+            heels = new { ok = hLeg.Ok, skipped = hLeg.Skipped, available = heelsAvailable, error = hLeg.Error, state = hLeg.State, pending_restart = hLeg.State == "pending_restart" },
+        });
+    }
+
+    /// <summary>
+    /// POST /outfits/capture -> captures the local player's full outfit state in one call:
+    /// { ok, available, character, state: JObject|null, customize: object|null, heels: string|null,
+    ///   errors: { glamourer?, customize?, heels? } }. Glamourer's state is the same shape
+    /// GET /glamourer/state returns; the C+ shape is the flattened IPC profile (null when no
+    /// active profile); heels is the portable subset + HeelsConfig JSON string (<see
+    /// cref="HeelsExtras"/>, null when SimpleHeels is absent or the character has no entry —
+    /// never creates one). Each leg's error is non-fatal: a capture succeeds with whatever
+    /// legs answered. The app attaches customize/heels to the outfit it saves via POST /outfits.
+    /// </summary>
+    private async Task<HttpResponse> HandleOutfitsCaptureAsync()
+    {
+        var errors = new Dictionary<string, string?>();
+        var (gAvailable, character, gError, state) = await _glamourer.CurrentStateAsync().ConfigureAwait(false);
+        if (gError is not null) errors["glamourer"] = gError;
+        System.Text.Json.JsonElement? customize = null;
+        if (_customize is not null)
+        {
+            var (cAvail, cError, profile) = await _customize.CurrentProfileAsync().ConfigureAwait(false);
+            if (cError is not null) errors["customize"] = cError;
+            if (profile is not null)
+            {
+                var flat = OutfitExtras.FlattenCustomize(profile.Value);
+                if (flat is not null && !OutfitExtras.IsEmptyCustomize(flat))
+                    customize = flat;
+            }
+            else if (!cAvail && !errors.ContainsKey("customize"))
+            {
+                errors["customize"] = "Customize+ is not available.";
+            }
+        }
+        string? heels = null;
+        if (_heels is not null)
+        {
+            var (hAvail, hError, subsetJson) = await _heels.CaptureAsync().ConfigureAwait(false);
+            if (hError is not null) errors["heels"] = hError;
+            heels = subsetJson;
+        }
+        return new(200, new
+        {
+            ok = state is not null,
+            available = gAvailable,
+            character,
+            state,
+            customize,
+            heels,
+            errors = errors is { Count: > 0 } ? errors : null,
+        });
     }
 
     /// <summary>POST /glamourer/revert -> reverts the local player's Glamourer state to the game's own gear.</summary>
