@@ -121,15 +121,16 @@ internal sealed class MessagesHeaderProvider : AppHeader.IAppHeaderProvider
             },
         };
 
-        // Pop out / pop in only while a conversation is actually open.
+        // Pop out / pop in only while a conversation is actually open. Phone shape spells the
+        // action out in words ("Pop out" / "Pop in"): the old caret glyphs read as noise and
+        // the word pill is what the user asked for (glyph pills are minimum-width anyway).
         if (selected is not null)
         {
             actions.Add(popped
                 ? new AppHeader.AppHeaderAction
                 {
                     Id = "pop-in",
-                    Glyph = iconsOnly ? "v" : "",
-                    Label = iconsOnly ? null : "Pop in",
+                    Label = "Pop in",
                     Kind = AppHeader.ActionKind.Toggle,
                     Order = 30,
                     Tone = AppHeader.ActionTone.Emphasised,
@@ -139,8 +140,7 @@ internal sealed class MessagesHeaderProvider : AppHeader.IAppHeaderProvider
                 : new AppHeader.AppHeaderAction
                 {
                     Id = "pop-out",
-                    Glyph = iconsOnly ? "^" : "",
-                    Label = iconsOnly ? null : "Pop out",
+                    Label = "Pop out",
                     Kind = AppHeader.ActionKind.Toggle,
                     Order = 30,
                     Tooltip = "Open the chat in its own window",
@@ -169,22 +169,25 @@ internal sealed class MessagesHeaderProvider : AppHeader.IAppHeaderProvider
                     if (isCancel && syncState == SyncPairs.PairState.Requested)
                         label = SyncPrompt.RequestedLabel(_callbacks.SyncSecondsLeft?.Invoke(selected!));
                     // Phone shape (IconsOnly): words don't fit — compact glyphs, tooltips keep
-                    // the meaning. Request ⇄, waiting ⏳, Approve ✓, Deny ✕, paired menu ◐.
+                    // the meaning. Only codepoints the atlas actually merges are safe as glyphs
+                    // (Dingbats ✓/✕); ⇄/⏳/◐ fall outside 2600-27BF/2B00-2BFF and render as the
+                    // missing-glyph "?" box, so those pills spell their word out instead.
+                    // Request ✓, Deny ✕, everything else ("Sync", "Requested Ns") the word.
                     var glyph = iconsOnly
                         ? id switch
                         {
-                            SyncPrompt.IdSync => syncState == SyncPairs.PairState.Paired ? "◐" : "⇄",
-                            SyncPrompt.IdCancel => "⏳",
                             SyncPrompt.IdApprove => "✓",
                             SyncPrompt.IdDeny => "✕",
-                            _ => label,
+                            _ => "",
                         }
                         : "";
                     actions.Add(new AppHeader.AppHeaderAction
                     {
                         Id = "sync-" + id,
                         Glyph = glyph,
-                        Label = iconsOnly ? null : label,
+                        // Word label only when there is no glyph to draw (icon-less pills spell
+                        // their word; glyph pills are icon-only with the tooltip carrying it).
+                        Label = glyph.Length > 0 ? null : label,
                         Kind = destructive ? AppHeader.ActionKind.Primary : AppHeader.ActionKind.Toggle,
                         Order = 40 + i,
                         Enabled = true,
@@ -212,14 +215,17 @@ internal sealed class MessagesHeaderProvider : AppHeader.IAppHeaderProvider
             {
                 var (id, label) = txPills[i];
                 var destructive = id != SyncPrompt.IdTxAccept;
+                // Same atlas rule as the sync pills: only ✓/✕ are safe glyph codepoints;
+                // a transfer pill the atlas cannot draw spells its word ("Cancel transfer").
                 var glyph = iconsOnly
-                    ? id switch { SyncPrompt.IdTxAccept => "✓", SyncPrompt.IdTxDecline => "✕", _ => "⏹" }
+                    ? id switch { SyncPrompt.IdTxAccept => "✓", SyncPrompt.IdTxDecline => "✕", _ => "" }
                     : "";
                 actions.Add(new AppHeader.AppHeaderAction
                 {
                     Id = "tx-" + id,
                     Glyph = glyph,
-                    Label = iconsOnly ? null : label,
+                    // Word label only when there is no glyph to draw (same atlas rule).
+                    Label = glyph.Length > 0 ? null : label,
                     Kind = destructive ? AppHeader.ActionKind.Primary : AppHeader.ActionKind.Toggle,
                     Order = 50 + i,
                     Enabled = true,

@@ -82,21 +82,21 @@ public class MessagesHeaderProviderTests
     }
 
     [Fact]
-    public void Phone_shape_turns_the_pop_out_toggle_into_a_caret_glyph_only()
+    public void Phone_shape_spells_the_pop_toggles_out_in_words()
     {
-        // User directive: in phone mode pop out is a "^" icon-only pill (the tooltip keeps the
-        // words); pop in is the inverse caret "v". No word label -> the pill is minimum width.
+        // User directive: in phone mode pop out/pop in say what they do ("Pop out"/"Pop in")
+        // instead of caret glyphs that read as noise; tooltips keep the fuller sentence.
         var p = Provider();
         var popOut = Actions(p, State(peer: "alice", popped: false, iconsOnly: true)).Single(a => a.Id == "pop-out");
-        Assert.Equal("^", popOut.Glyph);
-        Assert.Null(popOut.Label);
-        Assert.Equal("^", popOut.Text);
+        Assert.Equal("", popOut.Glyph);
+        Assert.Equal("Pop out", popOut.Label);
+        Assert.Equal("Pop out", popOut.Text);
         Assert.Equal("Open the chat in its own window", popOut.Tooltip);
 
         var popIn = Actions(p, State(peer: "alice", popped: true, iconsOnly: true)).Single(a => a.Id == "pop-in");
-        Assert.Equal("v", popIn.Glyph);
-        Assert.Null(popIn.Label);
-        Assert.Equal("v", popIn.Text);
+        Assert.Equal("", popIn.Glyph);
+        Assert.Equal("Pop in", popIn.Label);
+        Assert.Equal("Pop in", popIn.Text);
         Assert.Equal(AppHeader.ActionTone.Emphasised, popIn.Tone);
         Assert.Equal("Bring the chat back into the tablet", popIn.Tooltip);
     }
@@ -104,7 +104,7 @@ public class MessagesHeaderProviderTests
     [Fact]
     public void The_compact_hint_never_changes_the_back_or_plus_pills()
     {
-        // Only the pop-out toggle gets the caret treatment; back and "+" are already glyph-only
+        // Pop out/pop in render the same words in both shapes now; back and "+" are glyph-only
         // and stay byte-identical between shapes.
         var p = Provider();
         var tablet = Actions(p, State(peer: "alice", iconsOnly: false));
@@ -149,13 +149,14 @@ public class MessagesHeaderProviderTests
 
     private static (string pill, bool approve)? _fired;
 
-    private static MessagesHeaderProvider SyncProvider(Func<string, SyncPairs.PairState> state)
+    private static MessagesHeaderProvider SyncProvider(Func<string, SyncPairs.PairState> state, TransferState.State tx = TransferState.State.Idle)
     {
         _fired = null;
         return new MessagesHeaderProvider(new MessagesHeaderProvider.Callbacks
         {
             SyncState = state,
             SyncPill = (pill, approve) => _fired = (pill, approve),
+            TransferState = _ => tx,
         });
     }
 
@@ -209,8 +210,11 @@ public class MessagesHeaderProviderTests
     }
 
     [Fact]
-    public void Phone_shape_compacts_sync_pills_to_glyphs()
+    public void Phone_shape_keeps_only_atlas_safe_glyphs_and_spells_the_rest()
     {
+        // Phone mode renders Approve/Deny as the Dingbats-range glyphs ✓/✕ (the merged faces
+        // carry them). ⇄/⏳/◐ fall OUTSIDE the merged ranges (2600-27BF/2B00-2BFF) and drew as
+        // the missing-glyph "?" box, so every other pill spells its word ("Sync", "Requested").
         var incoming = SyncProvider(_ => SyncPairs.PairState.Incoming)
             .GetActionList(State(peer: "alice", iconsOnly: true))!
             .Where(a => a.Id.StartsWith("sync-")).ToArray();
@@ -220,10 +224,32 @@ public class MessagesHeaderProviderTests
 
         var none = SyncProvider(_ => SyncPairs.PairState.None)
             .GetActionList(State(peer: "alice", iconsOnly: true))!.Single(a => a.Id == "sync-" + SyncPrompt.IdSync);
-        Assert.Equal("⇄", none.Glyph);
+        Assert.Equal("", none.Glyph);
+        Assert.Equal("Sync", none.Label);
 
         var paired = SyncProvider(_ => SyncPairs.PairState.Paired)
             .GetActionList(State(peer: "alice", iconsOnly: true))!.Single(a => a.Id == "sync-" + SyncPrompt.IdSync);
-        Assert.Equal("◐", paired.Glyph);
+        Assert.Equal("", paired.Glyph);
+        Assert.Equal("Sync", paired.Label);
+
+        var waiting = SyncProvider(_ => SyncPairs.PairState.Requested)
+            .GetActionList(State(peer: "alice", iconsOnly: true))!.Single(a => a.Id == "sync-" + SyncPrompt.IdCancel);
+        Assert.Equal("", waiting.Glyph);
+        Assert.Equal("Requested", waiting.Label);
+    }
+
+    [Fact]
+    public void Phone_shape_transfer_pills_keep_only_atlas_safe_glyphs()
+    {
+        var accept = SyncProvider(_ => SyncPairs.PairState.None, tx: TransferState.State.OfferedIn)
+            .GetActionList(State(peer: "alice", iconsOnly: true))!
+            .Where(a => a.Id.StartsWith("tx-")).ToArray();
+        Assert.Equal("✓", accept[0].Glyph);
+        Assert.Equal("✕", accept[1].Glyph);
+
+        var cancel = SyncProvider(_ => SyncPairs.PairState.None, tx: TransferState.State.Transferring)
+            .GetActionList(State(peer: "alice", iconsOnly: true))!.Single(a => a.Id == "tx-" + SyncPrompt.IdTxCancel);
+        Assert.Equal("", cancel.Glyph);
+        Assert.Equal("Cancel transfer", cancel.Label);
     }
 }
