@@ -192,6 +192,9 @@ public sealed class TabletPanel : IUiPanel
             SendMod = () => _messages.ToggleSendModPicker(),
             PopOut = () => { if (_messages.SelectedPeer is { } p) PopOut(p); },
             PopIn = () => { if (_messages.SelectedPeer is { } p) PopIn(p); },
+            // The app-specific settings cog: toggles the dropdown that slides down from the
+            // top of the Messages area (Security/MessagesSettingsMenu).
+            Settings = () => _messages.ToggleSettingsMenu(),
             // Sync pills (pair-state affordance): the pill click routes the consent action
             // through the inbox and the messenger's encoded path. Approve=true is implicit in
             // the pill id (the provider passes it as the decision bit).
@@ -929,6 +932,7 @@ public sealed class TabletPanel : IUiPanel
                         SelectedPeer = selectedPeer,
                         PoppedOut = selectedPeer is not null && _popout.Shows(selectedPeer),
                         CanMessage = _messenger is not null && _config.MessagingEnabled,
+                        SettingsOpen = _messages.SettingsMenuOpen,
                     };
                     _messagesHeader.Current = messageState;
                     StatusBar.AppHeaderState = messageState;
@@ -1096,6 +1100,7 @@ public sealed class TabletPanel : IUiPanel
             return;
         _closingApp = true;
         _appOpenT = 1f;
+        _messages.CloseSettingsMenu();
         CloseDrawer();
     }
 
@@ -1869,15 +1874,6 @@ public sealed class TabletPanel : IUiPanel
             _popout.CloseAll();
     }
 
-    /// <summary>The Settings "New-message popups" switch changed: only persists the flag; the
-    /// inbound handler in Plugin reads it live per message, so toggling it needs no teardown and
-    /// a muting never leaves a queued popup that a later re-enable could dump.</summary>
-    private void SetMessengerPopupsEnabled(bool enabled)
-    {
-        _config.MessengerPopupsEnabled = enabled;
-        _config.Save(Plugin.PluginInterface);
-    }
-
     /// <summary>The Settings "Radio" switch changed: hide/show the tile and stop an active
     /// stream when the feature goes off. Saves through the standard config save.</summary>
     private void SetRadioEnabled(bool enabled)
@@ -2294,31 +2290,10 @@ public sealed class TabletPanel : IUiPanel
             SetMessagingEnabled(!_config.MessagingEnabled);
         y += msgCardH + 26f * scale;
 
-        // New-message popups switch: silences only the popup that an inbound DM opens (the
-        // sidebar row / popped-out chat, gated in Plugin's Messenger.Inbound handler through
-        // Security.MessengerPopups); Messenger itself keeps working and the unread badge stays.
-        var popRowH = 56f * scale;
-        var popCardH = popRowH + 8f * scale;
-        dl.AddRectFilled(new Vector2(x, y), new Vector2(x + w, y + popCardH), TabletChrome.GuiColor(TabletChrome.Surface), 16f * scale);
-        ImGui.SetCursorScreenPos(new Vector2(x + 8f * scale, y + 4f * scale));
-        var popHit = ImGui.InvisibleButton("##settings-messenger-popups", new Vector2(w - 16f * scale, popRowH));
-        if (ImGui.IsItemHovered())
-            dl.AddRectFilled(new Vector2(x + 8f * scale, y + 4f * scale), new Vector2(x + w - 8f * scale, y + 4f * scale + popRowH), TabletChrome.GuiColor(TabletChrome.RowHover), 12f * scale);
-        dl.AddText(new Vector2(x + 24f * scale, y + 4f * scale + 10f * scale), TabletChrome.GuiColor(TabletChrome.Text), "New-message popups");
-        var popSub = _config.MessengerPopupsEnabled
-            ? "On — a new message pops out or shows a row"
-            : "Off — messages still land, unread count only";
-        var popSubMaxW = w - 24f * scale - 44f * scale;
-        while (popSub.Length > 4 && ImGui.CalcTextSize(popSub).X > popSubMaxW)
-            popSub = popSub[..^4] + "...";
-        dl.AddText(new Vector2(x + 24f * scale, y + 4f * scale + 32f * scale), TabletChrome.GuiColor(TabletChrome.Muted), popSub);
-        var popLh = ImGui.GetTextLineHeight();
-        ImGui.SetCursorScreenPos(new Vector2(x + w - 92f * scale, y + 4f * scale + (popRowH - popLh) * 0.5f));
-        if (TabletChrome.Toggle("##settings-messenger-popups-toggle", _config.MessengerPopupsEnabled))
-            SetMessengerPopupsEnabled(!_config.MessengerPopupsEnabled);
-        if (popHit)
-            SetMessengerPopupsEnabled(!_config.MessengerPopupsEnabled);
-        y += popCardH + 26f * scale;
+        // The "New-message popups" switch moved OUT of the global Settings screen: it is now a
+        // row in the Whisper app's own settings dropdown (tap the ⚙ cog in the status bar while
+        // the app is open — Security/MessagesSettingsMenu, drawn by MessagesScreen). This screen
+        // keeps only the master "Whisper" kill switch above (Configuration.MessagingEnabled).
 
         // --- Section: Radio (own card in Features, mirroring the Messaging row) ---
         // The master switch for the Radio feature: off hides the Overture tile, closes an open

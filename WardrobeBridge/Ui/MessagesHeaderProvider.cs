@@ -28,6 +28,9 @@ internal sealed class MessagesHeaderProvider : AppHeader.IAppHeaderProvider
         public bool PoppedOut { get; init; }
         /// <summary>True when the messenger is available (a "+" that can do nothing is disabled).</summary>
         public bool CanMessage { get; init; } = true;
+        /// <summary>True while the app's settings dropdown (Security/MessagesSettingsMenu) is
+        /// open: the cog pill draws emphasised (the active toggle treatment).</summary>
+        public bool SettingsOpen { get; init; }
     }
 
     /// <summary>The tablet's callbacks for the pilot actions (wired once at construction).</summary>
@@ -60,6 +63,9 @@ internal sealed class MessagesHeaderProvider : AppHeader.IAppHeaderProvider
         public Func<string, int?>? TransferSecondsLeft { get; init; }
         /// <summary>A transfer pill click (approve bit is true only for Accept).</summary>
         public Action<string, bool>? TransferPill { get; init; }
+        /// <summary>The cog pill (Security/MessagesSettingsMenu): toggle the app's settings
+        /// dropdown (slides down from the top of the app area).</summary>
+        public Action? Settings { get; init; }
     }
 
     private readonly Callbacks _callbacks;
@@ -123,6 +129,25 @@ internal sealed class MessagesHeaderProvider : AppHeader.IAppHeaderProvider
                 Invoked = _callbacks.NewMessage,
             },
         };
+
+        // The app-specific SETTINGS cog (Security/MessagesSettingsMenu): one more header action
+        // in the same strip — the atlas-safe gear the notifications panel's settings cog uses
+        // (U+2699). It toggles the dropdown that slides down from the top of the app area and
+        // hosts the Messages-only settings (the new-message popups switch); the master Whisper
+        // kill switch stays in the global Settings screen. Emphasised while the dropdown is open.
+        if (_callbacks.Settings is not null)
+        {
+            actions.Add(new AppHeader.AppHeaderAction
+            {
+                Id = MessagesSettingsMenu.ActionId,
+                Glyph = MessagesSettingsMenu.Glyph,
+                Kind = AppHeader.ActionKind.Options,
+                Order = MessagesSettingsMenu.Order,
+                Tone = st.SettingsOpen ? AppHeader.ActionTone.Emphasised : AppHeader.ActionTone.Normal,
+                Tooltip = MessagesSettingsMenu.Tooltip,
+                Invoked = _callbacks.Settings,
+            });
+        }
 
         // Pop out / pop in only while a conversation is actually open. Phone shape spells the
         // action out in words ("Pop out" / "Pop in"): the old caret glyphs read as noise and

@@ -145,6 +145,52 @@ public class MessagesHeaderProviderTests
         Assert.Equal("messages", Provider().AppId);
     }
 
+    // ---- the app-specific settings cog (Security/MessagesSettingsMenu) ---------------------
+
+    [Fact]
+    public void The_settings_cog_is_one_more_header_action_when_the_settings_callback_is_wired()
+    {
+        var clicked = 0;
+        var p = new MessagesHeaderProvider(new MessagesHeaderProvider.Callbacks
+        {
+            NewMessage = null, Settings = () => clicked++,
+        });
+        var actions = AppHeader.Resolve(p.GetActionList(State(peer: null)));
+        var cog = Assert.Single(actions, a => a.Id == MessagesSettingsMenu.ActionId);
+        Assert.Equal("\u2699", cog.Glyph);
+        Assert.Equal("Messages settings", cog.Tooltip);
+        Assert.Equal(AppHeader.ActionKind.Options, cog.Kind);
+        Assert.Equal(AppHeader.ActionTone.Normal, cog.Tone);
+        // Right of the name pill, right after "+".
+        Assert.False(AppHeader.IsLeftSide(cog.Id));
+        Assert.Equal(new[] { AppHeader.BackId, "new-message", MessagesSettingsMenu.ActionId }, actions.Select(a => a.Id));
+        cog.Invoked!.Invoke();
+        Assert.Equal(1, clicked);
+    }
+
+    [Fact]
+    public void The_settings_cog_is_emphasised_while_its_dropdown_is_open()
+    {
+        var p = new MessagesHeaderProvider(new MessagesHeaderProvider.Callbacks { Settings = () => { } });
+        var s = new AppHeader.IAppHeaderState
+        {
+            AppId = MessagingGate.AppId,
+            State = new MessagesHeaderProvider.State { SelectedPeer = "alice", SettingsOpen = true },
+        };
+        var cog = AppHeader.Resolve(p.GetActionList(s)).Single(a => a.Id == MessagesSettingsMenu.ActionId);
+        Assert.Equal(AppHeader.ActionTone.Emphasised, cog.Tone);
+        Assert.Equal("\u2699", cog.Text);
+    }
+
+    [Fact]
+    public void Without_the_settings_callback_no_cog_is_offered()
+    {
+        // The existing tests construct the provider without a Settings callback — the strip is
+        // unchanged for them (the cog never appears without the tablet wiring it).
+        var p = Provider();
+        Assert.DoesNotContain(Actions(p, State(peer: "alice")), a => a.Id == MessagesSettingsMenu.ActionId);
+    }
+
     // ---- sync pills (the pair-state affordance in the header strip) ---------------------
 
     private static (string pill, bool approve)? _fired;

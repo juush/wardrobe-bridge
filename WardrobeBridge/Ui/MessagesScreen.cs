@@ -54,6 +54,7 @@ internal sealed class MessagesScreen
         {
             _friendPickerJustOpened = true;
             _showSendMod = false;
+            _settingsOpen = false;
         }
     }
 
@@ -67,8 +68,29 @@ internal sealed class MessagesScreen
         {
             _showNewChat = false;
             _showSendMod = false;
+            _settingsOpen = false;
         }
     }
+
+    /// <summary>True while the app's settings dropdown is open (the header cog draws emphasised
+    /// and the TabletPanel passes it into the header state).</summary>
+    public bool SettingsMenuOpen => _settingsOpen;
+
+    /// <summary>The header cog pill's action: toggles the app-specific settings dropdown. The
+    /// other Messages overlays close (one overlay at a time).</summary>
+    public void ToggleSettingsMenu()
+    {
+        _settingsOpen = !_settingsOpen;
+        if (_settingsOpen)
+        {
+            _showNewChat = false;
+            _showSendMod = false;
+            _syncMenuOpen = false;
+        }
+    }
+
+    /// <summary>Closes the settings dropdown (the app is closing / the screen is leaving).</summary>
+    public void CloseSettingsMenu() => _settingsOpen = false;
 
     /// <summary>
     /// The Messages app's IN-APP back (the status bar's "&lt;" header action): closes the open
@@ -126,6 +148,7 @@ internal sealed class MessagesScreen
         _showNewChat = false;
         _syncMenuOpen = false;
         _emojiPickerOpen = false;
+        _settingsOpen = false;
         return was;
     }
 
@@ -159,6 +182,16 @@ internal sealed class MessagesScreen
     /// <summary>The per-peer sync menu (block animations/sounds/everything, unpair) — open
     /// only while a PAIRED conversation is on screen and its header "Sync" pill was clicked.</summary>
     private bool _syncMenuOpen;
+    /// <summary>The app-specific SETTINGS dropdown (Security/MessagesSettingsMenu): toggled by
+    /// the cog header action (MessagesHeaderProvider), slides down from the top of the app area
+    /// over the Messages content, dismissed by an outside left click or a right click. Hosts
+    /// the Messages-only settings (the new-message popups switch) that used to live in the
+    /// global Settings screen.</summary>
+    private bool _settingsOpen;
+    /// <summary>Slide progress of the settings dropdown, 0 (hidden above the app area) to 1
+    /// (at rest at the top of the app area). Stepped through ReducedMotionPolicy.Step so
+    /// reduced motion snaps.</summary>
+    private float _settingsT;
     /// <summary>Row ✕ buttons whose left-click PRESS was seen (pressed this frame or still
     /// held). The close fires on RELEASE inside the ✕; geometry-resolved clicks have no ImGui
     /// item to own state, so this set is the press memory. Keyed by the per-row ID.</summary>
@@ -353,6 +386,20 @@ internal sealed class MessagesScreen
 
     public void Draw(Vector2 contentPos, Vector2 contentSize, float scale)
     {
+        DrawContent(contentPos, contentSize, scale);
+        // The app-specific settings dropdown (Security/MessagesSettingsMenu) draws LAST — its own
+        // child host paints over the conversation list / chat, the same overlay discipline the
+        // friend picker and sync menu use. Anchored to the app-window CARD rect (the padded
+        // content rect is AppPadding inside it) so it hangs from the top of the app area.
+        var cardPadX = TabletChrome.AppPaddingX(scale);
+        var cardPadY = TabletChrome.AppPaddingY(scale);
+        var cardPos = contentPos - new Vector2(cardPadX, cardPadY);
+        var cardSize = contentSize + new Vector2(cardPadX * 2f, cardPadY * 2f);
+        DrawSettingsMenu(cardPos, cardSize, scale);
+    }
+
+    private void DrawContent(Vector2 contentPos, Vector2 contentSize, float scale)
+    {
         _previewScale = scale;
         PumpGifDecodes();
         // Keep the friend cache warm while the Messages screen is open: Get() refreshes at most
@@ -486,6 +533,137 @@ internal sealed class MessagesScreen
         }
         DrawChatBubble(chatPos, chatSize, scale, _peer, _rootY);
         DrawImagePreview();
+    }
+
+    /// <summary>
+    /// The Messages app's SETTINGS dropdown (Security/MessagesSettingsMenu): toggled by the
+    /// header cog action, slides down from the top of the app area over the Messages content
+    /// (ease-out, ~140ms; reduced motion snaps through ReducedMotionPolicy.Step). Its own
+    /// transparent child host created after the list/chat children so it paints over them and
+    /// owns the mouse (the friend picker / sync menu's overlay discipline). Rows: one per
+    /// app-specific setting (the New-message popups switch, <c>Configuration.MessengerPopupsEnabled</c>);
+    /// the master "Whisper" kill switch stays in the global Settings screen. Dismissed by an
+    /// outside left click or a right click; a click on a status-bar header pill is the bar's
+    /// own (the cog toggles the dropdown, the other pills keep their actions).
+    /// </summary>
+    private void DrawSettingsMenu(Vector2 cardPos, Vector2 cardSize, float scale)
+    {
+        var cardMin = cardPos;
+        var cardMax = cardPos + cardSize;
+        var dt = Math.Clamp(ImGui.GetIO().DeltaTime, 0f, 0.1f);
+        _settingsT = ReducedMotionPolicy.Step(_settingsT, _settingsOpen ? 1f : 0f, dt,
+            MessagesSettingsMenu.SlideSeconds, ReducedMotionPolicy.Enabled);
+        if (_settingsT <= 0.001f && !_settingsOpen)
+            return;
+
+        var rows = MessagesSettingsMenu.Rows(_config.MessengerPopupsEnabled);
+        var layout = MessagesSettingsMenu.Layout(cardMin, cardMax, scale, rows.Count);
+        var offsetY = MessagesSettingsMenu.SlideOffset(layout.Min.Y, layout.Max.Y - layout.Min.Y, _settingsT);
+        var panel = MessagesSettingsMenu.Slide(layout.Panel, offsetY);
+        var slidRows = new Rect[layout.Rows.Count];
+        for (var i = 0; i < slidRows.Length; i++)
+            slidRows[i] = new Rect(layout.Rows[i].Min + new Vector2(0f, offsetY), layout.Rows[i].Max + new Vector2(0f, offsetY));
+
+        // Dismissal: outside left click, or a right click anywhere (the overlay family's rule).
+        // A header pill click is the bar's own — the cog's action toggles the state, so it is
+        // never treated as an outside click here.
+        var mouse = ImGui.GetMousePos();
+        var inside = MessagesSettingsMenu.Inside(mouse, panel);
+        if (MessagesSettingsMenu.Dismisses(inside, StatusBar.IsOnHeaderAction(mouse),
+                ImGui.IsMouseClicked(ImGuiMouseButton.Left), ImGui.IsMouseClicked(ImGuiMouseButton.Right)))
+        {
+            _settingsOpen = false;
+        }
+
+        var pad = MessagesSettingsMenu.Pad * scale;
+        var hostMargin = 2f * scale;
+        var hostMin = panel.Min - new Vector2(hostMargin);
+        var hostMax = panel.Max + new Vector2(hostMargin);
+        var hostFlags = ImGuiWindowFlags.NoBackground | ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse
+            | ImGuiWindowFlags.NoNav | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoSavedSettings;
+        var (baseColors, baseVars) = TabletChrome.StyleDepth();
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, Vector2.Zero);
+        var hostBegan = false;
+        try
+        {
+            ImGui.SetCursorScreenPos(hostMin);
+            hostBegan = true;
+            ImGui.BeginChild("##msgs-settings-host", hostMax - hostMin, false, hostFlags);
+            var dl = ImGui.GetWindowDrawList();
+
+            // Panel glass: the outlined-solid recipe the friend picker uses (opaque Surface,
+            // soft + full themed stroke) — no raw colours, theme tokens only.
+            var outline = TabletChrome.OutlineFor();
+            dl.AddRectFilled(panel.Min, panel.Max, TabletChrome.GuiColor(TabletChrome.Surface), 10f * scale);
+            dl.AddRect(panel.Min, panel.Max, TabletChrome.GuiColor(TabletChrome.WithAlpha(outline.Stroke, 0.40f)), 10f * scale, ImDrawFlags.RoundCornersAll, 3f * scale);
+            dl.AddRect(panel.Min, panel.Max, TabletChrome.GuiColor(outline.Stroke), 10f * scale, ImDrawFlags.RoundCornersAll, 1.5f * scale);
+
+            // Title line.
+            var lineH = ImGui.GetTextLineHeight();
+            dl.AddText(new Vector2(panel.Min.X + pad, panel.Min.Y + pad),
+                TabletChrome.GuiColor(TabletChrome.Muted), MessagesSettingsMenu.Title);
+
+            // Rows: label + muted subtitle on the left, the shared toggle on the right. The
+            // full row is one hit target (the whole row flips the switch, like the global
+            // Settings rows did); the toggle is submitted after it so it owns its own click.
+            for (var i = 0; i < rows.Count && i < slidRows.Length; i++)
+            {
+                var r = rows[i];
+                var row = slidRows[i];
+                ImGui.SetCursorScreenPos(row.Min);
+                var rowHit = ImGui.InvisibleButton("##msgs-settings-row-" + r.Id, new Vector2(row.Width, row.Height));
+                var hovered = ImGui.IsItemHovered();
+                if (hovered)
+                    dl.AddRectFilled(row.Min, row.Max, TabletChrome.GuiColor(TabletChrome.RowHover), 8f * scale);
+
+                // The shared toggle at its default (unscaled) size — the same call the global
+                // Settings rows make; its knob/track read as the house switch family.
+                const float toggleH = 24f;
+                const float toggleW = toggleH * 1.75f;
+                var textMaxW = row.Width - 16f * scale - toggleW - 10f * scale;
+                var label = FitText(r.Label, textMaxW);
+                var sub = FitText(r.Subtitle, textMaxW);
+                dl.AddText(new Vector2(row.Min.X + 8f * scale, row.Min.Y + 6f * scale),
+                    TabletChrome.GuiColor(TabletChrome.Text), label);
+                dl.AddText(new Vector2(row.Min.X + 8f * scale, row.Min.Y + row.Height - lineH - 6f * scale),
+                    TabletChrome.GuiColor(TabletChrome.Muted), sub);
+
+                ImGui.SetCursorScreenPos(new Vector2(row.Max.X - 10f * scale - toggleW, row.Min.Y + (row.Height - toggleH) * 0.5f));
+                var toggleClicked = TabletChrome.Toggle("##msgs-settings-toggle-" + r.Id, r.Value);
+                if (toggleClicked || rowHit)
+                    FlipSettingRow(r.Id);
+            }
+        }
+        finally
+        {
+            if (hostBegan)
+                ImGui.EndChild();
+            ImGui.PopStyleVar();
+        }
+        TabletChrome.RestoreStyleDepth(baseColors, baseVars, "MessagesScreen.SettingsMenu");
+    }
+
+    /// <summary>Ellipsises <paramref name="text"/> to fit <paramref name="maxWidth"/> (the same
+    /// tail-truncation the Settings rows use at the phone width).</summary>
+    private static string FitText(string text, float maxWidth)
+    {
+        if (maxWidth <= 0f || ImGui.CalcTextSize(text).X <= maxWidth)
+            return text;
+        while (text.Length > 4 && ImGui.CalcTextSize(text).X > maxWidth)
+            text = text[..^4] + "...";
+        return text;
+    }
+
+    /// <summary>Flips one of the dropdown's settings rows. The new-message popups switch is
+    /// <c>Configuration.MessengerPopupsEnabled</c>; the inbound handler in Plugin reads it live
+    /// per message, so the flip only persists (no teardown, nothing queued to dump).</summary>
+    private void FlipSettingRow(string rowId)
+    {
+        if (rowId == MessagesSettingsMenu.PopupsRowId)
+        {
+            _config.MessengerPopupsEnabled = !_config.MessengerPopupsEnabled;
+            _config.Save(Plugin.PluginInterface);
+        }
     }
 
     /// <summary>Screen Y the speech-bubble edge should root at: the selected row's current
@@ -828,6 +1006,7 @@ internal sealed class MessagesScreen
             _sendModResultOk = false;
             _showNewChat = false;
             _syncMenuOpen = false;
+            _settingsOpen = false;
         }
     }
 
