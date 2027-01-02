@@ -1,7 +1,7 @@
 <Project Sdk="Dalamud.NET.Sdk/15.0.0">
 
   <PropertyGroup>
-    <Version>0.1.61</Version>
+    <Version>0.1.62</Version>
     <!-- Display name is "Wardrobe Atelier" (see WardrobeBridge.json), but AssemblyName,
          RootNamespace and the config folder MUST stay "WardrobeBridge": renaming them breaks the
          plugin config dir (pluginConfigs/WardrobeBridge), the update channel, and the
