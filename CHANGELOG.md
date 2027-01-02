@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Tablet
+- **Outfits captured in game now keep their Customize+ bone data** — before, the capture quietly dropped the bone edits and a saved outfit's Customize+ & Heels tab always read "saved without data"; capturing an outfit again now stores the profile, and nothing else changed for users.
+
 ### Whisper
 - **The messaging app is now called Whisper** — same app, same features, same history; only the name has changed.
 
