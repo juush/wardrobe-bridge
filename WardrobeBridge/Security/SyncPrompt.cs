@@ -34,7 +34,12 @@ public static class SyncPrompt
     /// conversation list (no peer open) there is no sync affordance. Every peer state shows
     /// one — including Requested, whose Cancel pill is the visible waiting indicator and the
     /// way to withdraw.</summary>
-    public static bool ShowPrompt(SyncPairs.PairState state) => true;
+    /// <summary>Whether the per-peer sync pills render at all (Requests/Approve/Deny/paired
+    /// menu). FALSE for now (user directive: the sync experience is incomplete — pills are
+    /// disabled until it ships properly). Existing pairs still WORK underneath: envelopes,
+    /// mod-send and the live mirror keep flowing; only the affordances are hidden. Flip to
+    /// true when the sync UX is ready.</summary>
+    public static bool ShowPrompt(SyncPairs.PairState state) => false;
 
     /// <summary>The pill labels for the state. Requested's label is built per-frame by
     /// <see cref="RequestedLabel"/> (countdown); the rest are static. Paired uses the idiom of
