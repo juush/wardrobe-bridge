@@ -318,7 +318,11 @@ internal sealed class TwitchVideoResolver
 
     private bool RunnerAvailable(MediaComponentPlan.Platform platform) => RunnerKind(platform) != Runner.None;
 
-    private static string? PinDigest(in MediaComponentPlan.Pin pin) => pin.PayloadSha256 ?? pin.Sha256;
+    /// <summary>The digest a trust marker must carry: always the pin's DOWNLOAD digest
+    /// (<c>Sha256</c>) — same rule as TwitchResolver and MpvSupervisor: the installer writes
+    /// the marker with that value, so comparing against <c>PayloadSha256</c> would break any
+    /// archive-installed component. yt-dlp is a direct download, so the two coincide.</summary>
+    private static string? PinDigest(in MediaComponentPlan.Pin pin) => pin.Sha256;
 
     private static MediaComponentPlan.Pin? PinFor(MediaComponentPlan.Platform platform)
     {

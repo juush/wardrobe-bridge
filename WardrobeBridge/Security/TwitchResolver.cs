@@ -725,11 +725,12 @@ internal sealed class TwitchResolver
         return new YtMusicResolveOutcome(parsed, YtError.None, true, false, raw.StderrTail);
     }
 
-    /// <summary>The digest a trust marker must carry: the payload digest when the pin verifies an
-    /// extracted payload separately, else the download digest. Direct yt-dlp downloads carry the
-    /// archive digest in <c>Sha256</c> with no <c>PayloadSha256</c>.</summary>
-    private static string? PinDigest(in MediaComponentPlan.Pin pin)
-        => pin.PayloadSha256 ?? pin.Sha256;
+    /// <summary>The digest a trust marker must carry: always the pin's DOWNLOAD digest
+    /// (<c>Sha256</c>) — the installer writes the marker with that same value, and for an
+    /// archive component (mpv) it is the ARCHIVE's digest, never the extracted payload's
+    /// (<c>PayloadSha256</c>, which the installer verifies separately during extraction).
+    /// Direct downloads (yt-dlp) have no payload digest, so the two coincide there.</summary>
+    private static string? PinDigest(in MediaComponentPlan.Pin pin) => pin.Sha256;
 
     private static MediaComponentPlan.Pin? PinFor(MediaComponentPlan.Platform platform)
     {

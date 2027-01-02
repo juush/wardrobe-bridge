@@ -102,9 +102,13 @@ internal sealed class MpvSupervisor : IDisposable
             var payload = Path.Combine(folder, MediaSetupRules.PayloadName(pin));
             if (!File.Exists(payload)) return false;
 
-            // Trust check: the payload's digest must match the pinned digest (same rule the
-            // installer and TwitchResolver use: PayloadSha256 ?? Sha256).
-            var expected = pin.PayloadSha256 ?? pin.Sha256;
+            // Trust check: the marker's digest must match the pin's DOWNLOAD digest (the same
+            // rule the installer uses: InstalledFacts is always compared against pin.Sha256 —
+            // for an archive component that is the archive's digest, NOT the extracted payload's;
+            // the extracted payload has its own pin.PayloadSha256 which the installer verifies
+            // during extraction). Comparing the marker against PayloadSha256 here made every
+            // archive-installed libmpv fail the trust check forever ("video unavailable").
+            var expected = pin.Sha256 ?? pin.PayloadSha256;
             var markerPath = Path.Combine(folder, MediaSetupRules.TrustMarker);
             if (!File.Exists(markerPath)) return false;
             var marker = File.ReadAllText(markerPath).Trim();
