@@ -53,6 +53,66 @@ Free 100 msg/s, Pro 500/2500; no documented monthly count quota.
   lower `CHUNK_MAX` in `lib/sync-transfer.ts`; the probe will converge automatically.)
 - Throughput: 25–50 msgs/s at 128 KB ≈ 3–6 MB/s.
 
+### Outfit document (the C+/heels payloads ride the relay)
+
+A transfer ships the sender's OUTFIT alongside the mod manifest: the receiver's new outfit
+arrives WITH its Customize+ shape and SimpleHeels subset and is stored/applied exactly like a
+locally captured one. The 2000-byte `OutfitManifest` stays mods+design only (fail-closed size
+discipline) — the outfit document is its own relay message in the already-encrypted channel.
+
+- Shape (camelCase, `TransferOutfit.TransferOutfitDoc`): `{ id?, name, design?, customize?,
+  heels?, job? }`. `customize` is the validated C+ bone shape object; `heels` is the
+  SimpleHeels subset JSON STRING (`HeelsExtras.ToJson` shape). `legs` on the wire is
+  informational only.
+- Wire: the sender's relay `hello` gains an optional `outfit` field: `{type:'hello', tx, role,
+  manifest, outfit?}`. The outfit therefore rides the same E2E-encrypted transfer channel as
+  the mod bytes (AES-128-GCM, per-transfer key established by the control-plane offer).
+- Caps: customize ≤ 32 KB (`OutfitExtras.MaxCustomizeBytes`), heels ≤ 8 KB
+  (`HeelsExtras.MaxSubsetBytes`), whole document ≤ 48 KB (`TransferOutfit.MaxJsonBytes`),
+  name ≤ 60 chars. `TransferOutfit.Normalize` validates both legs with the same validators
+  the capture path uses; a malformed or oversize leg is OMITTED for that leg and recorded in
+  `legs` with an honest error — NEVER a failed document or a failed transfer.
+- Receive: `POST /sync/assemble` builds the synthetic mods, then the receiver calls
+  `POST /sync/receive-outfit { outfit, mods:[folder...], source? }`; the plugin stores the
+  outfit in `OutfitStore` as a normal v2 row (customize + heels keys preserved), with the
+  assembled synthetic mod folders as its `mods`, a stable received id (`sync-<16 hex>` derived
+  from the name; an explicit `id` wins), createdAt/updatedAt filled. `/glamourer/apply
+  {outfit_id}` then runs Glamourer → C+ → Heels with the stored legs; a leg whose plugin is
+  absent yields the existing per-leg `available:false`, and an outfit without legs skips
+  gracefully (`no_customize_data` / `no_heels_data`).
+- Provenance: the `sync-` id prefix is the only marker (OutfitStore has no source field —
+  adding one is a future v2.1 idea, not a schema change now).
+- Consent: the heels payload includes the sender's captured RegisterPlayer snapshot (incl.
+  HeelsConfig); it travels inside the already-E2E-encrypted channel and requiring the existing
+  transfer accept is the consent surface — accepting an outfit transfer consents to its C+ and
+  heels payloads too. No extra consent screen.
+
+### Local mod index (have-exchange without re-sending what you already have)
+A receiver's existing Penumbra mods count toward "what do I already have", so a peer does not
+re-send files the user already has on disk:
+- `LocalModIndex` persists `<plugin config>/sync/mod_index.json`:
+  `{"v":1,"files":{"<sha256>":{"p":"<path>","m":mtimeTicks,"s":size}}}` — single small
+  human-inspectable document; skips `meta.json`/`default_mod.json`/`default.json` and
+  non-import extensions.
+- `ScanBatch(modRoot, maxHashesPerCall, ref cursor, out complete, skipPaths)` hashes only
+  files whose size/mtime changed, caps work per call (idle-paced), prunes missing entries on
+  completion (also when the walk yields zero files); it skips synthetic mod folders
+  (`<name> (sync)` / ` (sync) N`). Driven by `GET /sync/index` with `x-query-tick: N`
+  (returns `{scanned, complete, entries}`; saves when complete); `GET /sync/index` without a
+  tick returns `{entries, hashes}`.
+- PRIVACY: `IntersectForManifest(manifestHashes, cachedHashes)` returns chunks containing only
+  offered ∩ (index ∪ cache). The app passes the offered manifest hash list on `/sync/have`
+  (`x-query-hashes` header); without it the previous cache-only contract applies. The local
+  library index never leaves the plugin.
+- Resolution order in `AssembleAll`: (1) cached blob → (2) existing local file referenced IN
+  PLACE as a Penumbra file redirection (no cache copy; recorded in `mod_refs.json` `Externals`,
+  never GC-counted) → (3) missing fails closed (null; caller re-runs the have-exchange once the
+  blob is fetched — the cache then wins on the next assembly). `SelfHeal(folder, localIndex)`
+  reports external hashes whose local file vanished so they can be re-fetched.
+
+### Swarm seeding (peers as seeders)
+See the separate "Swarm seeding" section below.
+
 ### Storage (plugin side, Mare-style)
 - Blob cache: `<plugin config>/sync/store/<sha256>` — raw bytes (no compression: no zstd
   dependency in-tree; game textures barely compress). Idempotent content-addressed puts.
@@ -91,12 +151,16 @@ Free 100 msg/s, Pro 500/2500; no documented monthly count quota.
 | GET | `/sync/gc` | — | `{ok, reclaimable:[hash], bytes}` (report only) |
 | POST | `/sync/gc` | `{confirm:true}` | `{ok, reclaimed, reclaimable, bytes}` |
 | GET | `/sync/status` | — | `{ok, blobs, bytes, cap_bytes, mods}` |
+| GET | `/sync/index` | `x-query-tick: N` optional | `{ok, entries, hashes}` or `{ok, scanned, complete, entries}` |
+| POST | `/sync/receive-outfit` | `{outfit, mods?, source?}` | `{ok, outfit:{id,name}, legs:[{leg,ok,error}]}` |
 | GET | `/config` | — | now includes `sync_storage_cap_bytes` |
 | POST | `/config` | `{sync_storage_cap_bytes}` | sets cap (optional, alongside penumbra_config_dir) |
 
 ### App Tauri commands (`src-tauri/src/sync_transfer.rs`)
-`sync_status`, `sync_have`, `sync_put_blob(hash, b64, size)`, `sync_assemble(manifest, source?)`,
-`sync_gc_report`, `sync_gc_sweep(confirm)`. Return the bridge JSON as `serde_json::Value`.
+`sync_status`, `sync_have(hashes?)` (hashes → `x-query-hashes`), `sync_index_tick(tick)`
+(`GET /sync/index` with `x-query-tick`), `sync_put_blob(hash, b64, size)`, `sync_assemble(manifest,
+source?)`, `sync_receive_outfit(outfit, mods?, source?)`, `sync_gc_report`, `sync_gc_sweep(confirm)`.
+Return the bridge JSON as `serde_json::Value`.
 
 ### App TS API (`lib/sync-transfer.ts`, `lib/sync-transfer-crypto.ts`)
 - Pure: `ChunkProbe`, `nextChunkSizeOnSuccess/Error`, `encodeHaveHashes`, `decodeHaveChunks`,
@@ -148,9 +212,13 @@ Plugin (`WardrobeBridge.Tests/TransferCoreTests.cs`, `SyncMenuTests.cs`, `SyncFo
 - `SyncStoreRecordTests` — idempotent verified blob puts, cache bytes, collision-safe
   assemble plans (multi-mod, sanitized fallback), synthetic mod files (meta-only + FileSwaps),
   register/unregister refcounts, GC plan/sweep.
+- `TransferOutfitTests` / `SyncReceivedOutfitStoreTests` — outfit document round-trip and
+  caps, per-leg omission with honest errors, deterministic `sync-<hex>` ids, received outfit
+  stored + reloaded with both legs, v1 back-compat next to a received row.
 - `SyncStoreRecordRouteContractTests` — pins the /sync/* route names.
 - `TransferPillTests` — transfer pills per state.
-App (`tests/sync-transfer.test.ts`): chunk probe policy + Free-cap arithmetic, cross-language
+App (`tests/sync-transfer.test.ts`, `tests/sync-transfer-outfit.test.ts`,
+`tests/sync-transfer-data-plane.test.ts`): chunk probe policy + Free-cap arithmetic, cross-language
 HKDF vector, encrypt/decrypt AAD/tamper, base64, sha256 vector, manifest validation, have-set
 diff, transfer id/channel/AAD naming, framing roundtrip (in/out of order, missing chunk),
 relay message type pins, plugin route-name pins.
