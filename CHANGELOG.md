@@ -8,6 +8,7 @@
 
 ### Whisper
 - **The messaging app is now called Whisper** — same app, same features, same history; only the name has changed.
+- **Whisper's own settings are now in the app** — a ⚙ cog appears in the status bar while Whisper is open; tap it to slide down the app's settings (the "New-message popups" switch, which moved out of the global Settings screen). The master Whisper on/off switch stays in Settings.
 
 ### Radio
 - **The music app is now called Overture** — same app, same features, same station; only the name has changed.
