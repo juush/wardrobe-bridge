@@ -210,3 +210,68 @@ public class ModFolderExporterTests : IDisposable
     public void Display_line_handles_missing_author()
         => Assert.Equal("Halcyon", ModFolderExporter.DisplayLine("Halcyon", "  "));
 }
+
+
+/// <summary>Sender-side file index used by the mod-send flow's /sync/modfile route: one entry
+/// per peer, hash-only resolution, stale tx rejected.</summary>
+public class ModSendStoreTests
+{
+    private static ModSendStore.Entry Entry(string peer, string tx, string folder = "Halcyon", params (string Hash, string Path)[] files)
+        => new()
+        {
+            Peer = peer,
+            TxId = tx,
+            FolderName = folder,
+            Name = "Halcyon Top",
+            Author = "Nyx",
+            Files = files.Length,
+            Bytes = 100,
+            PathByHash = files.ToDictionary(f => f.Hash, f => f.Path, StringComparer.OrdinalIgnoreCase),
+        };
+
+    private const string HashA = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    private const string HashB = "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae";
+
+    [Fact]
+    public void Resolve_reads_by_folder_and_hash_only()
+    {
+        var store = new ModSendStore();
+        store.Put(Entry("nyx@ravana", "0123456789abcdef", "Halcyon", (HashA, "/mods/Halcyon/chara/a.mdl"), (HashB, "/mods/Halcyon/chara/b.mdl")));
+
+        Assert.Equal("/mods/Halcyon/chara/a.mdl", store.ResolvePath("Halcyon", HashA));
+        Assert.Equal("/mods/Halcyon/chara/b.mdl", store.ResolvePath("halcyon", HashB)); // folder compare case-insensitive
+        Assert.Null(store.ResolvePath("Other", HashA));      // folder must match the offered one
+        Assert.Null(store.ResolvePath("Halcyon", null));     // no hash, no path
+        Assert.Null(store.ResolvePath("Halcyon", "notahash"));
+        Assert.Null(store.ResolvePath(null, HashA));
+        Assert.Null(store.ResolvePath("Halcyon", "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")); // valid hash, not in the offer
+    }
+
+    [Fact]
+    public void One_entry_per_peer_is_replaced_by_a_new_offer()
+    {
+        var store = new ModSendStore();
+        store.Put(Entry("nyx@ravana", "0123456789abcdef", "First", (HashA, "/mods/First/a.mdl")));
+        store.Put(Entry("nyx@ravana", "1123456789abcdef", "Second", (HashB, "/mods/Second/b.mdl")));
+
+        Assert.Equal("1123456789abcdef", store.ForPeer("nyx@ravana")!.TxId);
+        Assert.Null(store.ResolvePath("First", HashA));
+        Assert.Equal("/mods/Second/b.mdl", store.ResolvePath("Second", HashB));
+    }
+
+    [Fact]
+    public void Remove_clears_the_peer_and_for_tx_tracks_the_current_offer()
+    {
+        var store = new ModSendStore();
+        store.Put(Entry("nyx@ravana", "0123456789abcdef", "Halcyon", (HashA, "/mods/Halcyon/a.mdl")));
+        store.Put(Entry("fox@ravana", "1123456789abcdef", "Halcyon", (HashB, "/mods/Halcyon/b.mdl")));
+
+        Assert.Equal("nyx@ravana", store.ForTx("0123456789abcdef")!.Peer);
+        Assert.Null(store.ForTx("9993456789abcdef"));
+        store.Remove("nyx@ravana");
+        Assert.Null(store.ForPeer("nyx@ravana"));
+        Assert.Null(store.ForTx("0123456789abcdef"));
+        // the other peer's index is untouched
+        Assert.Equal("/mods/Halcyon/b.mdl", store.ResolvePath("Halcyon", HashB));
+    }
+}

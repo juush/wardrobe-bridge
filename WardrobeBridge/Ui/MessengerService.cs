@@ -47,6 +47,14 @@ internal sealed class MessengerService
     private readonly Dictionary<string, TransferState> _transfers = new(StringComparer.OrdinalIgnoreCase);
     private readonly object _txGate = new();
 
+    /// <summary>Game friend list (online flags for the mod-send gate). Read-only game proxy
+    /// wrapper; the pure cache policy lives in <see cref="FriendListService"/>.</summary>
+    private readonly FriendListService _friends = new();
+
+    /// <summary>Sender-side file index of the mod currently offered per peer (the app's
+    /// /sync/modfile route resolves hashes through it).</summary>
+    private readonly ModSendStore _modSend = new();
+
     /// <summary>The current transfer state for a peer (Idle when none).</summary>
     public TransferState.State TransferStateOf(string peer)
     {
@@ -119,6 +127,95 @@ internal sealed class MessengerService
     /// control plane). The manifest summary + per-transfer key + relay channel travel in the
     /// sync.tx.offer envelope; the app data plane (relay) streams the files once accepted.</summary>
     public bool ProposeTransfer(string peer, int mods, int files, long bytes)
+        => ProposeCore(peer, mods, files, bytes, null, null);
+
+    /// <summary>Local user proposes sending ONE mod to a friend (the "Send a mod to a friend"
+    /// flow). Gates, in order: the peer must be a paired, unblocked peer (the same rules as
+    /// <see cref="ProposeTransfer"/>), the peer must be ONLINE in the game friend list (a
+    /// transfer offer is a live handshake: an offline friend times the 60 s offer timer out and
+    /// the sender is left staring at a dead pill), the mod folder must export to a valid 1-mod
+    /// manifest (validated caps fail closed at the sender), and the transfer FSM must accept
+    /// the offer (Idle, off the re-offer cooldown, one offer per peer). The offer envelope
+    /// carries the mod name + author alongside the summary; the exported file index is kept in
+    /// <see cref="ModSend"/> so the app's sender route can read the bytes by hash.</summary>
+    public bool ProposeModTransfer(string peer, string modDir, string? fallbackName = null, string? reject = null)
+    {
+        if (_sync.StateOf(peer) != SyncPairs.PairState.Paired)
+        {
+            reject = "not paired";
+            return false;
+        }
+        if (_sync.BlocksFor(peer).HasFlag(SyncPairs.Blocked.ModData))
+        {
+            reject = "blocked";
+            return false;
+        }
+        if (!IsFriendOnline(peer))
+        {
+            reject = "offline";
+            return false;
+        }
+        var exported = ModFolderExporter.Export(modDir, fallbackName, out var exportError);
+        if (exported is null)
+        {
+            reject = exportError ?? "could not export mod";
+            return false;
+        }
+        var folderName = Path.GetFileName(Path.GetFullPath(modDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+        var entry = new ModSendStore.Entry
+        {
+            Peer = peer,
+            FolderName = folderName,
+            Name = exported.Name,
+            Author = exported.Author,
+            Files = exported.Files.Count,
+            Bytes = exported.Bytes,
+            PathByHash = exported.Files.ToDictionary(f => f.Hash, f => f.FullPath, StringComparer.OrdinalIgnoreCase),
+        };
+        if (!ProposeCore(peer, exported.Manifest.Mods.Count, exported.Files.Count, exported.Bytes, exported.Name, exported.Author, entry))
+        {
+            reject = TransferStateOf(peer) == TransferState.State.Idle ? TransferCooldownReason(peer) ?? "refused" : "busy";
+            return false;
+        }
+        return true;
+    }
+
+    /// <summary>Per-peer sender file index for the mod-send flow (the app's /sync/modfile
+    /// route resolves hashes through it).</summary>
+    public ModSendStore ModSend => _modSend;
+
+    /// <summary>True when the peer key ('name@world') is ONLINE in the game friend list. The
+    /// friend list is a live game read through <see cref="FriendListService"/>; a refresh is
+    /// forced when the peer is not found in the cached list (the friend may have logged on
+    /// since the last read). Peers whose list entry is unknown (not a game friend, or the
+    /// list could not be read) are NOT considered online.</summary>
+    private bool IsFriendOnline(string peer)
+    {
+        var key = (peer ?? "").Trim().ToLowerInvariant();
+        if (key.Length == 0) return false;
+        var friends = _friends.Get();
+        var hit = friends.FirstOrDefault(f => string.Equals(f.Key, key, StringComparison.OrdinalIgnoreCase));
+        if (hit is null)
+            hit = _friends.Refresh().FirstOrDefault(f => string.Equals(f.Key, key, StringComparison.OrdinalIgnoreCase));
+        return hit?.Online == true;
+    }
+
+    /// <summary>Why a proposal was refused for friendliness (cooldown remaining), or null.</summary>
+    private string? TransferCooldownReason(string peer)
+    {
+        lock (_txGate)
+        {
+            if (!_transfers.TryGetValue(peer, out var tx)) return null;
+            var left = tx.CooldownRemaining;
+            return left > TimeSpan.Zero ? $"cooldown {(int)Math.Ceiling(left.TotalSeconds)}s" : null;
+        }
+    }
+
+    /// <summary>Shared proposal core: the pair gate, the FSM proposal (Idle + one offer per
+    /// peer + re-offer cooldown), the offer envelope build (summary plus optional mod name and
+    /// author) and the send. When the send fails the FSM is reset.</summary>
+    private bool ProposeCore(string peer, int mods, int files, long bytes, string? modName, string? author,
+        ModSendStore.Entry? modEntry = null)
     {
         if (_sync.StateOf(peer) != SyncPairs.PairState.Paired)
             return false;
@@ -131,20 +228,34 @@ internal sealed class MessengerService
             var o = tx.Propose(id);
             if (o.Reply != TransferState.Reply.SendOffer)
                 return false;
-            var env = TransferEnvelopes.BuildOffer(id, TransferCrypto.GenerateKeyHex(), TransferEnvelopes.ChannelPrefix + id, mods, files, bytes);
+            var env = TransferEnvelopes.BuildOffer(id, TransferCrypto.GenerateKeyHex(), TransferEnvelopes.ChannelPrefix + id, mods, files, bytes, modName, author);
             if (env is null)
             {
                 tx.Reset();
                 return false;
             }
+            if (modEntry is not null)
+                _modSend.Put(new ModSendStore.Entry
+                {
+                    Peer = modEntry.Peer,
+                    TxId = id,
+                    FolderName = modEntry.FolderName,
+                    Name = modEntry.Name,
+                    Author = modEntry.Author,
+                    Files = modEntry.Files,
+                    Bytes = modEntry.Bytes,
+                    PathByHash = modEntry.PathByHash,
+                });
             TransferChanged?.Invoke(peer);
             var sent = SendEnvelopeQuiet(peer, env);
             if (!sent)
             {
                 tx.Reset();
+                if (modEntry is not null)
+                    _modSend.Remove(peer);
                 return false;
             }
-            AddMessage(peer, null, outgoing: false, body: "you offered a Lucarne transfer", system: true);
+            AddMessage(peer, null, outgoing: false, body: modName is null ? "you offered a Lucarne transfer" : $"you offered {ModFolderExporter.DisplayLine(modName, author ?? "")}", system: true);
             return true;
         }
     }
@@ -179,6 +290,7 @@ internal sealed class MessengerService
             var o = tx.LocalDecline();
             if (o.Reply != TransferState.Reply.SendDecline)
                 return false;
+            _modSend.Remove(peer);
             TransferChanged?.Invoke(peer);
             return SendTxReply(peer, "", SyncEnvelope.KindTxDecline, id, "you declined the Lucarne transfer");
         }
@@ -194,6 +306,7 @@ internal sealed class MessengerService
                 return false;
             var id = tx.TransferId ?? "";
             var o = tx.Cancel(local);
+            _modSend.Remove(peer);
             TransferChanged?.Invoke(peer);
             return o.Reply == TransferState.Reply.SendCancel && TransferEnvelopes.IsValidTransferId(id)
                 && SendTxReply(peer, "", SyncEnvelope.KindTxCancel, id, "Lucarne transfer cancelled");
@@ -208,6 +321,7 @@ internal sealed class MessengerService
             if (_transfers.TryGetValue(peer, out var tx) && tx.IsTerminal)
             {
                 tx.Acknowledge();
+                _modSend.Remove(peer);
                 TransferChanged?.Invoke(peer);
             }
         }
@@ -279,13 +393,19 @@ internal sealed class MessengerService
                     if (tx.TransferId != txId) return;
                     var dox = tx.Decline();
                     if (dox.State != before)
+                    {
+                        _modSend.Remove(peer);
                         AddMessage(peer, name, outgoing: false, body: "declined the Lucarne transfer", system: true);
+                    }
                     break;
                 case SyncEnvelope.KindTxCancel:
                     if (tx.TransferId != txId) return;
                     var co = tx.Cancel(local: false);
                     if (co.State != before)
+                    {
+                        _modSend.Remove(peer);
                         AddMessage(peer, name, outgoing: false, body: "cancelled the Lucarne transfer", system: true);
+                    }
                     break;
                 case SyncEnvelope.KindTxDone:
                     if (tx.TransferId != txId) return;

@@ -165,6 +165,8 @@
     <!-- "Send a mod to a friend" sender exporter: one Penumbra mod folder -> validated 1-mod
          TransferManifest (skip rules, ordinal order, sha256/size, gamePath relative). Pure. -->
     <Compile Include="../WardrobeBridge/Security/ModFolderExporter.cs" Link="ModFolderExporter.cs" />
+    <!-- Sender-side file index for the mod-send flow: per-peer offer + hash -> disk path. Pure. -->
+    <Compile Include="../WardrobeBridge/Security/ModSendStore.cs" Link="ModSendStore.cs" />
   </ItemGroup>
 
 </Project>
