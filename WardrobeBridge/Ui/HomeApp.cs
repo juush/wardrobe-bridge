@@ -33,6 +33,11 @@ internal sealed class HomeApp
     public int DragStartCol { get; set; }
     public int DragStartRow { get; set; }
 
+    /// <summary>Home-icon hover-lift progress (0..1, Security/IconHover): null until the grid
+    /// first draws the tile, then eased toward 1 while hovered and back to 0 on hover-out.
+    /// Purely visual — the tile's hit/click rect never changes.</summary>
+    public float? HoverT { get; set; }
+
     /// <summary>Loads the saved cell if it is inside the current grid.</summary>
     public void Init(int cols, int rows)
     {

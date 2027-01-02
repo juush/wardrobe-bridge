@@ -1505,15 +1505,45 @@ public sealed class TabletPanel : IUiPanel
                 dl.AddRectFilled(p, p + new Vector2(tileW, tileH), ImGui.ColorConvertFloat4ToU32(TabletChrome.RowHover), 16f);
 
             var ip = p + new Vector2((tileW - iconS) * 0.5f, 10f * scale);
-            dl.AddRectFilled(ip, ip + new Vector2(iconS, iconS), ImGui.ColorConvertFloat4ToU32(app.IconColor), 12f);
+
+            // Hover lift (Security/IconHover): the icon scales gently about its centre and a soft
+            // stacked shadow fades in beneath it. Visual only — the hover/click rect above is the
+            // untouched tile rect, a hover on it drives the lift. Reduced motion snaps the timer
+            // to its end state (no easing, no animation loop).
+            if (!app.HoverT.HasValue)
+                app.HoverT = 0f;
+            var hoverTarget = hovered && !app.Dragging ? 1f : 0f;
+            app.HoverT = IconHover.Step(app.HoverT.Value, hoverTarget, ImGui.GetIO().DeltaTime, ReducedMotion);
+            var hoverT = app.HoverT.Value;
+            var iconS2 = iconS * IconHover.Scale(hoverT);
+            var ip2 = ip + new Vector2(iconS - iconS2, iconS - iconS2) * 0.5f;
+            var iconRadius = 12f * IconHover.Scale(hoverT);
+
+            if (hoverT > 0f)
+            {
+                // Soft shadow: a small stack of rounded rects from the outermost/faintest to the
+                // innermost/strongest, each dropping slightly below the icon — layered alphas
+                // read as a soft edge, never one hard rectangle. Painted before the icon fill so
+                // it stays behind the icon.
+                var iconCentre = ip2 + new Vector2(iconS2, iconS2) * 0.5f;
+                for (var layer = 0; layer < IconHover.ShadowLayers; layer++)
+                {
+                    var spread = iconS2 * IconHover.ShadowLayerSpread(layer);
+                    var bmin = new Vector2(iconCentre.X - iconS2 * 0.5f - spread, iconCentre.Y - iconS2 * 0.5f - spread + iconS2 * IconHover.ShadowDrop * hoverT);
+                    var bmax = new Vector2(iconCentre.X + iconS2 * 0.5f + spread, iconCentre.Y + iconS2 * 0.5f + spread + iconS2 * IconHover.ShadowDrop * hoverT);
+                    dl.AddRectFilled(bmin, bmax, TabletChrome.GuiColor(TabletChrome.WithAlpha(TabletChrome.RowHover, IconHover.ShadowLayerAlpha(hoverT, layer))), iconRadius + spread);
+                }
+            }
+
+            dl.AddRectFilled(ip2, ip2 + new Vector2(iconS2, iconS2), ImGui.ColorConvertFloat4ToU32(app.IconColor), iconRadius);
             // Per-app icon: an app that opts into a raster image (HomeApp.IconImage) draws the
             // bundled picture over the tile fill; apps with a line icon (AppIcon, pure geometry)
             // get the crisp vector face stroked in a colour resolved against the tile's own fill;
             // the rest keep the centred glyph they shipped with.
-            if (!DrawTileImage(dl, app, ip, iconS) && !DrawLineIcon(dl, app, ip, iconS, scale))
+            if (!DrawTileImage(dl, app, ip2, iconS2) && !DrawLineIcon(dl, app, ip2, iconS2, scale))
             {
                 var gs = ImGui.CalcTextSize(app.Glyph);
-                dl.AddText(ip + new Vector2((iconS - gs.X) * 0.5f, (iconS - gs.Y) * 0.5f), ImGui.ColorConvertFloat4ToU32(TabletChrome.Text), app.Glyph);
+                dl.AddText(ip2 + new Vector2((iconS2 - gs.X) * 0.5f, (iconS2 - gs.Y) * 0.5f), ImGui.ColorConvertFloat4ToU32(TabletChrome.Text), app.Glyph);
             }
 
             var ls = ImGui.CalcTextSize(app.Label);

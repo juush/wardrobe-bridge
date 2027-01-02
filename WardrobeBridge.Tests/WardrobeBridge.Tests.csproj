@@ -177,6 +177,8 @@
     <Compile Include="../WardrobeBridge/Security/TabletClosePill.cs" Link="TabletClosePill.cs" />
     <!-- Messages "send a mod" picker pure logic: search filter, order, subtitle. Pure. -->
     <Compile Include="../WardrobeBridge/Security/ModSendPickerModel.cs" Link="ModSendPickerModel.cs" />
+    <!-- Home-screen app-icon hover lift: eased hover timer, scale curve, soft-shadow ramp. Pure. -->
+    <Compile Include="../WardrobeBridge/Security/IconHover.cs" Link="IconHover.cs" />
   </ItemGroup>
 
 </Project>
