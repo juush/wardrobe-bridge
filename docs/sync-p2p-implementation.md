@@ -341,6 +341,58 @@ Rendered after the sync pills in `MessagesHeaderProvider` (order 50+) and routed
 Messages header)", "accepted the mod transfer", "cancelled the mod transfer", "mod transfer
 finished", "mod transfer failed (timed out)", etc.
 
+### Mod send ("send a mod to a friend")
+
+A single-mod transfer over the SAME Supabase Realtime relay data plane
+(`supabaseRelayChannel` + `runSender`/`runReceiver`): no WebRTC, no TURN, no SDP, no CSP change.
+The plugin offers/accepts the control plane and serves the bytes; the app runs the relay and
+installs the received folder.
+
+Plugin side:
+- `Security/ModFolderExporter.cs` — mod folder → validated 1-mod `TransferManifest` (skip
+  rules for junk/hidden files, ordinal paths, sha256/size, `gamePath` relative to the mod
+  folder). Caps from `TransferManifest`: 64 mods, 512 files/mod, 4096 total, 512 MB/file,
+  8 GB total, 80-char names.
+- `Security/ModSendStore.cs` — per-peer offer index (folder name, name/author, hash → disk
+  path, hash → game path). Bounded (one offer per peer).
+- `Security/ModSendPending.cs` — `ModSendQueue`: rows the app polls (`tx, peer, mod, author,
+  files, bytes, capBytes, keyHex, channel, folder, incoming`), `MaxRows = 16`, replaced by tx,
+  oldest evicted.
+- `MessengerService.ProposeModTransfer(peer, modDir, fallbackName, out reject)` — gates in
+  order: paired, not blocked, peer ONLINE in the game friend list, export validates, transfer
+  FSM accepts (Idle, cooldown, one offer per peer). Reject codes: `not paired`, `blocked`,
+  `offline`, `busy`, `cooldown…`, exporter error text.
+- `MessengerService.TransferOfferOf(peer)` → `TransferCardModel.Offer` for the review card.
+- `HttpBridge`: `GET /sync/pending`, `POST /sync/pending/ack`, `GET /sync/modfile?mod=&hash=`
+  (hash-only resolution through `ModSendStore`), `GET /sync/modfile/sender?tx=` (outgoing key +
+  rebuilt manifest).
+
+Plugin UI:
+- Drawer block `Ui/ModSendBlock.cs` — "Send to a friend" in the mod drawer (online friends
+  only, pill picker, inline outcome line).
+- Messages header pill `Send mod` (only with a conversation open) → searchable overlay in
+  `MessagesScreen` listing the tablet's mod snapshot (`TabletModCache.Latest`), pure filter /
+  order / subtitle / reject copy in `Security/ModSendPickerModel.cs`.
+- Review card `Ui/TransferCard.cs` + `Security/TransferCardModel.cs` — the receiver sees mod
+  name, author, file count, size and the storage cap line BEFORE Accept; an over-cap offer
+  says it would exceed the limit (the receiver cap is never silently raised). Accept opens the
+  card from the header pill; Decline is a ghost pill.
+
+App side (`lib/sync-mod-send.ts`, `src-tauri/src/sync_modsend.rs`):
+- `sync_modsend_pending` (GET /sync/pending), `sync_modsend_ack` (POST /sync/pending/ack),
+  `sync_modsend_read_file` (GET /sync/modfile?mod=&hash=), `sync_modsend_sender` (GET
+  /sync/modfile/sender?tx=), `sync_modsend_apply` (reads blobs via `GET /sync/blob?hash=`,
+  writes the real folder `<Name> (sync)` (+ ` 2`…), never enabled, then `bridge_add_mod`).
+- `drivePendingModSends({sb, inFlight, fetchPending, ack, channel, bridge, ...})` runs from the
+  poller in `components/aetherlens-comments-bridge.tsx`; `receiveModSend`/`sendModOffer`
+  drive `runReceiver`/`runSender` on `txn:<tx>` channels with the offer's key.
+- Storage cap: receiver default 2 GB (`Configuration.SyncStorageCapBytes`); an over-cap offer
+  fails with `storage cap exceeded` and is surfaced, never auto-raised.
+
+Received mods keep the `" (sync)"` suffix (`SyncStore.SyntheticSuffix`) and are never
+auto-enabled. Honest gaps: no per-file progress percentage in the plugin UI, the review card
+does not list the options (mods are sent whole), and the receiver 2 GB cap is not raised.
+
 ## UI handoff surface (for the later UI agent)
 - States (`TransferState.State`): Idle, OfferedOut, OfferedIn, Accepted, Transferring,
   Verified, Failed, Cancelled; `SecondsLeft`, `CooldownRemaining`, `IsSender`, `IsTerminal`.
