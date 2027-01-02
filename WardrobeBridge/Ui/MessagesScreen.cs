@@ -585,6 +585,13 @@ internal sealed class MessagesScreen
         var hostMargin = 2f * scale;
         var hostMin = panel.Min - new Vector2(hostMargin);
         var hostMax = panel.Max + new Vector2(hostMargin, hostMargin + shadowDrop);
+        // The panel is a floating card (MessagesSettingsMenu.Layout: MaxWidth cap, SideMargin
+        // either side, TopOffset below the card's top) so its outline and shadow never touch
+        // the header row or the app edges. Clamp the host to the app-window area above so a
+        // lowered panel can never clip against the parent's bottom edge.
+        hostMin.X = MathF.Max(hostMin.X, cardMin.X - hostMargin);
+        hostMax.X = MathF.Min(hostMax.X, cardMax.X + hostMargin);
+        hostMax.Y = MathF.Min(hostMax.Y, cardMax.Y + hostMargin);
         var hostFlags = ImGuiWindowFlags.NoBackground | ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse
             | ImGuiWindowFlags.NoNav | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoSavedSettings;
         var (baseColors, baseVars) = TabletChrome.StyleDepth();

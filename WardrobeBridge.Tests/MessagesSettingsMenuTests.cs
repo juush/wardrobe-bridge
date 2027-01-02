@@ -53,15 +53,31 @@ public class MessagesSettingsMenuTests
     }
 
     [Fact]
-    public void The_dropdown_hangs_from_the_top_of_the_app_area_and_spans_its_width()
+    public void The_dropdown_hangs_below_the_header_and_is_capped_narrower_than_the_app_card()
     {
         var layout = MessagesSettingsMenu.Layout(CardMin, CardMax, scale: 1f, rowCount: 1);
         Assert.True(layout.HasRows);
-        // Top of the app card (below the status bar): the panel's top sits at the card's top.
-        Assert.Equal(CardMin.Y, layout.Min.Y, 3);
-        // Inset by the small scroll gap on both sides; full app card width minus it.
-        Assert.Equal(CardMin.X + 2f, layout.Min.X, 3);
-        Assert.Equal(CardMax.X - 2f, layout.Max.X, 3);
+        // The panel starts BELOW the app card's top (TopOffset) so the top outline and the
+        // drop shadow are fully visible under the header row instead of being tucked under it.
+        Assert.Equal(CardMin.Y + MessagesSettingsMenu.TopOffset, layout.Min.Y, 3);
+        Assert.Equal(MessagesSettingsMenu.TopOffset, layout.Min.Y - CardMin.Y, 3);
+        // The panel is capped at MaxWidth and centred in the card: a visible margin either
+        // side so the outline reads as its own floating card.
+        Assert.Equal(MessagesSettingsMenu.MaxWidth, layout.Max.X - layout.Min.X, 3);
+        // The cap, the side margin and the top offset all scale with the draw scale.
+        var scaled = MessagesSettingsMenu.Layout(CardMin, CardMax, scale: 1.3f, rowCount: 1);
+        Assert.Equal(MessagesSettingsMenu.MaxWidth * 1.3f, scaled.Max.X - scaled.Min.X, 3);
+        Assert.Equal(MessagesSettingsMenu.TopOffset * 1.3f, scaled.Min.Y - CardMin.Y, 3);
+        var leftGap = layout.Min.X - CardMin.X;
+        var rightGap = CardMax.X - layout.Max.X;
+        Assert.Equal(leftGap, rightGap, 3);
+        Assert.True(leftGap >= MessagesSettingsMenu.SideMargin, $"left margin was {leftGap}");
+        // Narrow (phone) card: the cap does not apply, the panel is the card minus SideMargin
+        // both sides.
+        var phone = MessagesSettingsMenu.Layout(new Vector2(10f, 20f), new Vector2(290f, 400f), scale: 1f, rowCount: 1);
+        Assert.Equal(MessagesSettingsMenu.SideMargin, phone.Min.X - 10f, 3);
+        Assert.Equal(MessagesSettingsMenu.SideMargin, 290f - phone.Max.X, 3);
+        Assert.Equal(MessagesSettingsMenu.TopOffset, phone.Min.Y - 20f, 3);
         // One row inside, padded on both sides.
         var row = Assert.Single(layout.Rows);
         Assert.Equal(layout.Min.X + MessagesSettingsMenu.Pad, row.Min.X, 3);

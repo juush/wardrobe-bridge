@@ -72,6 +72,22 @@ public static class MessagesSettingsMenu
     /// (friend picker, sync menu) use; the draw must take it from here, not a literal.</summary>
     public const float Radius = 10f;
 
+    /// <summary>Hard cap on the panel width (unscaled, scaled by the draw scale). The panel is
+    /// at most this wide even on a full tablet app card (the card is ~694*scale wide after its
+    /// padding; 420*scale leaves a visible margin either side so the outline reads as its own
+    /// floating card instead of hugging the app edges), and is still clamped to the card minus
+    /// the side margin on narrow (phone) shapes.</summary>
+    public const float MaxWidth = 420f;
+
+    /// <summary>Horizontal gap between the panel and the app card's left edge (unscaled); the
+    /// right side gets the same gap — the panel is centred in the card.</summary>
+    public const float SideMargin = 8f;
+
+    /// <summary>Vertical gap between the app card's top edge (under the status bar) and the
+    /// panel's top edge (unscaled). The panel hangs a little BELOW the header row so the top
+    /// outline and the drop shadow are fully visible instead of being tucked under it.</summary>
+    public const float TopOffset = 8f;
+
     /// <summary>Slide length in seconds (short, ease-out, no bounce).</summary>
     public const float SlideSeconds = 0.14f;
 
@@ -104,25 +120,30 @@ public static class MessagesSettingsMenu
     };
 
     /// <summary>
-    /// The dropdown's rest layout: a rounded panel hanging from the TOP of the app area
+    /// The dropdown's rest layout: a rounded floating card below the TOP of the app area
     /// (<paramref name="cardMin"/>/<paramref name="cardMax"/> — the Messages app-window card
-    /// rect, already below the status bar), inset by the same horizontal margin the app's own
-    /// content uses. Not yet slid: the caller shifts it down by <see cref="SlideOffset"/>.
-    /// The title line and every row share ONE inner horizontal padding (<see cref="Pad"/>): the
-    /// title's left edge, the row rects' left edge and (in the draw) the toggle's right inset
-    /// are the same margin, so the card reads with a single inner margin.
+    /// rect, already below the status bar). The panel is centred in the card, at most
+    /// <see cref="MaxWidth"/> wide (scaled) and always leaving <see cref="SideMargin"/> (scaled)
+    /// on either side, and it starts <see cref="TopOffset"/> (scaled) below the card's top so
+    /// the top outline and the drop shadow are never clipped by the header row. Not yet slid:
+    /// the caller shifts it down by <see cref="SlideOffset"/>. The title line and every row
+    /// share ONE inner horizontal padding (<see cref="Pad"/>): the title's left edge, the row
+    /// rects' left edge and (in the draw) the toggle's right inset are the same margin, so the
+    /// card reads with a single inner margin.
     /// </summary>
     public static MenuLayout Layout(Vector2 cardMin, Vector2 cardMax, float scale, int rowCount)
     {
         var pad = Pad * scale;
-        var scrollGap = 2f * scale;
+        var sideMargin = SideMargin * scale;
         var titleH = TitleHeight * scale;
         var titleGap = TitleGap * scale;
         var rowH = RowHeight * scale;
         var rowGap = RowGap * scale;
-        var panelW = MathF.Max(0f, cardMax.X - cardMin.X) - 2f * scrollGap;
+        var usableW = MathF.Max(0f, cardMax.X - cardMin.X - 2f * sideMargin);
+        var panelW = MathF.Min(usableW, MaxWidth * scale);
         var panelH = pad + titleH + titleGap + rowCount * rowH + MathF.Max(0, rowCount - 1) * rowGap + pad;
-        var min = new Vector2(cardMin.X + scrollGap, cardMin.Y);
+        var panelX = cardMin.X + (cardMax.X - cardMin.X - panelW) * 0.5f;
+        var min = new Vector2(panelX, cardMin.Y + TopOffset * scale);
         var max = new Vector2(min.X + panelW, min.Y + panelH);
         var rows = new Rect[rowCount];
         var rowW = panelW - pad * 2f;
@@ -151,7 +172,7 @@ public static class MessagesSettingsMenu
     /// <summary>
     /// The vertical slide offset for a progress <paramref name="t"/> in 0..1: the panel starts
     /// fully above its rest position (−<paramref name="layeredHeight"/>, the panel height plus
-    /// the bar gap) and eases out to 0 (rest, anchored at the top of the app area) over the
+    /// the bar gap) and eases out to 0 (rest, at the layout's top edge below the header) over the
     /// slide — ease-out quad, no bounce and no overshoot (the house curve). Reduced motion is
     /// handled by the caller through <see cref="ReducedMotionPolicy.Step"/>: t snaps to 0/1 and
     /// the offset snaps with it.
