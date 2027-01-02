@@ -222,6 +222,8 @@
     <Compile Include="../WardrobeBridge/Security/TwitchChatParse.cs" Link="TwitchChatParse.cs" />
     <!-- Twitch support links: https-only host-allowlisted link classification (support kinds + social). Pure. -->
     <Compile Include="../WardrobeBridge/Security/TwitchSupportLinks.cs" Link="TwitchSupportLinks.cs" />
+    <!-- Twitch screen geometry: chat column, video card, volume strip, pill row (pure). -->
+    <Compile Include="../WardrobeBridge/Security/TwitchScreenLayout.cs" Link="TwitchScreenLayout.cs" />
   </ItemGroup>
 
 </Project>
