@@ -12,6 +12,7 @@
 
 ### Tablet
 - **Settings moved to the notifications panel** — tap the ⚙ cog in the notifications panel header to open the full Settings screen (the panel closes behind it); the Settings tile is gone from the home screen.
+- **Clearer close and minimize buttons in the status bar** — the ✖ and ➖ symbols now match each other in weight and sit properly centred inside their buttons instead of riding small and high.
 
 ## 0.1.61 — 2027-01-01
 
