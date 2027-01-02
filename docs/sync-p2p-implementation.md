@@ -1,6 +1,12 @@
-# Wardrobe P2P mod-sync — implementation notes
+# Lucarne — Wardrobe P2P mod-sync implementation notes
 
-Status: implemented (control plane, plugin storage, app data plane, Tauri commands, pills).
+Lucarne is the product name for the peer-to-peer outfit/mod sync feature. Internal wire and
+code identifiers keep the historical `sync.*` / `Transfer*` naming (routes `/sync/*`, envelope
+kinds `sync.tx.*`, classes `TransferManifest`, `TransferOutfit`, `SyncStore`, …) — only
+user-visible copy says "Lucarne".
+
+Status: implemented (control plane, plugin storage, app data plane, Tauri commands, pills,
+outfit document with C+/heels legs, local-mod index, swarm seeding rules).
 Not started: UI beyond header pills/system lines (the user designs the rest with another agent).
 
 ## Quick orientation (read these 5 files first)
