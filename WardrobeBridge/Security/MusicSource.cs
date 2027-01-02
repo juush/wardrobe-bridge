@@ -69,7 +69,18 @@ public enum MusicContainer
 
 /// <summary>What kind of source a plan came from — the origin's only job is the live/finite
 /// question (<see cref="MusicOrigin.Live"/> reconnects on drop; everything else ends and stops)
-/// and a log label.</summary>
+/// and a log label.
+///
+/// Where future sources plug in, without touching this file's shape:
+/// - LOCAL FILES: <see cref="MusicPlaybackPlan.FromLocalFile"/> already builds a plan
+///   (path + container + <see cref="Local"/>); a future slice only adds the browsing UI / a
+///   picker and passes the plan to the same <c>TwitchAudioService.PlayPlan</c>. The decode
+///   pipeline needs no change (DirectM4a / Mp3Stream / DirectTs are routed).
+/// - SPOTIFY CONTROL (not audio — Spotify's terms forbid piping their audio elsewhere): a
+///   future Spotify source would NOT produce a MusicPlaybackPlan at all; it would be a separate
+///   control-mode panel (now-playing + transport to the user's own device, the
+///   FantasyPlayer/SpotifyHonorific shape) and never enters the audio pipeline. This enum stays
+///   audio-only — do not add a Spotify audio origin. (Rule from the user decision, 02 Jan 2027.)</summary>
 public enum MusicOrigin
 {
     Unknown = 0,
