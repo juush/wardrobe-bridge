@@ -87,7 +87,7 @@ public static class ModSendPickerModel
         if (reject == "offline")
             return $"{peerLabel} is offline right now.";
         if (reject == "not paired")
-            return "You two are not paired yet — pair in Messages first.";
+            return "You two are not paired yet — pair in Whisper first.";
         if (reject == "blocked")
             return "Mod data is blocked with this friend.";
         if (reject is not null && reject.StartsWith("cooldown", StringComparison.Ordinal))

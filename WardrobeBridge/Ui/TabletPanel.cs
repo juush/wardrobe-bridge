@@ -83,6 +83,9 @@ public sealed class TabletPanel : IUiPanel
     private readonly ProfileCard _profileCard;
     private readonly TransferCard _transferCard = new();
     private readonly Radio.RadioService? _radio;
+    /// <summary>The Overture app's first-run media setup panel (optional components for songs and
+    /// video — never gates the radio stream). Constructed lazily on the first Radio draw.</summary>
+    private RadioSetupPanel? _radioSetup;
     /// <summary>The conversations popped out into their own floating windows (one per peer).</summary>
     private readonly MessagePopout _popout = new();
     /// <summary>The Messages app's status-bar header-action provider (the pilot); registered
@@ -1747,7 +1750,7 @@ public sealed class TabletPanel : IUiPanel
         // The Messages tile is only laid out while the Messenger switch is on; toggling it back on
         // re-appends the tile at its configured cell (SetMessagingEnabled clears the cached list).
         if (MessagingGate.ShouldShowTile(MessagingGate.AppId, _config.MessagingEnabled))
-            _apps.Add(Tile(MessagingGate.AppId, "Messages", "M", AppTheme.Wardrobe.Accent, 0, 1));
+            _apps.Add(Tile(MessagingGate.AppId, "Whisper", "M", AppTheme.Wardrobe.Accent, 0, 1));
         // Same pattern for the Overture tile (Settings "Radio" switch, opt-out).
         if (RadioGate.ShouldShowTile(RadioGate.AppId, _config.RadioEnabled) && _radio is not null)
             _apps.Add(Tile(RadioGate.AppId, "Overture", "R", AppTheme.AetherLens.Accent, 1, 1));
@@ -1843,7 +1846,23 @@ public sealed class TabletPanel : IUiPanel
             dl.AddText(contentPos, TabletChrome.GuiColor(TabletChrome.Muted), "Overture is unavailable in this build.");
             return;
         }
-        _radioScreen ??= new RadioScreen(_radio);
+        // Build the setup panel (+ the installer it drives) lazily on the first Radio draw: the
+        // platform probe only runs here, never in the plugin ctor. Construction is cheap and does
+        // no network work — an install only starts when the user presses Install.
+        if (_radioSetup is null)
+        {
+            try
+            {
+                var configDir = Plugin.PluginInterface.ConfigDirectory.FullName;
+                var installer = new MediaComponentInstaller(configDir, _log);
+                _radioSetup = new RadioSetupPanel(_config, installer, _log);
+            }
+            catch (Exception e)
+            {
+                _log.Warning(e, "Atelier: could not create the media setup panel");
+            }
+        }
+        _radioScreen ??= new RadioScreen(_radio, _radioSetup);
         _radioScreen.Draw(contentPos, contentSize, scale);
     }
 
@@ -2156,10 +2175,10 @@ public sealed class TabletPanel : IUiPanel
         var msgHit = ImGui.InvisibleButton("##settings-messaging", new Vector2(w - 16f * scale, msgRowH));
         if (ImGui.IsItemHovered())
             dl.AddRectFilled(new Vector2(x + 8f * scale, y + 4f * scale), new Vector2(x + w - 8f * scale, y + 4f * scale + msgRowH), TabletChrome.GuiColor(TabletChrome.RowHover), 12f * scale);
-        dl.AddText(new Vector2(x + 24f * scale, y + 4f * scale + 10f * scale), TabletChrome.GuiColor(TabletChrome.Text), "Messaging");
+        dl.AddText(new Vector2(x + 24f * scale, y + 4f * scale + 10f * scale), TabletChrome.GuiColor(TabletChrome.Text), "Whisper");
         var msgSub = _config.MessagingEnabled
-            ? "On — Messages app, pop-outs and message features"
-            : "Off — Messages app hidden, nothing sent or received";
+            ? "On — Whisper app, pop-outs and message features"
+            : "Off — Whisper app hidden, nothing sent or received";
         // Same ellipsis rule as the Appearance rows: fit between the text's left inset and the
         // toggle on the right at the phone width.
         var msgSubMaxW = w - 24f * scale - 44f * scale;

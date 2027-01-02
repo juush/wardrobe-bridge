@@ -361,7 +361,7 @@ internal sealed class MessagesScreen
         _ = _friends.Get();
         if (_messenger is null)
         {
-            DrawEmptyShell(contentPos, contentSize, scale, "Messenger is unavailable.");
+            DrawEmptyShell(contentPos, contentSize, scale, "Whisper is unavailable.");
             return;
         }
         var dl = ImGui.GetWindowDrawList();

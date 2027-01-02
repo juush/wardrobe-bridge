@@ -160,7 +160,7 @@ internal sealed class FloatingChatPanel : IUiPanel
         var windowOpen = false;
         try
         {
-            windowOpen = ImGui.Begin("Wardrobe Messenger##" + peer, flags);
+            windowOpen = ImGui.Begin("Wardrobe Whisper##" + peer, flags);
             if (windowOpen)
             {
             // The float shares the tablet's Wardrobe palette and synced font. Both are popped in

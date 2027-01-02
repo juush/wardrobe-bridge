@@ -413,7 +413,7 @@ internal sealed class MessengerService
         var who = string.IsNullOrWhiteSpace(name) ? "they" : name;
         return s switch
         {
-            TransferState.State.OfferedIn => "offered a Lucarne transfer (answer it in the Messages header)",
+            TransferState.State.OfferedIn => "offered a Lucarne transfer (answer it in the Whisper header)",
             TransferState.State.Accepted => "accepted the Lucarne transfer",
             TransferState.State.Transferring => "Lucarne transfer started",
             TransferState.State.Verified => "Lucarne transfer finished",
@@ -1187,7 +1187,7 @@ internal sealed class MessengerService
         {
             case (SyncPairs.PairState.None, SyncEnvelope.KindSyncRequest):
                 AddMessage(peer, name, outgoing: false,
-                    body: "sent a sync request (answer it in the Messages header)", system: true);
+                    body: "sent a sync request (answer it in the Whisper header)", system: true);
                 break;
             case (SyncPairs.PairState.Requested, SyncEnvelope.KindSyncRequest):
                 // Mutual requests collapsed straight to Paired: say that, not "they asked".
