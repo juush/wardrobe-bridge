@@ -182,6 +182,9 @@
     <!-- Runtime media dependency planning: platform classification (Windows / Wine / Linux),
          pinned component catalogue, and the "radio needs nothing" invariant. Pure. -->
     <Compile Include="../WardrobeBridge/Security/MediaComponentPlan.cs" Link="MediaComponentPlan.cs" />
+    <!-- Media setup rules: component folder/marker names, payload names, progress maths, cap
+         decision, first-run setup panel visibility. Pure. -->
+    <Compile Include="../WardrobeBridge/Security/MediaSetupRules.cs" Link="MediaSetupRules.cs" />
   </ItemGroup>
 
 </Project>

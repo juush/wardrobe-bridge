@@ -242,10 +242,61 @@ public class MediaComponentPlanTests
         Assert.Equal("cba84b26e0df5ae7f74fc66b86a95b866872a86292ebd84fa1e959927edd93bf", deno.Sha256);
         Assert.Equal(42_917_472, deno.SizeBytes);
 
-        // yt-dlp_linux's digest is from the same signed sums; the size is still unverified.
+        // yt-dlp_linux: digest from the same signed sums; size measured 2027-01-02 from the
+        // 2026.10.26 release asset list (a real ELF executable).
         var ytLinux = MediaComponentPlan.FindPin(MediaComponentPlan.Component.YtDlp, "linux")!;
         Assert.Equal("767ba9dce7052aa196f8b12652f433d76de128ba168966fa84b6394d5e6c6795", ytLinux.Sha256);
-        Assert.Equal(0, ytLinux.SizeBytes); // TODO: measure before shipping the downloader.
+        Assert.Equal(41_166_968, ytLinux.SizeBytes);
+
+        // deno Linux zip: digest from the release .sha256sum asset, size from the release list.
+        var denoLinux = MediaComponentPlan.FindPin(MediaComponentPlan.Component.Deno, "linux")!;
+        Assert.Equal("e890975bc2549807bbcc0b584ffafda72cc7c93349dd99c80483dd784f6c4609", denoLinux.Sha256);
+        Assert.Equal(41_963_064, denoLinux.SizeBytes);
+        Assert.Contains("368bca08999e02c6911b8f248167b582276b1f547db5712b6e736d7eda1dbda7", denoLinux.Verification);
+    }
+
+    [Fact]
+    public void Every_downloadable_cell_is_fully_pinned_now_that_the_linux_cells_are_measured()
+    {
+        // No cell may still be TODO/UNVERIFIED: every downloadable asset has a real size and a
+        // 64-char digest. A regression here means a pin went back to "guess it".
+        foreach (var pin in MediaComponentPlan.Catalog)
+        {
+            if (pin.Url.Length == 0)
+                continue; // distro-provided mpv — not a download
+            Assert.True(pin.SizeBytes > 0, $"{pin.Component}/{pin.Platform} has no size");
+            Assert.NotNull(pin.Sha256);
+            Assert.Equal(64, pin.Sha256!.Length);
+            Assert.DoesNotContain("UNVERIFIED", pin.Asset, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public void Mpv_windows_pin_leads_with_the_byte_identical_mirror_because_upstream_rotates()
+    {
+        // zhongfly/mpv-winbuild keeps ~30 days of builds: by 2027-01-02 the pinned upstream URL
+        // was 404 while AetherPhone's mirror still served the same bytes. Sources must therefore
+        // try the mirror first, then the canonical upstream.
+        var mpv = MediaComponentPlan.FindPin(MediaComponentPlan.Component.Mpv, "windows")!;
+        Assert.NotNull(mpv.Mirrors);
+        var sources = mpv.Sources;
+        Assert.True(sources.Count >= 2);
+        Assert.Contains("media.aetherphone.net", sources[0]);
+        Assert.Contains("zhongfly/mpv-winbuild", sources[^1]);
+
+        // The canonical Url is unchanged (the old tests assert on it), only the ordering changes.
+        Assert.Contains("zhongfly/mpv-winbuild", mpv.Url);
+    }
+
+    [Fact]
+    public void A_cell_with_no_mirrors_reports_its_url_as_its_only_source()
+    {
+        var yt = MediaComponentPlan.FindPin(MediaComponentPlan.Component.YtDlp, "windows")!;
+        Assert.Single(yt.Sources);
+        Assert.Equal(yt.Url, yt.Sources[0]);
+
+        var distroMpv = MediaComponentPlan.FindPin(MediaComponentPlan.Component.Mpv, "linux")!;
+        Assert.Empty(distroMpv.Sources);
     }
 
     [Fact]

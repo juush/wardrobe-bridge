@@ -1,8 +1,9 @@
 # Runtime media components — design and pinned catalogue
 
-Status: **planning + pure layer only.** The detector's impure probes and the downloader service
-are NOT written. This document plus `WardrobeBridge/Security/MediaComponentPlan.cs` (and its
-tests) are the dependency-planning contract a follow-up feature builds on.
+Status: **pure layer + installer + first-run panel shipped.** The impure platform probes
+(`Security/MediaPlatformProbe.cs`), the downloader/installer (`Security/MediaComponentInstaller.cs`)
+and the Radio screen's setup panel (`Ui/RadioSetupPanel.cs`) build on the pure contract in
+`WardrobeBridge/Security/MediaComponentPlan.cs` + `MediaSetupRules.cs` (and their tests).
 
 This covers the AetherPhone-style pattern the user asked about: a game media feature that, on
 first use, offers an "Install (N MB)" prompt and downloads a pinned, SHA-256-verified component
@@ -83,15 +84,50 @@ invented.
 
 | Component | Platform cell | Asset | Size | Source | Verification |
 | --- | --- | --- | --- | --- | --- |
-| mpv (libmpv) | Windows native | `mpv-dev-lgpl-x86_64-20261102-git-a687796d9d.7z` → `libmpv-2.dll` | 29,029,444 B archive ✓ (DLL 101,742,080 B) | `github.com/zhongfly/mpv-winbuild/releases/download/2026-11-02-a687796d9d/…` | ✓ release `sha256.txt` + GitHub asset digest; DLL SHA-256 `0c05c3ae…7be41f` |
+| mpv (libmpv) | Windows native | `mpv-dev-lgpl-x86_64-20261102-git-a687796d9d.7z` → `libmpv-2.dll` | 29,029,444 B archive ✓ (DLL 101,742,080 B) | upstream `github.com/zhongfly/mpv-winbuild/...` **now 404** (builds rotate ~30 days); mirror `media.aetherphone.net/guides/deps/mogcast/mpv/2026-11-02-a687796d9d/…` ✓ | ✓ release `sha256.txt` + GitHub asset digest; DLL SHA-256 `0c05c3ae…7be41f` (re-extracted from the mirror 2027-01-02, digest matches) |
 | mpv (libmpv) | Windows under Wine | same Windows asset | same | same | same |
 | mpv (libmpv) | Linux native | `libmpv.so.2` from the distro | n/a | distro package | **not downloaded** (distro-provided) |
-| yt-dlp | Windows native | `yt-dlp.exe` | 23,575,744 B ✓ | `github.com/yt-dlp/yt-dlp/releases/download/2026.10.26/yt-dlp.exe` | ✓ signed `SHA2-256SUMS` digest `f5389d36…177a7d` |
-| yt-dlp | Windows under Wine | `yt-dlp_linux` (native Linux build) | **TODO UNVERIFIED** | `…/2026.10.26/yt-dlp_linux` | ✓ digest `767ba9dc…c6795` (same signed sums); size **TODO** |
-| yt-dlp | Linux native | `yt-dlp_linux` | **TODO UNVERIFIED** | same | ✓ digest; size **TODO** |
-| deno | Windows native | `deno-x86_64-pc-windows-msvc.zip` → `deno.exe` | 42,917,472 B archive ✓ (exe 98,081,568 B) | `github.com/denoland/deno/releases/download/v2.9.8/…` | ✓ release `.sha256sum` + asset digest; exe SHA-256 `92439780…79266` |
+| yt-dlp | Windows native | `yt-dlp.exe` | 23,575,744 B ✓ | `github.com/yt-dlp/yt-dlp/releases/download/2026.10.26/yt-dlp.exe` | ✓ signed `SHA2-256SUMS` digest `f5389d36…177a7d` (re-checked 2027-01-02) |
+| yt-dlp | Windows under Wine | `yt-dlp_linux` (native Linux build) | 41,166,968 B ✓ | `…/2026.10.26/yt-dlp_linux` | ✓ digest `767ba9dc…c6795` (same signed sums); size from the release asset list, ELF magic verified, 2027-01-02 |
+| yt-dlp | Linux native | `yt-dlp_linux` | 41,166,968 B ✓ | same | ✓ digest; size 2027-01-02 |
+| deno | Windows native | `deno-x86_64-pc-windows-msvc.zip` → `deno.exe` | 42,917,472 B archive ✓ (exe 98,081,568 B) | `github.com/denoland/deno/releases/download/v2.9.8/…` | ✓ release `.sha256sum` + asset digest; exe SHA-256 `92439780…79266` (re-checked 2027-01-02) |
 | deno | Windows under Wine | same Windows asset | same | same | same |
-| deno | Linux native | `deno-x86_64-unknown-linux-gnu.zip` → `deno` | **TODO UNVERIFIED** | `…/v2.9.8/deno-x86_64-unknown-linux-gnu.zip` | **TODO UNVERIFIED** (name follows deno's release naming; digest/size unconfirmed) |
+| deno | Linux native | `deno-x86_64-unknown-linux-gnu.zip` → `deno` | 41,963,064 B archive ✓ (binary 96,055,992 B) | `…/v2.9.8/deno-x86_64-unknown-linux-gnu.zip` | ✓ release `deno-x86_64-unknown-linux-gnu.zip.sha256sum` digest `e890975b…f6c4609`; binary SHA-256 `368bca08…da7`, measured 2027-01-02 |
+
+### Pin update, 2027-01-02
+
+All six downloadable cells are now fully pinned (asset size + SHA-256), so the catalogue has no
+`TODO UNVERIFIED` cells left. Two things changed on the Linux side and one on Windows:
+
+- **yt-dlp**: the pins stay on **2026.10.26** — later releases (2026.11.23+) break YouTube
+  resolution (an "unrecognized [" error reported by players on that version, matching
+  AetherPhone's note). The pinned `yt-dlp_linux` is 41,166,968 B (ELF executable), same signed
+  `SHA2-256SUMS` digest as before.
+- **deno** (Linux): the gnu x86_64 zip name follows deno's release naming; the digest now comes
+  from the release's own `.sha256sum` asset and the size from its asset list.
+- **mpv** (Windows): `zhongfly/mpv-winbuild` only keeps ~30 days of builds, so the pinned
+  2026-11-02 build's upstream URL was already **404** on 2027-01-02. The `Pin` now carries a
+  `Mirrors` list that is tried **first** — AetherPhone's byte-identical mirror
+  (`media.aetherphone.net/…/2026-11-02-a687796d9d/…`) — with the canonical upstream URL kept as
+  the last source. A mirror is only a transport choice: the archive is still checked against the
+  pinned SHA-256 and the extracted `libmpv-2.dll` is checked against its payload digest
+  (`0c05c3ae…7be41f`), so a mirror cannot substitute bytes.
+
+### What the downloader contacts (data-collection note)
+
+Installing a component is **user-initiated** — the user presses the Install button on the
+Radio screen's setup panel; there is no silent background download. Each install contacts one of
+the pinned hosts:
+
+- `github.com` (via `objects.githubusercontent.com`, the release asset CDN) — the asset itself
+  plus the redirects GitHub issues for release downloads;
+- `media.aetherphone.net` — AetherPhone's mirror of the pinned mpv build (tried first);
+- `objects.githubusercontent.com` is also where `github.com/denoland/...` and
+  `github.com/yt-dlp/...` redirect.
+
+Only a plain `GET` per asset is made; nothing is uploaded and no identifier is sent beyond the
+`WardrobeAtelier-Media/1.0` User-Agent and the requested file. The Radio stream itself never
+touches any of these hosts (radio needs no component).
 
 ### Runtime invocation difference per platform
 
@@ -185,10 +221,14 @@ kept.
 
 ## 7. Follow-up (not done here)
 
-1. The **impure probes** filling `MediaComponentPlan.Probe` (ntdll exports, registry, `Z:` root,
-   env names) — and wiring `Classify`/`Plan` to the plugin.
-2. The **downloader service**: HTTP fetch with caps, SHA-256 verify, staged extraction, marker
-   files, per-component retry, the first-run prompt.
-3. Measure the **TODO UNVERIFIED** cells (yt-dlp_linux size, deno Linux zip name/size/digest) and
-   fill them in before those cells are ever downloadable.
-4. Any feature code that actually consumes these components — radio is excluded and must stay so.
+1. ~~The **impure probes**~~ — done in `Security/MediaPlatformProbe.cs` (ntdll exports, registry,
+   `Z:` root, env names; cached lazily on the first Radio open).
+2. ~~The **downloader service**~~ — done in `Security/MediaComponentInstaller.cs` (HTTP fetch with
+   caps, streamed SHA-256 verify, SharpCompress extraction for 7z/zip, marker files, atomic
+   replace, per-component retry) plus the Radio screen's first-run setup panel
+   (`Ui/RadioSetupPanel.cs`).
+3. ~~Measure the **TODO UNVERIFIED** cells~~ — done 2027-01-02; see "Pin update, 2027-01-02"
+   above. The mpv upstream 404 is handled with the mirror-first `Pin.Mirrors` list.
+4. Any feature code that actually consumes these components (playing a song/video link, i.e.
+   wiring the player to libmpv/yt-dlp/deno) — radio is excluded and must stay so. The setup panel
+   currently shows on first Radio open and is dismissible; nothing gates the radio stream.

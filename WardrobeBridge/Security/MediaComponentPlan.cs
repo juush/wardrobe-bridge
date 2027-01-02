@@ -120,6 +120,11 @@ public static class MediaComponentPlan
     /// <param name="Platform">The OS family this artefact belongs to ("windows" or "linux") —
     /// the cell key, not the Wine split. The Wine split is applied in <see cref="Plan(Platform)"/>
     /// because yt-dlp chooses the LINUX artefact under Wine even though the OS is Windows.</param>
+    /// <param name="Mirrors">Alternative URLs that serve the SAME bytes as <see cref="Url"/>, tried
+    /// BEFORE it. Needed because upstream runtimes rotate their release assets: the pinned
+    /// zhongfly/mpv-winbuild build was already gone from GitHub when the downloader was written
+    /// (2027-01-02), while a byte-identical mirror stayed up. Empty for cells that are served
+    /// directly. Every mirror must carry the same <see cref="Sha256"/> or it is rejected.</param>
     public sealed record Pin(
         Component Component,
         string Platform,
@@ -127,7 +132,26 @@ public static class MediaComponentPlan
         string Url,
         long SizeBytes,
         string? Sha256,
-        string Verification);
+        string Verification,
+        IReadOnlyList<string>? Mirrors = null)
+    {
+        /// <summary>Every URL that may serve this pin, in the order the downloader should try:
+        /// the mirrors first, then the canonical upstream. A mirror is only ever a transport
+        /// choice — the bytes are checked against <see cref="Sha256"/> like any other source.</summary>
+        public IReadOnlyList<string> Sources
+        {
+            get
+            {
+                if (Mirrors is not { Count: > 0 })
+                    return string.IsNullOrEmpty(Url) ? Array.Empty<string>() : [Url];
+                var list = new List<string>(Mirrors.Count + 1);
+                for (var i = 0; i < Mirrors.Count; i++)
+                    if (!string.IsNullOrEmpty(Mirrors[i])) list.Add(Mirrors[i]);
+                if (!string.IsNullOrEmpty(Url)) list.Add(Url);
+                return list;
+            }
+        }
+    }
 
     /// <summary>One component's decision for the queried platform.</summary>
     /// <param name="Needed">True when this component must exist for the feature to work here.</param>
@@ -146,17 +170,22 @@ public static class MediaComponentPlan
     // docs/dependency-components.md. A missing cell fails the pin tests on purpose.
     // ---------------------------------------------------------------------------------------
 
-    /// <summary>yt-dlp release tag the pins follow (matches AetherPhone's pin).</summary>
+    /// <summary>yt-dlp release tag the pins follow (matches AetherPhone's pin; 2026.11.23 and
+    /// later break YouTube resolution — see the note in docs/dependency-components.md).</summary>
     public const string YtDlpVersion = "2026.10.26";
 
-    /// <summary>deno release tag the Windows pin follows.</summary>
+    /// <summary>deno release tag the pins follow.</summary>
     public const string DenoVersion = "v2.9.8";
 
     /// <summary>The mpv build the Windows pin follows.</summary>
     public const string MpvVersion = "2026-11-02-a687796d9d";
 
+    /// <summary>When the Linux-side cells and the mpv mirror were measured (2027-01-02).</summary>
+    public const string MeasuredOn = "2027-01-02";
+
     // yt-dlp 2026.10.26 — Windows exe. Digest from that release's signed SHA2-256SUMS; the size
-    // is AetherPhone's measured value for the same asset.
+    // is AetherPhone's measured value for the same asset. Re-verified against the GitHub release
+    // asset list 2027-01-02 (size 23_575_744, digest identical).
     internal static readonly Pin YtDlpWindows = new(
         Component.YtDlp, "windows", "yt-dlp.exe",
         $"https://github.com/yt-dlp/yt-dlp/releases/download/{YtDlpVersion}/yt-dlp.exe",
@@ -166,22 +195,29 @@ public static class MediaComponentPlan
     // Under Wine yt-dlp.exe can die on start with SIGFPE (AetherPhone documents it for 2026.10.26
     // as well), so the Wine cell uses the NATIVE Linux build launched through Wine's unix-spawn
     // bridge (__wine_unix_spawnvp), chmod +x first. Digest from the same signed SHA2-256SUMS;
-    // the size was not measured here.
+    // size measured from the 2026.10.26 release asset list 2027-01-02 (41,166,968 B; a real ELF
+    // executable, verified by magic). Both OS-family yt-dlp cells are now fully pinned.
     internal static readonly Pin YtDlpLinux = new(
-        Component.YtDlp, "linux", "yt-dlp_linux (TODO UNVERIFIED size)",
+        Component.YtDlp, "linux", "yt-dlp_linux",
         $"https://github.com/yt-dlp/yt-dlp/releases/download/{YtDlpVersion}/yt-dlp_linux",
-        0 /* TODO UNVERIFIED size */, "767ba9dce7052aa196f8b12652f433d76de128ba168966fa84b6394d5e6c6795",
-        "SHA2-256SUMS (signed by the yt-dlp key); size TODO UNVERIFIED");
+        41_166_968, "767ba9dce7052aa196f8b12652f433d76de128ba168966fa84b6394d5e6c6795",
+        "SHA2-256SUMS (signed by the yt-dlp key); size measured " + MeasuredOn
+        + " from the 2026.10.26 release asset list");
 
     // libmpv — Windows asset is zhongfly/mpv-winbuild's .7z, extracted to libmpv-2.dll. Both
-    // archive and extracted-DLL size+digest are the AetherPhone 2026-11-03 measurements.
+    // archive and extracted-DLL size+digest are the AetherPhone 2026-11-03 measurements; the
+    // extracted DLL digest was re-verified by extracting the mirrored archive 2027-01-02.
+    // zhongfly/mpv-winbuild keeps about 30 days of builds, so the pinned upstream URL was already
+    // 404 on 2027-01-02; AetherPhone's byte-identical mirror leads the source list, and the
+    // extractor still verifies the pinned SHA-256 so a mirror cannot substitute bytes.
     internal static readonly Pin MpvWindows = new(
         Component.Mpv, "windows",
         "mpv-dev-lgpl-x86_64-20261102-git-a687796d9d.7z -> libmpv-2.dll",
         "https://github.com/zhongfly/mpv-winbuild/releases/download/2026-11-02-a687796d9d/mpv-dev-lgpl-x86_64-20261102-git-a687796d9d.7z",
         29_029_444, "8b61f89716f31a6a1a3c85dc9a16bd7c57c77062b843af8cc8b78f6b5912d2e9",
         "release sha256.txt + GitHub asset digest; libmpv-2.dll SHA-256 "
-        + "0c05c3ae5f54563dcd69bed60c69d4baa0a5c19f95a044c5c4c0a253197be41f");
+        + "0c05c3ae5f54563dcd69bed60c69d4baa0a5c19f95a044c5c4c0a253197be41f",
+        Mirrors: ["https://media.aetherphone.net/guides/deps/mogcast/mpv/2026-11-02-a687796d9d/mpv-dev-lgpl-x86_64-20261102-git-a687796d9d.7z"]);
 
     // Linux mpv: no bundled download — the distro's libmpv.so.2 is used. Empty URL means "not a
     // download" and the decision's Pin is null.
@@ -192,6 +228,8 @@ public static class MediaComponentPlan
         "distro package, not downloaded");
 
     // deno — Windows asset is denoland/deno's x86_64-pc-windows-msvc zip, extracted to deno.exe.
+    // Re-verified against the v2.9.8 release asset list 2027-01-02: size 42_917_472, digest
+    // identical, inner deno.exe 98_081_568 B with the pinned digest.
     internal static readonly Pin DenoWindows = new(
         Component.Deno, "windows", "deno-x86_64-pc-windows-msvc.zip -> deno.exe",
         $"https://github.com/denoland/deno/releases/download/{DenoVersion}/deno-x86_64-pc-windows-msvc.zip",
@@ -199,15 +237,17 @@ public static class MediaComponentPlan
         "release .sha256sum + GitHub asset digest; deno.exe SHA-256 "
         + "924397800533d3eb0ed0c889b20ad70e18b970d93acd8135bc043f425e528266");
 
-    // TODO(UNVERIFIED): the Linux deno asset name/size/digest was not confirmed from an upstream
-    // source in this session. The gnu x86_64 zip name follows deno's release naming; the digest
-    // and size are deliberately left null/0 until confirmed.
+    // deno — Linux asset is denoland/deno's x86_64-unknown-linux-gnu zip, extracted to `deno`.
+    // Measured 2027-01-02 from the v2.9.8 release: zip 41,963,064 B with digest from the
+    // release's deno-x86_64-unknown-linux-gnu.zip.sha256sum asset, and the inner `deno` binary
+    // 96,055,992 B with its own digest (extracted here). The Linux cell is now fully pinned.
     internal static readonly Pin DenoLinux = new(
-        Component.Deno, "linux",
-        "deno-x86_64-unknown-linux-gnu.zip -> deno  (TODO UNVERIFIED)",
+        Component.Deno, "linux", "deno-x86_64-unknown-linux-gnu.zip -> deno",
         $"https://github.com/denoland/deno/releases/download/{DenoVersion}/deno-x86_64-unknown-linux-gnu.zip",
-        0 /* TODO UNVERIFIED size */, null /* TODO UNVERIFIED digest */,
-        "TODO UNVERIFIED — release .sha256sum once confirmed");
+        41_963_064, "e890975bc2549807bbcc0b584ffafda72cc7c93349dd99c80483dd784f6c4609",
+        "release deno-x86_64-unknown-linux-gnu.zip.sha256sum; deno SHA-256 "
+        + "368bca08999e02c6911b8f248167b582276b1f547db5712b6e736d7eda1dbda7 (measured "
+        + MeasuredOn + ")");
 
     /// <summary>The whole catalogue (both OS-family cells for each component). This is the one
     /// place the pins live; the tests iterate it to prove no cell is missing.</summary>
