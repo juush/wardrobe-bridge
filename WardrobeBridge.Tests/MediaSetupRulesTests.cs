@@ -223,6 +223,43 @@ public class MediaSetupRulesTests
     }
 
     [Fact]
+    public void Unknown_platform_plans_no_rows_so_the_setup_panel_stays_hidden()
+    {
+        // A probe that throws degrades to Unknown (MediaPlatformProbe.Compute). Unknown plans
+        // nothing, so there is no setup panel — the same "nothing to download" outcome as a
+        // native-Windows process for the radio stream, which needs no component anywhere.
+        Assert.Empty(MediaComponentPlan.Plan(MediaComponentPlan.Platform.Unknown));
+
+        var rows = new List<(MediaComponentPlan.Decision, bool, bool)>();
+        foreach (var decision in MediaComponentPlan.Plan(MediaComponentPlan.Platform.Unknown))
+            rows.Add((decision, false, false));
+        Assert.False(MediaSetupRules.ShouldShowPanel(rows));
+    }
+
+    [Fact]
+    public void Each_platform_plan_shows_the_rows_it_should_on_a_fresh_install()
+    {
+        // Windows native: three downloadable rows (mpv, yt-dlp, deno) on a fresh install.
+        var win = MediaComponentPlan.Plan(MediaComponentPlan.Platform.WindowsNative)
+            .Select(d => (d, false, false)).ToList();
+        Assert.True(MediaSetupRules.ShouldShowPanel(win));
+        Assert.All(win, r => Assert.True(r.Item1.Pin is not null));
+
+        // Wine: same three rows (yt-dlp is the native Linux cell, still a download).
+        var wine = MediaComponentPlan.Plan(MediaComponentPlan.Platform.WindowsUnderWine)
+            .Select(d => (d, false, false)).ToList();
+        Assert.True(MediaSetupRules.ShouldShowPanel(wine));
+
+        // Linux native: mpv is a distro info row (no Pin), yt-dlp + deno are downloads.
+        var linux = MediaComponentPlan.Plan(MediaComponentPlan.Platform.LinuxNative)
+            .Select(d => (d, false, false)).ToList();
+        Assert.True(MediaSetupRules.ShouldShowPanel(linux));
+        var mpvRow = linux.Single(r => r.Item1.Component == MediaComponentPlan.Component.Mpv);
+        Assert.Null(mpvRow.Item1.Pin);
+        Assert.True(MediaSetupRules.ShouldShowRow(mpvRow.Item1, installed: false, dismissed: false));
+    }
+
+    [Fact]
     public void Every_failure_kind_has_english_copy_and_none_is_empty()
     {
         foreach (var kind in Enum.GetValues<MediaSetupRules.FailureKind>())

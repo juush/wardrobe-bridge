@@ -14,15 +14,17 @@ namespace WardrobeBridge.Ui;
 internal sealed class RadioScreen
 {
     private readonly RadioService _radio;
+    private readonly RadioSetupPanel? _setup;
 
     // Layout constants in unscaled units, following KupoScreen's U(scale) pattern.
     private const float UnitPx = 1f;
     private const float MarginUnits = 12f;
     private const float GapUnits = 10f;
 
-    public RadioScreen(RadioService radio)
+    public RadioScreen(RadioService radio, RadioSetupPanel? setup = null)
     {
         _radio = radio;
+        _setup = setup;
     }
 
     private static float U(float scale) => UnitPx * scale;
@@ -57,6 +59,12 @@ internal sealed class RadioScreen
         _playFillT = WardrobeBridge.Security.ReducedMotionPolicy.Enabled
             ? playT
             : _playFillT + (playT - _playFillT) * MathF.Min(1f, ImGui.GetIO().DeltaTime / 0.18f);
+
+        // ---- Optional media setup panel (first Radio open; never gates the player) ---------
+        // Additive: rows for the platform's missing components sit above the player; the stream
+        // below stays fully usable whether the panel is open, dismissed, or done.
+        if (_setup is not null)
+            y = _setup.Draw(contentPos, w, y, scale);
 
         // ---- State line --------------------------------------------------------------------
         // No in-screen "Overture" title (status-bar relocation): the status bar's centre pill

@@ -296,5 +296,21 @@ public sealed class Configuration : IPluginConfiguration
     /// once. Null-safe for configs written before this field existed.</summary>
     public string? WhatsNewSeenVersion { get; set; }
 
+    // ---- Runtime media components (Radio screen setup panel) --------------------------------
+    // Per-component "Not now": dismissing a row hides it for good until the feature that needs
+    // that component is used again (see Security/MediaSetupRules.ShouldShowRow). Additive and
+    // default false, so configs written before these fields exist read as "not dismissed" and
+    // the first-run panel appears as expected. Radio itself never needs a component — these
+    // flags only ever hide the optional setup rows.
+
+    /// <summary>The user dismissed the libmpv video engine row ("Not now").</summary>
+    public bool MediaDismissedMpv { get; set; }
+
+    /// <summary>The user dismissed the yt-dlp link resolver row ("Not now").</summary>
+    public bool MediaDismissedYtDlp { get; set; }
+
+    /// <summary>The user dismissed the Deno JS runtime row ("Not now").</summary>
+    public bool MediaDismissedDeno { get; set; }
+
     public void Save(IDalamudPluginInterface pi) => pi.SavePluginConfig(this);
 }
