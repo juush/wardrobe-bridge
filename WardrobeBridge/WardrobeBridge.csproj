@@ -24,6 +24,12 @@
          PlayLive with PCM16). NLayer is a fully managed MPEG decoder (no Windows ACM), the
          same stack Aetherphone ships in game. -->
     <PackageReference Include="NLayer.NAudioSupport" Version="2.0.0" />
+    <!-- Twitch audio (Overture app): AAC-LC 48 kHz stereo decoding via the MediaFoundationReader
+         / MediaFoundationResampler in NAudio.Wasapi (NOT NAudio.WinMM — verified by reflection:
+         MediaFoundationReader lives in the Wasapi assembly). The managed MP3 path in Radio/
+         keeps using NLayer; this package adds the Media Foundation (Windows/Proton) decode for
+         the Twitch HLS containers. -->
+    <PackageReference Include="NAudio.Wasapi" Version="2.3.0" />
     <!-- WebP decode for remote tablet pictures/avatars (Security/WebpDecoder.cs): Dalamud's
          texture loader cannot decode WebP and the desktop app uploads WebP for PNG/WebP
          sources, so the tablet decodes those itself. Pure managed, no extra dependencies. -->
