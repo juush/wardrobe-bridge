@@ -53,6 +53,9 @@ public sealed class Plugin : IDalamudPlugin
     {
         _configuration = PluginInterface.GetPluginConfig() as Configuration ?? new Configuration();
         Ui.TabletFont.Directory = PluginInterface.ConfigDirectory.FullName;
+        // Media platform probe: only hands over the log here — the classification itself is
+        // computed lazily on the first Radio open (Security/MediaPlatformProbe.cs).
+        Security.MediaPlatformProbe.Configure(Log);
         // The notifications panel's profile-picture bubble caches its avatar file under the
         // plugin config folder (avatars/) and uploads its texture on the framework thread via
         // the texture provider — both are wired once here, before any draw.
