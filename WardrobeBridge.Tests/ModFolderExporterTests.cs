@@ -275,3 +275,79 @@ public class ModSendStoreTests
         Assert.Equal("/mods/Halcyon/b.mdl", store.ResolvePath("Halcyon", HashB));
     }
 }
+
+
+/// <summary>Receiver-side accepted-offer queue (GET /sync/pending → /sync/pending/ack), plus
+/// the sender's accepted-outgoing rows.</summary>
+public class ModSendQueueTests
+{
+    private static ModSendQueue.Row Row(string tx, string peer = "nyx@ravana", bool incoming = true, string folder = "")
+        => new()
+        {
+            Tx = tx,
+            Peer = peer,
+            Mod = "Halcyon Top",
+            Author = "Nyx",
+            Files = 3,
+            Bytes = 4096,
+            CapBytes = 2L * 1024 * 1024 * 1024,
+            KeyHex = TransferCrypto.GenerateKeyHex(),
+            Channel = "txn:" + tx,
+            Folder = folder,
+            Incoming = incoming,
+        };
+
+    [Fact]
+    public void Put_refuses_malformed_ids_and_channels()
+    {
+        var q = new ModSendQueue();
+        Assert.False(q.Put(Row("BAD")));
+        var wrongChannel = Row("0123456789abcdef");
+        wrongChannel.Channel = "txn:other";
+        Assert.False(q.Put(wrongChannel));
+        Assert.Empty(q.Rows);
+    }
+
+    [Fact]
+    public void Put_keeps_one_row_per_tx_and_ack_removes_it()
+    {
+        var q = new ModSendQueue();
+        Assert.True(q.Put(Row("0123456789abcdef")));
+        var replaced = Row("0123456789abcdef");
+        replaced.Mod = "Second Name";
+        Assert.True(q.Put(replaced));
+        Assert.Single(q.Rows);
+        Assert.Equal("Second Name", q.ForTx("0123456789abcdef")!.Mod);
+        Assert.True(q.Ack("0123456789abcdef"));
+        Assert.False(q.Ack("0123456789abcdef"));
+        Assert.Null(q.ForTx("0123456789abcdef"));
+    }
+
+    [Fact]
+    public void Rows_carry_the_cap_the_card_showed_and_the_key_and_channel()
+    {
+        var q = new ModSendQueue();
+        var r = Row("0123456789abcdef");
+        q.Put(r);
+        var got = q.ForTx("0123456789abcdef")!;
+        Assert.Equal(r.CapBytes, got.CapBytes);
+        Assert.Equal(r.KeyHex, got.KeyHex);
+        Assert.Equal("txn:0123456789abcdef", got.Channel);
+        Assert.True(got.Incoming);
+    }
+
+    [Fact]
+    public void Queue_is_bounded_and_remove_peer_clears_its_rows()
+    {
+        var q = new ModSendQueue();
+        for (var i = 0; i < ModSendQueue.MaxRows + 3; i++)
+            q.Put(Row(i.ToString("x16")));
+        Assert.Equal(ModSendQueue.MaxRows, q.Rows.Count);
+        q.Put(Row("aaaaaaaaaaaaaaaa", peer: "fox@ravana"));
+        q.Put(Row("bbbbbbbbbbbbbbbb", peer: "fox@ravana"));
+        Assert.Equal(2, q.Rows.Count(r => r.Peer == "fox@ravana"));
+        q.RemovePeer("fox@ravana");
+        Assert.Equal(0, q.Rows.Count(r => r.Peer == "fox@ravana"));
+        Assert.NotEmpty(q.Rows);
+    }
+}

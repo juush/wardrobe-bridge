@@ -98,6 +98,11 @@ public sealed class HttpBridge : IDisposable
         PublishTokenFile();
     }
 
+    /// <summary>The messenger service (set by the Plugin after both exist): the /sync/pending
+    /// + /sync/modfile routes read the mod-send queue and the sender's exported index.</summary>
+    private Ui.MessengerService? _messenger;
+    internal void AttachMessenger(Ui.MessengerService? messenger) => _messenger = messenger;
+
     /// <summary>Mirror the token into the Penumbra config folder for the desktop app.</summary>
     private void PublishTokenFile()
     {
@@ -570,6 +575,14 @@ public sealed class HttpBridge : IDisposable
             return new(200, new { ok = true, blobs = _syncStore.OnDiskHashes().Count, bytes = _syncStore.CacheBytes(), cap_bytes = _config.SyncStorageCapBytes > 0 ? _config.SyncStorageCapBytes : BlobStore.DefaultCapBytes, mods = _syncStore.TrackedMods().Count });
         if (req.Method == "GET" && req.Path == "/sync/live/state")
             return HandleSyncLiveState();
+        if (req.Method == "GET" && req.Path == "/sync/pending")
+            return HandleSyncPending();
+        if (req.Method == "POST" && req.Path == "/sync/pending/ack")
+            return HandleSyncPendingAck(req);
+        if (req.Method == "GET" && req.Path == "/sync/modfile")
+            return HandleSyncModFile(req);
+        if (req.Method == "GET" && req.Path == "/sync/modfile/sender")
+            return HandleSyncModFileSender(req);
 
         return new(404, new { error = "Not found." });
     }
@@ -1199,6 +1212,119 @@ public sealed class HttpBridge : IDisposable
     /// <summary>GET /sync/live/state → the live-mirror receiver's cap facts: cache bytes so
     /// far, the effective cap (config cap, or the BlobStore default when 0), and whether a
     /// pair mirror is paused by the cap. Pushed by the plugin when a cap pause flips.</summary>
+    /// <summary>GET /sync/pending -> the mod-send queue rows (receiver offers the user accepted
+    /// in game + sender offers the peer accepted). The app polls this, runs the relay data
+    /// plane per row and acks. Camel-case row shape matches lib/sync-mod-send.ts PendingModSend.</summary>
+    private HttpResponse HandleSyncPending()
+    {
+        var q = _messenger?.ModSendQueue;
+        if (q is null)
+            return new(200, new { ok = true, pending = Array.Empty<object>() });
+        var rows = q.Rows.Select(r => new
+        {
+            tx = r.Tx,
+            peer = r.Peer,
+            mod = r.Mod,
+            author = r.Author,
+            files = r.Files,
+            bytes = r.Bytes,
+            capBytes = r.CapBytes,
+            channel = r.Channel,
+            keyHex = r.KeyHex,
+            folder = r.Folder,
+            incoming = r.Incoming,
+        }).ToList();
+        return new(200, new { ok = true, pending = rows });
+    }
+
+    /// <summary>POST /sync/pending/ack { tx, outcome } -> the app is done with a row (done,
+    /// failed, declined, cancelled all clear it; the plugin never re-offers an acked tx).</summary>
+    private HttpResponse HandleSyncPendingAck(HttpRequest req)
+    {
+        JObject json;
+        try { json = JObject.Parse(req.Body); }
+        catch { return new(400, new { error = "Invalid JSON body." }); }
+        var tx = json.Value<string>("tx");
+        if (string.IsNullOrWhiteSpace(tx) || !TransferEnvelopes.IsValidTransferId(tx))
+            return new(400, new { error = "Expected { tx: transfer id, outcome?: string }." });
+        var removed = _messenger?.ModSendQueue.Ack(tx!) ?? false;
+        return new(200, new { ok = true, removed });
+    }
+
+    /// <summary>GET /sync/modfile?mod=&lt;folder&gt;&amp;hash=&lt;sha256&gt; -> the SENDER's file
+    /// bytes (the sender-side app driver's readFile). Resolution is hash-only through the
+    /// sender's exported index (<see cref="ModSendStore"/>): the plugin never reads a path a
+    /// request names, only hashes of the mod it actually offered. 404 unknown hash/folder.</summary>
+    private HttpResponse HandleSyncModFile(HttpRequest req)
+    {
+        var folder = QueryParam(req, "mod");
+        var hash = QueryParam(req, "hash");
+        var path = _messenger?.ModSend.ResolvePath(folder, hash);
+        if (path is null)
+            return new(404, new { error = "no such offered file" });
+        try
+        {
+            var bytes = File.ReadAllBytes(path);
+            return new(200, bytes, "application/octet-stream");
+        }
+        catch (Exception e)
+        {
+            _log.Warning(e, "Atelier: mod file read failed");
+            return new(410, new { error = "mod file unavailable" });
+        }
+    }
+
+    /// <summary>GET /sync/modfile/sender?tx=&lt;tx&gt; -> the sender-side key + manifest for an
+    /// outgoing offer the peer accepted: { keyHex, manifest: {mods:[...]}, folder }. The app's
+    /// runSender reads each file through /sync/modfile by hash and folder. 404 when the offer
+    /// is gone (ended/cancelled).</summary>
+    private HttpResponse HandleSyncModFileSender(HttpRequest req)
+    {
+        var tx = QueryParam(req, "tx");
+        if (string.IsNullOrWhiteSpace(tx) || !TransferEnvelopes.IsValidTransferId(tx))
+            return new(400, new { error = "Expected ?tx=<transfer id>." });
+        var row = _messenger?.ModSendQueue.ForTx(tx!);
+        if (row is null || row.Incoming)
+            return new(404, new { error = "no outgoing offer for that transfer." });
+        var entry = _messenger!.ModSend.ForPeer(row.Peer);
+        if (entry is null)
+            return new(404, new { error = "no exported mod for that transfer." });
+        // The manifest the exporter produced is rebuilt from the exported index (same files,
+        // same hashes/sizes/game paths); the app needs the file list to drive the have-exchange.
+        var manifest = new TransferManifest();
+        var mod = new TransferManifest.ModEntry { Name = entry.Name, Author = entry.Author };
+        foreach (var (hash, fullPath) in entry.PathByHash)
+        {
+            long size;
+            try { size = new FileInfo(fullPath).Length; }
+            catch { return new(410, new { error = "mod file unavailable" }); }
+            var gamePath = entry.GamePaths.TryGetValue(hash, out var gp) ? gp : "";
+            if (string.IsNullOrEmpty(gamePath)) continue;
+            mod.Files.Add(new TransferManifest.FileEntry { Hash = hash, Size = size, GamePath = gamePath });
+        }
+        manifest.Mods.Add(mod);
+        var validated = TransferManifest.Validate(manifest, out var error);
+        if (validated is null)
+            return new(409, new { error = error ?? "invalid manifest" });
+        return new(200, new
+        {
+            ok = true,
+            keyHex = row.KeyHex,
+            folder = entry.FolderName,
+            manifest = new
+            {
+                versionNumber = TransferManifest.Version,
+                mods = validated.Mods.Select(m => new
+                {
+                    name = m.Name,
+                    author = m.Author,
+                    version = m.Version,
+                    files = m.Files.Select(f => new { hash = f.Hash, size = f.Size, gamePath = f.GamePath }).ToList(),
+                }).ToList(),
+            },
+        });
+    }
+
     private HttpResponse HandleSyncLiveState()
     {
         var cap = _config.SyncStorageCapBytes > 0 ? _config.SyncStorageCapBytes : BlobStore.DefaultCapBytes;

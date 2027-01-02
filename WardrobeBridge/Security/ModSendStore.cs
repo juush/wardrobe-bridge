@@ -28,6 +28,8 @@ public sealed class ModSendStore
         public long Bytes { get; init; }
         /// <summary>hash → absolute path on disk (the exporter's <see cref="ModFolderExporter.ExportedFile"/>).</summary>
         public IReadOnlyDictionary<string, string> PathByHash { get; init; } = new Dictionary<string, string>();
+        /// <summary>hash → forward-slash game path (the manifest's GamePath for that file).</summary>
+        public IReadOnlyDictionary<string, string> GamePaths { get; init; } = new Dictionary<string, string>();
     }
 
     private readonly Dictionary<string, Entry> _byPeer = new(StringComparer.OrdinalIgnoreCase);

@@ -167,6 +167,9 @@
     <Compile Include="../WardrobeBridge/Security/ModFolderExporter.cs" Link="ModFolderExporter.cs" />
     <!-- Sender-side file index for the mod-send flow: per-peer offer + hash -> disk path. Pure. -->
     <Compile Include="../WardrobeBridge/Security/ModSendStore.cs" Link="ModSendStore.cs" />
+    <!-- Receiver-side pending queue for accepted mod offers (+ sender-side accepted-outgoing
+         rows): the app polls GET /sync/pending, acks /sync/pending/ack. Pure. -->
+    <Compile Include="../WardrobeBridge/Security/ModSendPending.cs" Link="ModSendPending.cs" />
   </ItemGroup>
 
 </Project>

@@ -55,6 +55,36 @@ internal sealed class MessengerService
     /// /sync/modfile route resolves hashes through it).</summary>
     private readonly ModSendStore _modSend = new();
 
+    /// <summary>Receiver-side queue of accepted mod offers awaiting the app's data plane
+    /// (GET /sync/pending); also the sender's per-tx key/manifest ledger the app reads to
+    /// stream an accepted outgoing offer.</summary>
+    private readonly ModSendQueue _modSendQueue = new();
+
+    /// <summary>The mod-send pending queue (the HttpBridge /sync/pending routes read it).</summary>
+    public ModSendQueue ModSendQueue => _modSendQueue;
+
+    /// <summary>Live receiver storage cap (from Configuration.SyncStorageCapBytes): the
+    /// accepted-row snapshot records it so the app shows the same number the card showed and
+    /// never silently raises it.</summary>
+    private Func<long>? _capBytes;
+    public void SetTransferCapProvider(Func<long> capBytes) => _capBytes = capBytes;
+
+    /// <summary>Per-peer offer details from the last offer either direction: the key, the
+    /// summary and the mod name/author the offer envelope carried. Kept for the accepted
+    /// transfer's data plane: the receiver's accepted row needs the key + channel; the sender's
+    /// outgoing row needs the key + manifest to stream once the peer accepts. In memory only.</summary>
+    private sealed class OfferInfo
+    {
+        public string KeyHex = "";
+        public string Channel = "";
+        public string Mod = "";
+        public string Author = "";
+        public int Files;
+        public long Bytes;
+        public bool Incoming;
+    }
+    private readonly Dictionary<string, OfferInfo> _offerInfo = new(StringComparer.OrdinalIgnoreCase);
+
     /// <summary>The current transfer state for a peer (Idle when none).</summary>
     public TransferState.State TransferStateOf(string peer)
     {
@@ -171,6 +201,7 @@ internal sealed class MessengerService
             Files = exported.Files.Count,
             Bytes = exported.Bytes,
             PathByHash = exported.Files.ToDictionary(f => f.Hash, f => f.FullPath, StringComparer.OrdinalIgnoreCase),
+            GamePaths = exported.Files.ToDictionary(f => f.Hash, f => f.GamePath, StringComparer.OrdinalIgnoreCase),
         };
         if (!ProposeCore(peer, exported.Manifest.Mods.Count, exported.Files.Count, exported.Bytes, exported.Name, exported.Author, entry))
         {
@@ -228,12 +259,23 @@ internal sealed class MessengerService
             var o = tx.Propose(id);
             if (o.Reply != TransferState.Reply.SendOffer)
                 return false;
-            var env = TransferEnvelopes.BuildOffer(id, TransferCrypto.GenerateKeyHex(), TransferEnvelopes.ChannelPrefix + id, mods, files, bytes, modName, author);
+            var keyHex = TransferCrypto.GenerateKeyHex();
+            var env = TransferEnvelopes.BuildOffer(id, keyHex, TransferEnvelopes.ChannelPrefix + id, mods, files, bytes, modName, author);
             if (env is null)
             {
                 tx.Reset();
                 return false;
             }
+            _offerInfo[peer] = new OfferInfo
+            {
+                KeyHex = keyHex,
+                Channel = TransferEnvelopes.ChannelPrefix + id,
+                Mod = modName ?? "",
+                Author = author ?? "",
+                Files = files,
+                Bytes = bytes,
+                Incoming = false,
+            };
             if (modEntry is not null)
                 _modSend.Put(new ModSendStore.Entry
                 {
@@ -245,6 +287,7 @@ internal sealed class MessengerService
                     Files = modEntry.Files,
                     Bytes = modEntry.Bytes,
                     PathByHash = modEntry.PathByHash,
+                    GamePaths = modEntry.GamePaths,
                 });
             TransferChanged?.Invoke(peer);
             var sent = SendEnvelopeQuiet(peer, env);
@@ -273,6 +316,22 @@ internal sealed class MessengerService
             var o = tx.Accept(local: true);
             if (o.Reply != TransferState.Reply.SendAccept)
                 return false;
+            if (_offerInfo.TryGetValue(peer, out var info) && info.Channel == TransferEnvelopes.ChannelPrefix + id)
+            {
+                _modSendQueue.Put(new ModSendQueue.Row
+                {
+                    Tx = id,
+                    Peer = peer,
+                    Mod = info.Mod,
+                    Author = info.Author,
+                    Files = info.Files,
+                    Bytes = info.Bytes,
+                    CapBytes = _capBytes is not null ? _capBytes() : 0,
+                    KeyHex = info.KeyHex,
+                    Channel = info.Channel,
+                    Incoming = true,
+                });
+            }
             TransferChanged?.Invoke(peer);
             return SendTxReply(peer, "", SyncEnvelope.KindTxAccept, id, "you accepted the Lucarne transfer");
         }
@@ -291,6 +350,7 @@ internal sealed class MessengerService
             if (o.Reply != TransferState.Reply.SendDecline)
                 return false;
             _modSend.Remove(peer);
+            _offerInfo.Remove(peer);
             TransferChanged?.Invoke(peer);
             return SendTxReply(peer, "", SyncEnvelope.KindTxDecline, id, "you declined the Lucarne transfer");
         }
@@ -307,6 +367,8 @@ internal sealed class MessengerService
             var id = tx.TransferId ?? "";
             var o = tx.Cancel(local);
             _modSend.Remove(peer);
+            _offerInfo.Remove(peer);
+            _modSendQueue.RemovePeer(peer);
             TransferChanged?.Invoke(peer);
             return o.Reply == TransferState.Reply.SendCancel && TransferEnvelopes.IsValidTransferId(id)
                 && SendTxReply(peer, "", SyncEnvelope.KindTxCancel, id, "Lucarne transfer cancelled");
@@ -322,6 +384,8 @@ internal sealed class MessengerService
             {
                 tx.Acknowledge();
                 _modSend.Remove(peer);
+                _offerInfo.Remove(peer);
+                _modSendQueue.RemovePeer(peer);
                 TransferChanged?.Invoke(peer);
             }
         }
@@ -381,13 +445,46 @@ internal sealed class MessengerService
                         return; // one active offer per peer
                     var ro = tx.ReceiveOffer(txId!);
                     if (ro.State != before)
+                    {
+                        _offerInfo[peer] = new OfferInfo
+                        {
+                            KeyHex = offer!.Key,
+                            Channel = offer.Channel,
+                            Mod = offer.Mod,
+                            Author = offer.Author,
+                            Files = offer.Files,
+                            Bytes = offer.Bytes,
+                            Incoming = true,
+                        };
                         AddMessage(peer, name, outgoing: false, body: TxNote(ro.State, name)!, system: true);
+                    }
                     break;
                 case SyncEnvelope.KindTxAccept:
                     if (tx.TransferId != txId) return;
                     var ao = tx.Accept(local: false);
                     if (ao.State != before)
+                    {
+                        // Our offer was accepted: the sender's app driver can now stream. The
+                        // queue row carries the key + channel; the manifest comes from the
+                        // ModSendStore index (the app builds it from GET /sync/modfile/sender).
+                        if (_offerInfo.TryGetValue(peer, out var outInfo) && outInfo.Channel == TransferEnvelopes.ChannelPrefix + txId)
+                        {
+                            _modSendQueue.Put(new ModSendQueue.Row
+                            {
+                                Tx = txId,
+                                Peer = peer,
+                                Mod = outInfo.Mod,
+                                Author = outInfo.Author,
+                                Files = outInfo.Files,
+                                Bytes = outInfo.Bytes,
+                                KeyHex = outInfo.KeyHex,
+                                Channel = outInfo.Channel,
+                                Folder = _modSend.ForPeer(peer)?.FolderName ?? "",
+                                Incoming = false,
+                            });
+                        }
                         AddMessage(peer, name, outgoing: false, body: "accepted the Lucarne transfer", system: true);
+                    }
                     break;
                 case SyncEnvelope.KindTxDecline:
                     if (tx.TransferId != txId) return;

@@ -104,6 +104,10 @@ public sealed class Plugin : IDalamudPlugin
         // Headless for now: no panels are registered. Future UI modules call _ui.Add(panel).
         // The Settings "Messaging" switch is read live on every hook/tick (no restart needed).
         Messenger = new Ui.MessengerService(Log, () => _configuration.MessagingEnabled);
+        // The bridge's /sync/pending + /sync/modfile routes read the messenger's mod-send
+        // queue and sender index (the bridge is constructed before the messenger exists).
+        _bridge.AttachMessenger(Messenger);
+        Messenger.SetTransferCapProvider(() => _configuration.SyncStorageCapBytes > 0 ? _configuration.SyncStorageCapBytes : Security.BlobStore.DefaultCapBytes);
         // Live-mirror capture tick reads these (Glamourer state, C+ profile, heels subset, job).
         Messenger.MirrorCapture = (_glamourer, _customize, _heels, jobTracker);
         // Glamourer change notifications: subscribe once so the capture tick could be driven
