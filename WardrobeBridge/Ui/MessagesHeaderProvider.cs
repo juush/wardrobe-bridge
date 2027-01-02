@@ -38,6 +38,9 @@ internal sealed class MessagesHeaderProvider : AppHeader.IAppHeaderProvider
         public Action? Back { get; init; }
         /// <summary>"+" — open the new-message picker, or focus the composer when a chat is open.</summary>
         public Action? NewMessage { get; init; }
+        /// <summary>"Send" — open the "send a mod to a friend" picker (or close it again); only
+        /// offered while a conversation is open (the picker sends to the open peer).</summary>
+        public Action? SendMod { get; init; }
         /// <summary>Pop the selected conversation out into its own floating window.</summary>
         public Action? PopOut { get; init; }
         /// <summary>Pop a floating conversation back in.</summary>
@@ -146,6 +149,22 @@ internal sealed class MessagesHeaderProvider : AppHeader.IAppHeaderProvider
                     Tooltip = "Open the chat in its own window",
                     Invoked = _callbacks.PopOut,
                 });
+        }
+
+        // "Send mod" pill: only while a conversation is open — the picker offers a mod to the
+        // open peer (the drawer's block is the other entry point). Word label on both shapes:
+        // "Send" fits the phone strip and the atlas has no safe glyph for it.
+        if (selected is not null && _callbacks.SendMod is not null)
+        {
+            actions.Add(new AppHeader.AppHeaderAction
+            {
+                Id = "send-mod",
+                Label = "Send mod",
+                Kind = AppHeader.ActionKind.Toggle,
+                Order = 35,
+                Tooltip = "Send a mod to this friend",
+                Invoked = _callbacks.SendMod,
+            });
         }
 
         // Sync pills (only while a conversation is open, only when the inbox is wired): the

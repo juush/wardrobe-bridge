@@ -17,6 +17,7 @@ public sealed class TabletPanel : IUiPanel
 {
     private readonly Penumbra _penumbra;
     private readonly ModItemApply _itemApply;
+    private readonly ModSendBlock _modSend;
     private readonly ModFolders _folders;
     private readonly ModMeta _meta;
     private readonly Configuration _config;
@@ -123,6 +124,7 @@ public sealed class TabletPanel : IUiPanel
     {
         _penumbra = penumbra;
         _itemApply = new ModItemApply(itemOptions ?? new ItemOptionService(penumbra, meta, Plugin.DataManager, log));
+        _modSend = new ModSendBlock(messenger);
 
 
         _folders = folders;
@@ -174,6 +176,7 @@ public sealed class TabletPanel : IUiPanel
             // conversation list. NOT CloseApp — the app stays open.
             Back = () => _messages.CloseConversationOrBack(),
             NewMessage = () => _messages.ToggleFriendPicker(),
+            SendMod = () => _messages.ToggleSendModPicker(),
             PopOut = () => { if (_messages.SelectedPeer is { } p) PopOut(p); },
             PopIn = () => { if (_messages.SelectedPeer is { } p) PopIn(p); },
             // Sync pills (pair-state affordance): the pill click routes the consent action
@@ -2655,6 +2658,15 @@ public sealed class TabletPanel : IUiPanel
                     // options, so the Enabled toggle and radio/checkbox rows redraw right away.
                     var nowOn = _penumbra.GetState(c.Id, mod.Directory)?.Enabled ?? mod.Enabled;
                     _mods = _mods?.Select(m => m.Directory == mod.Directory ? m with { Enabled = nowOn } : m).ToArray();
+                }
+
+                // "Send to a friend": offer this mod to an online friend over the Lucarne
+                // relay (mod name/author travel in the offer; the review card shows the cap
+                // requirement on the receiver's side before they accept).
+                if (_messenger is not null && _config.MessagingEnabled)
+                {
+                    ImGui.Separator();
+                    _modSend.Draw(mod.Directory, mod.Name, scale);
                 }
             }
         }

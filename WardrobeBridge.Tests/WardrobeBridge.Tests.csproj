@@ -172,6 +172,8 @@
     <Compile Include="../WardrobeBridge/Security/ModSendPending.cs" Link="ModSendPending.cs" />
     <!-- Incoming-mod review card model: offer summary + cap line + open/close lifecycle. Pure. -->
     <Compile Include="../WardrobeBridge/Security/TransferCardModel.cs" Link="TransferCardModel.cs" />
+    <!-- Messages "send a mod" picker pure logic: search filter, order, subtitle. Pure. -->
+    <Compile Include="../WardrobeBridge/Security/ModSendPickerModel.cs" Link="ModSendPickerModel.cs" />
   </ItemGroup>
 
 </Project>

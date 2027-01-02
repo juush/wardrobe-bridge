@@ -51,7 +51,10 @@ internal sealed class MessagesScreen
     {
         _showNewChat = !_showNewChat;
         if (_showNewChat)
+        {
             _friendPickerJustOpened = true;
+            _showSendMod = false;
+        }
     }
 
     /// <summary>The paired conversation's header "Sync" pill toggles this menu (the block
@@ -61,7 +64,10 @@ internal sealed class MessagesScreen
     {
         _syncMenuOpen = !_syncMenuOpen;
         if (_syncMenuOpen)
+        {
             _showNewChat = false;
+            _showSendMod = false;
+        }
     }
 
     /// <summary>
@@ -142,6 +148,14 @@ internal sealed class MessagesScreen
     private string _newPeer = string.Empty;
     private string _friendFilter = string.Empty;
     private bool _showNewChat;
+    /// <summary>The "send a mod" picker overlay (the Messages entry point beside the mod
+    /// drawer's block): lists the tablet's mod snapshot, searchable, for the open conversation's
+    /// peer. Toggled from the status bar's Messages header; closes on pick, outside click,
+    /// right click, or the header button again.</summary>
+    private bool _showSendMod;
+    private string _sendModFilter = string.Empty;
+    private string? _sendModResult;
+    private bool _sendModResultOk;
     /// <summary>The per-peer sync menu (block animations/sounds/everything, unpair) — open
     /// only while a PAIRED conversation is on screen and its header "Sync" pill was clicked.</summary>
     private bool _syncMenuOpen;
@@ -405,6 +419,14 @@ internal sealed class MessagesScreen
                 var pickerW = ImGui.GetFrameHeight() * PillShrink(scale) + 8f * scale;
                 var pickerP = new Vector2(areaPos.X + areaSize.X - pickerW - 2f * scale, areaPos.Y);
                 DrawFriendDropdown(pickerP, areaSize.X, areaPos.Y, scale);
+            }
+            if (_showSendMod)
+            {
+                var areaPos = full + new Vector2(inset, inset);
+                var areaSize = fullSize - new Vector2(inset * 2f, inset * 2f);
+                var pickerW = ImGui.GetFrameHeight() * PillShrink(scale) + 8f * scale;
+                var pickerP = new Vector2(areaPos.X + areaSize.X - pickerW - 2f * scale, areaPos.Y);
+                DrawSendModPicker(pickerP, areaSize.X, areaPos.Y, scale);
             }
             DrawImagePreview();
             return;
@@ -787,6 +809,219 @@ internal sealed class MessagesScreen
         }
     }
 
+    // ---- "Send a mod" picker overlay ----------------------------------------------------
+
+    /// <summary>Opens (or closes) the "Send a mod to a friend" picker — the Messages app's
+    /// second entry point beside the mod drawer's block. The picker lists the mods this player
+    /// owns (<see cref="TabletModCache.Latest"/>, the tablet's own snapshot: the draw path
+    /// never walks Penumbra IPC or disk), filtered by a search box; picking a mod offers it to
+    /// the OPEN conversation's peer through <see cref="MessengerService.ProposeModTransfer"/>
+    /// and reports the outcome in one honest line. Toggles the SAME overlay, so the header
+    /// button opens and closes it.</summary>
+    public void ToggleSendModPicker()
+    {
+        _showSendMod = !_showSendMod;
+        if (_showSendMod)
+        {
+            _sendModFilter = string.Empty;
+            _sendModResult = null;
+            _sendModResultOk = false;
+            _showNewChat = false;
+            _syncMenuOpen = false;
+        }
+    }
+
+    /// <summary>The picker's panel geometry + rows for one frame's mod snapshot and filter
+    /// (shared by the tablet and the phone chat: both anchor the overlay to their top-right).</summary>
+    private static (Vector2 Min, Vector2 Max, float PanelW, float Pad, float RowH) SendPickPanel(
+        Vector2 pillP, float width, float listTop, float scale)
+    {
+        var pad = 8f * scale;
+        var rowH = ImGui.GetFrameHeight();
+        var panelW = MathF.Min(width - 4f * scale, 320f * scale);
+        var pillW = ImGui.GetFrameHeight() * PillShrink(scale) + 8f * scale;
+        var listLeft = pillP.X - width + pillW + 2f * scale;
+        var panelX = MathF.Max(pillP.X + pillW - panelW, listLeft);
+        var panelMin = new Vector2(panelX, listTop);
+        var frameH = ImGui.GetFrameHeight();
+        var rowsVisible = 5;
+        var panelH = pad + frameH + 4f * scale + rowsVisible * (rowH + 2f * scale) + pad;
+        // The outcome line (one wrapped line of text) sits under the rows on the same panel:
+        // when a result exists its height is reserved inside the panel (this is the same
+        // frame the body lays out), and reading the live field keeps the geometry identical
+        // to the body's own rowsH computation.
+        _ = panelH;
+        return (panelMin, panelMin + new Vector2(panelW, panelH), panelW, pad, rowH);
+    }
+
+    /// <summary>Draw the "Send a mod" overlay (panel glass, search box, mod rows, outcome line).
+    /// Same overlay discipline as the friend dropdown: a transparent child host created AFTER
+    /// the list child so the panel paints over the rows and owns the mouse. The row click
+    /// decides the peer from the open conversation; nothing is sent until Accept on the
+    /// receiver's side.</summary>
+    private void DrawSendModPicker(Vector2 pillP, float width, float listTop, float scale)
+    {
+        var (panelMin, panelMax, panelW, pad, rowH) = SendPickPanel(pillP, width, listTop, scale);
+        // Outside/right click closes: the opening click landed on a status-bar header pill.
+        var mouse = ImGui.GetMousePos();
+        var insidePanel = mouse.X >= panelMin.X && mouse.X <= panelMax.X && mouse.Y >= panelMin.Y && mouse.Y <= panelMax.Y;
+        if (!insidePanel && !StatusBar.IsOnHeaderAction(mouse) && ImGui.IsMouseClicked(ImGuiMouseButton.Left))
+        {
+            _showSendMod = false;
+            return;
+        }
+        if (ImGui.IsMouseClicked(ImGuiMouseButton.Right))
+        {
+            _showSendMod = false;
+            return;
+        }
+
+        var hostMargin = 2f * scale;
+        var hostMin = panelMin - new Vector2(hostMargin);
+        var hostMax = panelMax + new Vector2(hostMargin);
+        var hostFlags = ImGuiWindowFlags.NoBackground | ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse
+            | ImGuiWindowFlags.NoNav | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoSavedSettings;
+        var (baseColors, baseVars) = TabletChrome.StyleDepth();
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, Vector2.Zero);
+        var hostBegan = false;
+        try
+        {
+            ImGui.SetCursorScreenPos(hostMin);
+            hostBegan = true;
+            ImGui.BeginChild("##msgs-sendmod-host", hostMax - hostMin, false, hostFlags);
+            DrawSendModPickerBody(panelMin, panelMax, panelW, pad, rowH, scale);
+        }
+        finally
+        {
+            if (hostBegan)
+                ImGui.EndChild();
+            ImGui.PopStyleVar();
+        }
+        TabletChrome.RestoreStyleDepth(baseColors, baseVars, "MessagesScreen.SendModPicker");
+    }
+
+    private void DrawSendModPickerBody(Vector2 panelMin, Vector2 panelMax, float panelW, float pad, float rowH, float scale)
+    {
+        var dl = ImGui.GetWindowDrawList();
+        var outline = TabletChrome.OutlineFor();
+        dl.AddRectFilled(panelMin, panelMax, TabletChrome.GuiColor(TabletChrome.Surface), 10f * scale);
+        dl.AddRect(panelMin, panelMax, TabletChrome.GuiColor(TabletChrome.WithAlpha(outline.Stroke, 0.40f)), 10f * scale, ImDrawFlags.RoundCornersAll, 3f * scale);
+        dl.AddRect(panelMin, panelMax, TabletChrome.GuiColor(outline.Stroke), 10f * scale, ImDrawFlags.RoundCornersAll, 1.5f * scale);
+
+        var headerLineH = ImGui.GetTextLineHeight();
+        // The outcome line lives INSIDE the panel: a two-line slot is reserved every frame
+        // (the panel height never changes with a result), so the rows get the rest of the
+        // glass and the text cannot spill past it.
+        var regionH = panelMax.Y - panelMin.Y;
+        var frameH = ImGui.GetFrameHeight();
+        var resultH = headerLineH * 2f + 6f * scale;
+        var peer = _peer;
+        var peerLabel = peer is null ? "your friend" : PeerLabel(peer);
+
+        // Search box FIRST so typing keeps focus while the rows below redraw.
+        ImGui.SetCursorScreenPos(new Vector2(panelMin.X + pad, panelMin.Y + pad));
+        ImGui.SetNextItemWidth(panelW - pad * 2f);
+        ImGui.PushStyleColor(ImGuiCol.FrameBg, TabletChrome.GuiColor(TabletChrome.WithAlpha(TabletChrome.Track, 0.55f)));
+        ImGui.InputTextWithHint("##msgs-sendmod-filter", "Search your mods", ref _sendModFilter, 64);
+        ImGui.PopStyleColor();
+
+        var snapshot = TabletModCache.Latest;
+        var rows = BuildPickerRows(snapshot);
+        var visible = ModSendPickerModel.Filter(rows, _sendModFilter);
+
+        var rowsTop = panelMin.Y + pad + frameH + 4f * scale;
+        var rowsH = regionH - (pad + frameH + 4f * scale) - pad - resultH;
+        ImGui.SetCursorScreenPos(new Vector2(panelMin.X + pad, rowsTop));
+        ImGui.PushStyleColor(ImGuiCol.ChildBg, TabletChrome.GuiColor(TabletChrome.WithAlpha(TabletChrome.Surface, 0f)));
+        ImGui.BeginChild("##msgs-sendmod-rows", new Vector2(panelW - pad * 2f, MathF.Max(20f, rowsH)), false, ImGuiWindowFlags.NoScrollbar);
+        var rowDl = ImGui.GetWindowDrawList();
+        var changed = false;
+        if (peer is null)
+        {
+            ImGui.PushStyleColor(ImGuiCol.Text, TabletChrome.GuiColor(TabletChrome.Muted));
+            ImGui.TextWrapped("Open a conversation first — pick who to send to, then choose a mod.");
+            ImGui.PopStyleColor();
+        }
+        else if (visible.Count == 0)
+        {
+            ImGui.PushStyleColor(ImGuiCol.Text, TabletChrome.GuiColor(TabletChrome.Muted));
+            ImGui.TextWrapped(snapshot is null || snapshot.Length == 0
+                ? "No mods loaded yet — open Mods once, then try again."
+                : "No mods match that search.");
+            ImGui.PopStyleColor();
+        }
+        else
+        {
+            var rowW = panelW - pad * 2f;
+            foreach (var r in visible)
+            {
+                var p = ImGui.GetCursorScreenPos();
+                ImGui.PushID("sendmod:" + r.Directory);
+                var hit = ImGui.InvisibleButton("##sendmod-row", new Vector2(rowW, rowH));
+                var hovered = ImGui.IsItemHovered();
+                rowDl.AddRectFilled(p, p + new Vector2(rowW, rowH),
+                    TabletChrome.GuiColor(hovered ? TabletChrome.RowHover : TabletChrome.WithAlpha(TabletChrome.Surface, 0f)), 6f * scale);
+                rowDl.AddText(new Vector2(p.X + 8f * scale, p.Y + (rowH - headerLineH) * 0.5f),
+                    TabletChrome.GuiColor(TabletChrome.Text), r.Name);
+                var sub = ModSendPickerModel.Subtitle(r);
+                if (sub.Length > 0)
+                {
+                    var tw = ImGui.CalcTextSize(sub).X;
+                    rowDl.AddText(new Vector2(p.X + rowW - tw - 8f * scale, p.Y + (rowH - headerLineH) * 0.5f),
+                        TabletChrome.GuiColor(TabletChrome.Muted), sub);
+                }
+                if (hit)
+                {
+                    string? reject = null;
+                    var ok = _messenger is not null && _messenger.ProposeModTransfer(peer, r.Directory, r.Name, out reject);
+                    reject ??= string.Empty;
+                    _sendModResultOk = ok;
+                    _sendModResult = ok
+                        ? $"Offered \"{r.Name}\" to {peerLabel} — waiting for them to accept."
+                        : ModSendPickerModel.RejectLine(reject, peerLabel);
+                    changed = true;
+                }
+                ImGui.PopID();
+                if (changed) break;
+            }
+        }
+        ImGui.EndChild();
+        ImGui.PopStyleColor();
+
+        if (_sendModResult is not null)
+        {
+            var resultTextH = MathF.Min(ImGui.CalcTextSize(_sendModResult, false, panelW - pad * 2f).Y, resultH);
+            ImGui.SetCursorScreenPos(new Vector2(panelMin.X + pad, panelMax.Y - pad - resultTextH));
+            ImGui.PushStyleColor(ImGuiCol.Text, TabletChrome.GuiColor(_sendModResultOk ? TabletChrome.Green : TabletChrome.Muted));
+            ImGui.PushTextWrapPos(panelMax.X - pad);
+            ImGui.TextWrapped(_sendModResult);
+            ImGui.PopTextWrapPos();
+            ImGui.PopStyleColor();
+        }
+    }
+
+    /// <summary>The pure row projection: the tablet's mod snapshot becomes picker rows.</summary>
+    private static List<ModPickerRow> BuildPickerRows(IReadOnlyList<TabletModRow>? snapshot)
+    {
+        if (snapshot is null || snapshot.Count == 0)
+            return new List<ModPickerRow>();
+        var rows = new List<ModPickerRow>(snapshot.Count);
+        foreach (var m in snapshot)
+        {
+            if (string.IsNullOrWhiteSpace(m.Directory))
+                continue;
+            rows.Add(new ModPickerRow(m.Directory, string.IsNullOrWhiteSpace(m.Name) ? ModSendPickerModel.FolderName(m.Directory) : m.Name, m.Author, m.Version));
+        }
+        return rows;
+    }
+
+    /// <summary>Display label for a peer key: the name part of 'name@world', or the key as-is.</summary>
+    private static string PeerLabel(string peer)
+    {
+        var at = peer.IndexOf('@');
+        return at > 0 ? peer[..at] : peer;
+    }
+
     private void DrawEmptyShell(Vector2 contentPos, Vector2 contentSize, float scale, string message)
     {
         ImGui.PushStyleColor(ImGuiCol.Text, TabletChrome.GuiColor(TabletChrome.Muted));
@@ -1068,6 +1303,10 @@ internal sealed class MessagesScreen
             DrawSyncMenu(pillP, size.X, listY, scale);
         else
             _syncMenuOpen = false;
+
+        // "Send a mod" picker overlay: the Messages entry point (header action opens it).
+        if (_showSendMod)
+            DrawSendModPicker(pillP, size.X, listY, scale);
     }
 
     /// <summary>Scale factor for the phone chat's header pills (back + pop out) and the text

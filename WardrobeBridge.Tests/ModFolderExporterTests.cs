@@ -423,3 +423,75 @@ public class TransferCardModelTests
         Assert.Equal("3.00 GB", TransferFormat.Bytes(3L * 1024 * 1024 * 1024));
     }
 }
+
+public class ModSendPickerModelTests
+{
+    private static ModPickerRow Row(string dir, string name, string? author = null, string? version = null)
+        => new(dir, name, author, version);
+
+    [Fact]
+    public void Filter_returns_everything_in_stable_name_then_folder_order()
+    {
+        var rows = new[]
+        {
+            Row("/mods/zeta", "Zeta"),
+            Row("/mods/b", "alpha"),
+            Row("/mods/a", "Alpha"),
+        };
+        var got = ModSendPickerModel.Filter(rows, null);
+        Assert.Equal(new[] { "Alpha", "alpha", "Zeta" }, got.Select(r => r.Name).ToArray());
+        // Same name: folder decides, so the list does not flip between snapshots.
+        Assert.Equal("/mods/a", got[0].Directory);
+    }
+
+    [Fact]
+    public void Filter_matches_name_author_and_folder_name_case_insensitively()
+    {
+        var rows = new[]
+        {
+            Row("/mods/Nya Hat", "Big Hat", "Nya", "1.2"),
+            Row("/mods/Other", "Typeset", "someone"),
+        };
+        Assert.Equal(new[] { "Big Hat" }, ModSendPickerModel.Filter(rows, "nyA").Select(r => r.Name).ToArray());
+        Assert.Equal(new[] { "Big Hat" }, ModSendPickerModel.Filter(rows, "hat").Select(r => r.Name).ToArray());
+        Assert.Equal(new[] { "Typeset" }, ModSendPickerModel.Filter(rows, "typeset").Select(r => r.Name).ToArray());
+    }
+
+    [Fact]
+    public void Filter_matches_folder_name_not_the_whole_path_prefix()
+    {
+        var rows = new[] { Row("/mods/Collections/Frills", "Frills"), Row("/mods/Other", "Cape") };
+        // The shared prefix "mods" matches nothing in a folder name; only the folder itself.
+        Assert.Equal(new[] { "Frills" }, ModSendPickerModel.Filter(rows, "frills").Select(r => r.Name).ToArray());
+        Assert.Empty(ModSendPickerModel.Filter(rows, "mods"));
+    }
+
+    [Fact]
+    public void Filter_on_a_missing_snapshot_or_no_match_is_empty()
+    {
+        Assert.Empty(ModSendPickerModel.Filter(null, "x"));
+        Assert.Empty(ModSendPickerModel.Filter(Array.Empty<ModPickerRow>(), "x"));
+        Assert.Empty(ModSendPickerModel.Filter(new[] { Row("/mods/a", "Cape") }, "zzz"));
+    }
+
+    [Fact]
+    public void RejectLine_explains_known_codes_and_surfaces_unknown_ones()
+    {
+        Assert.Equal("Nyx is offline right now.", ModSendPickerModel.RejectLine("offline", "Nyx"));
+        Assert.Contains("not paired", ModSendPickerModel.RejectLine("not paired", "Nyx"));
+        Assert.Contains("blocked", ModSendPickerModel.RejectLine("blocked", "Nyx"));
+        Assert.Contains("half a minute", ModSendPickerModel.RejectLine("cooldown:12", "Nyx"));
+        Assert.Contains("still active", ModSendPickerModel.RejectLine("busy", "Nyx"));
+        Assert.Equal("Could not send the offer.", ModSendPickerModel.RejectLine("", "Nyx"));
+        Assert.Equal("Mod folder has no content files.", ModSendPickerModel.RejectLine("mod folder has no content files", "Nyx"));
+    }
+
+    [Fact]
+    public void Subtitle_joins_author_and_version_when_present()
+    {
+        Assert.Equal("Nya · v1.2", ModSendPickerModel.Subtitle(Row("/mods/a", "Hat", "Nya", "1.2")));
+        Assert.Equal("Nya", ModSendPickerModel.Subtitle(Row("/mods/a", "Hat", "Nya", " ")));
+        Assert.Equal("v2.0", ModSendPickerModel.Subtitle(Row("/mods/a", "Hat", null, "2.0")));
+        Assert.Equal(string.Empty, ModSendPickerModel.Subtitle(Row("/mods/a", "Hat")));
+    }
+}
