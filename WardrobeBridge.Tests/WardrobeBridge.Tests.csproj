@@ -162,6 +162,9 @@
     <Compile Include="../WardrobeBridge/Security/LiveMirror.cs" Link="LiveMirror.cs" />
     <!-- Live mirror sender-side capture helpers: worn-state view, change-type predicate, gen tag. Pure. -->
     <Compile Include="../WardrobeBridge/Security/LiveCapture.cs" Link="LiveCapture.cs" />
+    <!-- "Send a mod to a friend" sender exporter: one Penumbra mod folder -> validated 1-mod
+         TransferManifest (skip rules, ordinal order, sha256/size, gamePath relative). Pure. -->
+    <Compile Include="../WardrobeBridge/Security/ModFolderExporter.cs" Link="ModFolderExporter.cs" />
   </ItemGroup>
 
 </Project>
