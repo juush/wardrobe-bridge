@@ -600,10 +600,11 @@ internal sealed class MessagesScreen
 
             // Panel glass: the outlined-solid recipe the friend picker / sync menu / overflow
             // popup use (opaque Surface, soft + full themed stroke) — no raw colours, theme
-            // tokens only. The shadow is drawn FIRST, under the card.
+            // tokens only. The shadow is drawn FIRST, under the card: the outline's dark
+            // hairline token at the app card's own shadow strength (no raw hex).
             var outline = TabletChrome.OutlineFor();
             dl.AddRectFilled(panel.Min + new Vector2(0f, shadowDrop), panel.Max + new Vector2(0f, shadowDrop),
-                TabletChrome.GuiColor(TabletChrome.WithAlpha(TabletChrome.Body, 0.55f)), radius);
+                TabletChrome.GuiColor(TabletChrome.WithAlpha(outline.Hairline, 0.40f)), radius);
             dl.AddRectFilled(panel.Min, panel.Max, TabletChrome.GuiColor(TabletChrome.Surface), radius);
             dl.AddRect(panel.Min, panel.Max, TabletChrome.GuiColor(TabletChrome.WithAlpha(outline.Stroke, 0.40f)), radius, ImDrawFlags.RoundCornersAll, 3f * scale);
             dl.AddRect(panel.Min, panel.Max, TabletChrome.GuiColor(outline.Stroke), radius, ImDrawFlags.RoundCornersAll, 1.5f * scale);
