@@ -1,6 +1,9 @@
 # Changelog
 
-## 0.1.64 — 2027-01-02
+## 0.1.65 — 2027-01-02
+
+### Whisper
+- **Larger mod offers now go through** — sending a mod was refused with "the offer does not fit the wire budget" whenever the offer summary (mod and author names included) overran the single tell-message limit; the offer is now packed into a compact form that fits comfortably for real mods, and only truly oversized summaries are refused with a clearer log line.
 
 ### Tablet
 - **Overture's Twitch tab is now live** — pasting a Twitch channel link in the tab's own address box resolves the stream and plays it: the picture in a video card sized as a proper corner quarter of the window (about half the free height, top right), the channel's anonymous chat filling the rest of the width, a volume slider under the video, and the Subscribe + support pills beneath (a "Subscriber-only" chip when the stream is restricted). The optional video engine's trust check no longer rejects its own downloaded copy (archive installs kept failing it before, forcing audio-only).
