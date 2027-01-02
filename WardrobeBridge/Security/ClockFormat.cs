@@ -25,6 +25,15 @@ public static class ClockFormat
     public static string FormatTime(DateTime time, bool use24Hour)
         => time.ToString(use24Hour ? "H:mm" : "h:mm tt", CultureInfo.InvariantCulture);
 
+    /// <summary>Same as <see cref="FormatTime(DateTime, bool)"/> with the meridiem (" AM"/" PM")
+    /// dropped: the phone shape's status bar clock pill gives the AM/PM suffix back to the header
+    /// pills (user directive — the bar needs the width for the menu pills), while message
+    /// timestamps and the mini device's centred clock keep the suffix. 24-hour output is
+    /// unaffected (it never had one).</summary>
+    public static string FormatTime(DateTime time, bool use24Hour, bool dropMeridiem)
+        => time.ToString(dropMeridiem && !use24Hour ? "h:mm" : use24Hour ? "H:mm" : "h:mm tt",
+            CultureInfo.InvariantCulture);
+
     /// <summary>Convenience overload: formats with the current <see cref="Use24Hour"/> preference.</summary>
     public static string FormatTime(DateTime time) => FormatTime(time, Use24Hour);
 }

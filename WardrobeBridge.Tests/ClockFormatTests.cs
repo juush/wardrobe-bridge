@@ -68,4 +68,18 @@ public class ClockFormatTests
         Assert.Equal(ClockFormat.FormatTime(Afternoon, false), MiniDevice.FormatClock(Afternoon, false));
         Assert.Equal("1:45 PM", MiniDevice.FormatClock(Afternoon, false));
     }
+
+    [Fact]
+    public void Dropping_the_meridiem_removes_am_pm_but_keeps_hours_and_minutes()
+    {
+        // Phone-shape status bar: the AM/PM suffix is dropped to widen the header pills;
+        // 12-hour h:mm keeps its no-leading-zero hour, 24-hour output is untouched.
+        Assert.Equal("1:45", ClockFormat.FormatTime(Afternoon, use24Hour: false, dropMeridiem: true));
+        Assert.Equal("9:05", ClockFormat.FormatTime(Morning, use24Hour: false, dropMeridiem: true));
+        Assert.Equal("11:28", ClockFormat.FormatTime(Evening, use24Hour: false, dropMeridiem: true));
+        Assert.Equal("12:15", ClockFormat.FormatTime(new DateTime(2026, 12, 31, 0, 15, 0), use24Hour: false, dropMeridiem: true));
+        Assert.Equal("23:28", ClockFormat.FormatTime(Evening, use24Hour: true, dropMeridiem: true));
+        // Without the flag the suffixed formats are unchanged.
+        Assert.Equal("1:45 PM", ClockFormat.FormatTime(Afternoon, use24Hour: false, dropMeridiem: false));
+    }
 }

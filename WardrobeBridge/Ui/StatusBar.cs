@@ -132,9 +132,10 @@ internal sealed class StatusBar
         var dl = ImGui.GetWindowDrawList();
         var h = Height(scale);
 
-        // Left: time pill.
+        // Left: time pill. Phone shape drops the AM/PM suffix (user directive): the freed
+        // width goes to the header menu pills; 12-hour on the tablet keeps it.
         var now = DateTime.Now;
-        var time = Security.ClockFormat.FormatTime(now, Use24Hour);
+        var time = Security.ClockFormat.FormatTime(now, Use24Hour, dropMeridiem: IconsOnly);
         // Pills/chips scale: 25px tall (was 20) per user request — the bar's Height is 30*scale,
         // so the pills keep a 2.5px band of bar padding top and bottom.
         var pillH = 25f * scale;
