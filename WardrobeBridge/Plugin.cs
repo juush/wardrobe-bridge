@@ -138,6 +138,12 @@ public sealed class Plugin : IDalamudPlugin
         // Inbound on the Messaging switch, so an opted-out user gets neither.
         Messenger.Inbound += (conv, msg) =>
         {
+            // The new-message popups switch (Settings → Features): while muted an inbound DM
+            // still lands in the conversation (unread badge, history) but never opens a float
+            // or pushes a sidebar row. Gated here so nothing is queued that a later re-enable
+            // could dump at once.
+            if (!Security.MessengerPopups.ShouldShow(_configuration.MessengerPopupsEnabled, _configuration.MessagingEnabled))
+                return;
             if (string.Equals(_tablet.SelectedPeer, conv.Peer, StringComparison.Ordinal)
                 || _tablet.IsPoppedOut(conv.Peer))
                 return;

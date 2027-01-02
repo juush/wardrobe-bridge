@@ -51,6 +51,7 @@
     <Compile Include="../WardrobeBridge/Security/OutfitStore.cs" Link="OutfitStore.cs" />
     <Compile Include="../WardrobeBridge/Security/WhatsNew.cs" Link="WhatsNew.cs" />
     <Compile Include="../WardrobeBridge/Security/MessagingGate.cs" Link="MessagingGate.cs" />
+    <Compile Include="../WardrobeBridge/Security/MessengerPopups.cs" Link="MessengerPopups.cs" />
     <!-- Radio pure logic: station constants, status parser, state machine, gates. -->
     <Compile Include="../WardrobeBridge/Security/RadioCore.cs" Link="RadioCore.cs" />
     <Compile Include="../WardrobeBridge/Security/RadioGate.cs" Link="RadioGate.cs" />
@@ -172,6 +173,8 @@
     <Compile Include="../WardrobeBridge/Security/ModSendPending.cs" Link="ModSendPending.cs" />
     <!-- Incoming-mod review card model: offer summary + cap line + open/close lifecycle. Pure. -->
     <Compile Include="../WardrobeBridge/Security/TransferCardModel.cs" Link="TransferCardModel.cs" />
+    <!-- Status bar close (✕) pill geometry: square pill immediately left of the centre pill. Pure. -->
+    <Compile Include="../WardrobeBridge/Security/TabletClosePill.cs" Link="TabletClosePill.cs" />
     <!-- Messages "send a mod" picker pure logic: search filter, order, subtitle. Pure. -->
     <Compile Include="../WardrobeBridge/Security/ModSendPickerModel.cs" Link="ModSendPickerModel.cs" />
   </ItemGroup>

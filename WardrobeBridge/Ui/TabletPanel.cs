@@ -151,6 +151,13 @@ public sealed class TabletPanel : IUiPanel
         };
         // The status pill's "×" chip (shown only while an app is open) closes the app -> home.
         _statusBar.CloseAppRequested += CloseApp;
+        // The status bar's ✕ close pill (immediately left of the centre pill): closes the tablet
+        // window COMPLETELY — TabletOpen false, shrinking to nothing (the same close the drawer
+        // header's "x" does). Distinct from minimising (the centre pill), which collapses to the
+        // mini device with TabletOpen still true. The plugin and the HTTP bridge keep running;
+        // the tablet reopens via the existing paths (StatusBar.MinimizeRequested's sibling —
+        // see Toggle() called from /wr, /wardrobe and the Dalamud main/config UI).
+        _statusBar.CloseWindowRequested += CloseTablet;
         // A DM notification row click in the sidebar opens that conversation in Messages: the
         // bar owns the click (Target.Row); the tablet routes it like any other open request
         // (opens the tablet, enters Messages, selects the conversation).
@@ -303,6 +310,23 @@ public sealed class TabletPanel : IUiPanel
             _config.TabletOpen = false;
             BeginZoomShrink(toMini: false);
         }
+    }
+
+    /// <summary>The status bar's ✕ close pill: closes the tablet window COMPLETELY — the same
+    /// close the drawer header's "x" does (TabletOpen false, shrinking to nothing; not the
+    /// mini device). Minimising instead sets TabletMinimized and leaves TabletOpen true (the
+    /// centre pill, StatusBar.MinimizeRequested). Persisted so a closed tablet stays closed
+    /// across a reload; the plugin and its HTTP bridge keep running, and the tablet comes back
+    /// through the existing reopen paths (Toggle from /wr, /wardrobe, the Dalamud main/config
+    /// UI). A no-op when the window is already closed (a stale release frame can never start a
+    /// second shrink).</summary>
+    private void CloseTablet()
+    {
+        if (!_config.TabletOpen)
+            return;
+        _config.TabletOpen = false;
+        BeginZoomShrink(toMini: false);
+        _config.Save(Plugin.PluginInterface);
     }
 
     // ---- Open/close zoom geometry ---------------------------------------------------------
@@ -1746,6 +1770,15 @@ public sealed class TabletPanel : IUiPanel
             _popout.CloseAll();
     }
 
+    /// <summary>The Settings "New-message popups" switch changed: only persists the flag; the
+    /// inbound handler in Plugin reads it live per message, so toggling it needs no teardown and
+    /// a muting never leaves a queued popup that a later re-enable could dump.</summary>
+    private void SetMessengerPopupsEnabled(bool enabled)
+    {
+        _config.MessengerPopupsEnabled = enabled;
+        _config.Save(Plugin.PluginInterface);
+    }
+
     /// <summary>The Settings "Radio" switch changed: hide/show the tile and stop an active
     /// stream when the feature goes off. Saves through the standard config save.</summary>
     private void SetRadioEnabled(bool enabled)
@@ -2110,6 +2143,32 @@ public sealed class TabletPanel : IUiPanel
         if (msgHit)
             SetMessagingEnabled(!_config.MessagingEnabled);
         y += msgCardH + 26f * scale;
+
+        // New-message popups switch: silences only the popup that an inbound DM opens (the
+        // sidebar row / popped-out chat, gated in Plugin's Messenger.Inbound handler through
+        // Security.MessengerPopups); Messenger itself keeps working and the unread badge stays.
+        var popRowH = 56f * scale;
+        var popCardH = popRowH + 8f * scale;
+        dl.AddRectFilled(new Vector2(x, y), new Vector2(x + w, y + popCardH), TabletChrome.GuiColor(TabletChrome.Surface), 16f * scale);
+        ImGui.SetCursorScreenPos(new Vector2(x + 8f * scale, y + 4f * scale));
+        var popHit = ImGui.InvisibleButton("##settings-messenger-popups", new Vector2(w - 16f * scale, popRowH));
+        if (ImGui.IsItemHovered())
+            dl.AddRectFilled(new Vector2(x + 8f * scale, y + 4f * scale), new Vector2(x + w - 8f * scale, y + 4f * scale + popRowH), TabletChrome.GuiColor(TabletChrome.RowHover), 12f * scale);
+        dl.AddText(new Vector2(x + 24f * scale, y + 4f * scale + 10f * scale), TabletChrome.GuiColor(TabletChrome.Text), "New-message popups");
+        var popSub = _config.MessengerPopupsEnabled
+            ? "On — a new message pops out or shows a row"
+            : "Off — messages still land, unread count only";
+        var popSubMaxW = w - 24f * scale - 44f * scale;
+        while (popSub.Length > 4 && ImGui.CalcTextSize(popSub).X > popSubMaxW)
+            popSub = popSub[..^4] + "...";
+        dl.AddText(new Vector2(x + 24f * scale, y + 4f * scale + 32f * scale), TabletChrome.GuiColor(TabletChrome.Muted), popSub);
+        var popLh = ImGui.GetTextLineHeight();
+        ImGui.SetCursorScreenPos(new Vector2(x + w - 92f * scale, y + 4f * scale + (popRowH - popLh) * 0.5f));
+        if (TabletChrome.Toggle("##settings-messenger-popups-toggle", _config.MessengerPopupsEnabled))
+            SetMessengerPopupsEnabled(!_config.MessengerPopupsEnabled);
+        if (popHit)
+            SetMessengerPopupsEnabled(!_config.MessengerPopupsEnabled);
+        y += popCardH + 26f * scale;
 
         // --- Section: Radio (own card in Features, mirroring the Messaging row) ---
         // The master switch for the Radio feature: off hides the Radio tile, closes an open

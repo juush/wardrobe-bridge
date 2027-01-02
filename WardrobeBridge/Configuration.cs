@@ -251,6 +251,13 @@ public sealed class Configuration : IPluginConfiguration
     /// hides the tile, closes an open Messages screen and stops all message polling/sending.</summary>
     public bool MessagingEnabled { get; set; } = Security.MessagingGate.DefaultEnabled;
 
+    /// <summary>The Messenger new-message popup: true by default; the Settings switch is an
+    /// opt-out that silences the popup only. Messenger itself keeps working (no popped-out chat
+    /// window opening on an inbound DM while the tablet is closed/minimised, no DM row pushed to
+    /// the sidebar while it is open) and the message still lands in the conversation as an
+    /// unread badge (see <see cref="Security.MessengerPopups"/>).</summary>
+    public bool MessengerPopupsEnabled { get; set; } = Security.MessengerPopups.DefaultEnabled;
+
     /// <summary>The notifications panel's "Alerts" switch (Security/NotifyAlerts): true by
     /// default. Off silences the chip badge and parks new rows; the panel still opens and the
     /// visible history stays browsable. See also <c>Ui.NotificationsProvider.AlertsEnabled</c>,
