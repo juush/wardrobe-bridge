@@ -239,9 +239,15 @@ public sealed class TabletPanel : IUiPanel
     /// <summary>Pops a floating conversation back into the tablet: drops its float and shows it
     /// in the tablet's chat pane. Does nothing when the peer isn't floating. This is the only
     /// dismiss path for a float (its header has no close control).</summary>
+    /// <remarks>Only an on-screen tablet (open, not minimised) receives the conversation — the
+    /// same rule Plugin.cs's inbound DM handler uses to decide whether the tablet can show a
+    /// row. While the tablet is closed or minimised the float is simply dismissed, so popping in
+    /// never wakes the tablet; the conversation row is still there next time it is opened.</remarks>
     public void PopIn(string peer)
     {
         if (_popout.PopIn(peer) is null)
+            return;
+        if (!_config.TabletOpen || _config.TabletMinimized)
             return;
         OpenConversation(peer);
     }
