@@ -220,6 +220,8 @@
     <Compile Include="../WardrobeBridge/Security/MpvCore.cs" Link="MpvCore.cs" />
     <!-- Twitch anonymous chat: the pure IRC line parser (tags, PING/PONG, PRIVMSG, USERNOTICE). Pure. -->
     <Compile Include="../WardrobeBridge/Security/TwitchChatParse.cs" Link="TwitchChatParse.cs" />
+    <!-- Twitch support links: https-only host-allowlisted link classification (support kinds + social). Pure. -->
+    <Compile Include="../WardrobeBridge/Security/TwitchSupportLinks.cs" Link="TwitchSupportLinks.cs" />
   </ItemGroup>
 
 </Project>
