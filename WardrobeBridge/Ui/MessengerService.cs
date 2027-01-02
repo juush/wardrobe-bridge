@@ -177,6 +177,46 @@ internal sealed class MessengerService
         return true;
     }
 
+    /// <summary>Why the local gates refuse a mod offer right now, for the log (the
+    /// user-facing line stays a plain "refused").</summary>
+    private string ProposeCoreReason(string peer, int mods, int files, long bytes)
+    {
+        if (_sync.StateOf(peer) != SyncPairs.PairState.Paired)
+            return $"pair state is {_sync.StateOf(peer)}, not Paired";
+        if (_sync.BlocksFor(peer).HasFlag(SyncPairs.Blocked.ModData))
+            return "peer has ModData blocked";
+        lock (_txGate)
+        {
+            var tx = TxFor(peer);
+            var probe = tx.Propose(Guid.NewGuid().ToString("n")[..16]);
+            if (probe.Reply != TransferState.Reply.SendOffer)
+            {
+                var left = tx.CooldownRemaining;
+                var fsm = $"FSM refused from {probe.State}"
+                    + (left > TimeSpan.Zero ? $" (cooldown {Math.Ceiling(left.TotalSeconds)}s left)" : "");
+                tx.Reset();
+                return fsm;
+            }
+            tx.Reset();
+        }
+        if (!_messagingEnabled())
+            return "messaging is disabled";
+        if (Plugin.Objects.LocalPlayer is null)
+            return "local player is null (not logged in / login race)";
+        var chunkCount = MessageCodec.Encode(TransferEnvelopes.BuildOffer(
+            Guid.NewGuid().ToString("n")[..16], TransferCrypto.GenerateKeyHex(),
+            TransferEnvelopes.ChannelPrefix + "probe", mods, files, bytes) ?? string.Empty).Count;
+        return chunkCount == 0 ? $"envelope does not fit the wire budget ({mods} mod(s), {files} file(s), {bytes} B)" : "envelope send produced no error (retry)";
+    }
+
+    /// <summary>Why a quiet envelope send would fail right now, for the log.</summary>
+    private string SendBlockReason()
+    {
+        if (!_messagingEnabled()) return "messaging is disabled";
+        if (Plugin.Objects.LocalPlayer is null) return "local player is null (not logged in / login race)";
+        return "unknown (messaging enabled, player present)";
+    }
+
     /// <summary>Local user proposes a mod transfer to a paired peer (the sender side of the
     /// control plane). The manifest summary + per-transfer key + relay channel travel in the
     /// sync.tx.offer envelope; the app data plane (relay) streams the files once accepted.</summary>
@@ -241,6 +281,7 @@ internal sealed class MessengerService
         };
         if (!ProposeCore(peer, exported.Manifest.Mods.Count, exported.Files.Count, exported.Bytes, exported.Name, exported.Author, entry))
         {
+            _log.Info("Atelier: mod offer refused locally: " + ProposeCoreReason(peer, exported.Manifest.Mods.Count, exported.Files.Count, exported.Bytes));
             reject = TransferStateOf(peer) == TransferState.State.Idle ? TransferCooldownReason(peer) ?? "refused" : "busy";
             return false;
         }
@@ -329,6 +370,7 @@ internal sealed class MessengerService
             var sent = SendEnvelopeQuiet(peer, env);
             if (!sent)
             {
+                _log.Info("Atelier: mod offer send failed: " + SendBlockReason());
                 tx.Reset();
                 if (modEntry is not null)
                     _modSend.Remove(peer);
