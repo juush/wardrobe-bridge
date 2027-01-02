@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using Newtonsoft.Json.Linq;
 
 namespace WardrobeBridge.Security;
 
@@ -60,6 +61,30 @@ public static class OutfitExtras
         {
             var json = JsonSerializer.Serialize(c);
             return Encoding.UTF8.GetByteCount(json) <= MaxCustomizeBytes ? json : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Convert a flatten result (a <see cref="System.Text.Json"/> <see cref="JsonElement"/>)
+    /// into a Newtonsoft <see cref="JObject"/> so it serializes as real JSON inside a
+    /// Newtonsoft-serialized response/hash input (Newtonsoft would otherwise serialize the
+    /// JsonElement's .NET shape, emitting <c>{"ValueKind": 1}</c> instead of the profile).
+    /// Null-safe: a null/undefined/null-kind element passes through as null; a non-object
+    /// element yields null (callers only ever pass flattened C+ objects, which are always
+    /// objects). The parsed token is independent of the source document's lifetime.
+    /// </summary>
+    public static JObject? ToNewtonsoft(JsonElement? customize)
+    {
+        if (customize is not { } el) return null;
+        var kind = el.ValueKind;
+        if (kind is JsonValueKind.Null or JsonValueKind.Undefined) return null;
+        try
+        {
+            return JObject.Parse(el.GetRawText());
         }
         catch
         {

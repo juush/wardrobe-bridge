@@ -282,4 +282,47 @@ public class OutfitExtrasTests
         Assert.False(wrongShape.Ok);
         Assert.Equal("malformed", wrongShape.Reason);
     }
+
+    // The capture handlers used to place a System.Text.Json JsonElement straight into a
+    // Newtonsoft-serialized response, so the client received {"ValueKind":1} instead of the
+    // C+ profile. ToNewtonsoft is the conversion that fixes that; pin that it produces a
+    // real JObject that serializes to the same JSON (never the .NET shape stub).
+    [Fact]
+    public void ToNewtonsoft_null_safe()
+    {
+        Assert.Null(OutfitExtras.ToNewtonsoft(null));
+        Assert.Null(OutfitExtras.ToNewtonsoft(El("null")));
+    }
+
+    [Fact]
+    public void ToNewtonsoft_is_jobject_and_serializes_real_json()
+    {
+        var flat = OutfitExtras.FlattenCustomize(El(ValidShape));
+        Assert.NotNull(flat);
+
+        var jo = OutfitExtras.ToNewtonsoft(flat);
+        Assert.NotNull(jo);
+        Assert.IsType<Newtonsoft.Json.Linq.JObject>(jo);
+
+        // Newtonsoft (the HttpBridge serializer) writes the real profile, not a ValueKind stub.
+        var serialized = Newtonsoft.Json.JsonConvert.SerializeObject(jo);
+        Assert.DoesNotContain("ValueKind", serialized);
+        using var doc = JsonDocument.Parse(serialized);
+        var root = doc.RootElement;
+        Assert.True(root.TryGetProperty("Bones", out var bonesEl));
+        Assert.True(bonesEl.TryGetProperty("j_bak_c", out var bone));
+        var tr = bone.GetProperty("Translation");
+        Assert.Equal(3, tr.GetArrayLength());
+        Assert.Equal(1, tr[1].GetDouble());
+
+        // Round-trips to the same JSON STJ would have written for the element.
+        Assert.Equal(System.Text.Json.JsonSerializer.Serialize(flat.Value), serialized);
+    }
+
+    [Fact]
+    public void ToNewtonsoft_non_object_yields_null()
+    {
+        Assert.Null(OutfitExtras.ToNewtonsoft(El("[]")));
+        Assert.Null(OutfitExtras.ToNewtonsoft(El("42")));
+    }
 }

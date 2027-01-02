@@ -1137,7 +1137,10 @@ public sealed class HttpBridge : IDisposable
             available = gAvailable,
             character,
             state,
-            customize,
+            // Newtonsoft (JsonConvert.SerializeObject) would serialise a System.Text.Json
+            // JsonElement as its .NET shape ({"ValueKind":1}); convert the flattened C+
+            // profile to a JObject so the response carries the real profile JSON.
+            customize = OutfitExtras.ToNewtonsoft(customize),
             heels,
             errors = errors is { Count: > 0 } ? errors : null,
         });
@@ -1201,7 +1204,9 @@ public sealed class HttpBridge : IDisposable
             available = gAvailable,
             character,
             state,
-            customize,
+            // Same JsonElement -> JObject conversion as /outfits/capture: the response is
+            // serialized by Newtonsoft, which would otherwise emit {"ValueKind":1} here.
+            customize = OutfitExtras.ToNewtonsoft(customize),
             heels,
             job,
             hash,
