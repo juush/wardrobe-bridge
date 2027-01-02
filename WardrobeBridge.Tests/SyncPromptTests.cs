@@ -15,12 +15,8 @@ public class SyncPromptTests
         Assert.Equal(new[] { (SyncPrompt.IdApprove, "Approve"), (SyncPrompt.IdDeny, "Deny") },
             SyncPrompt.Pills(SyncPairs.PairState.Incoming));
         Assert.Equal(new[] { (SyncPrompt.IdSync, "Sync") }, SyncPrompt.Pills(SyncPairs.PairState.Paired));
-        // Pills are DISABLED for now (user directive: sync UX incomplete). ShowPrompt gates the
-        // whole sync-pill set off while the machinery underneath keeps working; flip when ready.
-        Assert.False(SyncPrompt.ShowPrompt(SyncPairs.PairState.Requested));
-        Assert.False(SyncPrompt.ShowPrompt(SyncPairs.PairState.Incoming));
-        Assert.False(SyncPrompt.ShowPrompt(SyncPairs.PairState.None));
-        Assert.False(SyncPrompt.ShowPrompt(SyncPairs.PairState.Paired));
+        Assert.True(SyncPrompt.ShowPrompt(SyncPairs.PairState.Requested));
+        Assert.True(SyncPrompt.ShowPrompt(SyncPairs.PairState.Incoming));
     }
 
     [Fact]

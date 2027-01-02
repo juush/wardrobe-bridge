@@ -215,14 +215,7 @@ public class MessagesHeaderProviderTests
         Assert.DoesNotContain(wired.GetActionList(State(peer: null)) ?? [], a => a.Id.StartsWith("sync-"));
     }
 
-    // NOTE: the remaining sync-pill behaviour tests below (request/incoming/paired/glyphs) are
-    // PINNED OFF via the transfer pills (still active): SyncPrompt.ShowPrompt currently returns
-    // false (user directive — the sync UX is disabled until complete), so no sync- pills ever
-    // render and these assertions describe behaviour that is temporarily unreachable in the
-    // UI. They are kept as the executable spec for when ShowPrompt flips back to true; when it
-    // does, delete this comment block and everything passes as written.
-
-    [Fact(Skip = "sync pills disabled until the sync UX ships (ShowPrompt=false); kept as spec")]
+    [Fact]
     public void Unpaired_conversation_offers_the_sync_request_pill_that_fires_a_request()
     {
         var p = SyncProvider(_ => SyncPairs.PairState.None);
@@ -233,7 +226,7 @@ public class MessagesHeaderProviderTests
         Assert.Equal((SyncPrompt.IdSync, true), _fired);
     }
 
-    [Fact(Skip = "sync pills disabled until the sync UX ships (ShowPrompt=false); kept as spec")]
+    [Fact]
     public void Incoming_request_shows_approve_and_deny_with_distinct_tones()
     {
         var p = SyncProvider(_ => SyncPairs.PairState.Incoming);
@@ -244,7 +237,7 @@ public class MessagesHeaderProviderTests
         Assert.Equal(AppHeader.ActionTone.Destructive, acts[1].Tone);
     }
 
-    [Fact(Skip = "sync pills disabled until the sync UX ships (ShowPrompt=false); kept as spec")]
+    [Fact]
     public void Paired_shows_the_toggle_look_pill_and_requested_shows_the_countdown_pill()
     {
         var paired = SyncProvider(_ => SyncPairs.PairState.Paired)
@@ -262,7 +255,7 @@ public class MessagesHeaderProviderTests
         Assert.Equal((SyncPrompt.IdCancel, true), _fired);
     }
 
-    [Fact(Skip = "sync pills disabled until the sync UX ships (ShowPrompt=false); kept as spec")]
+    [Fact]
     public void Phone_shape_keeps_only_atlas_safe_glyphs_and_spells_the_rest()
     {
         // Phone mode renders Approve/Deny as the Dingbats-range glyphs ✓/✕ (the merged faces

@@ -39,7 +39,7 @@ public static class SyncPrompt
     /// disabled until it ships properly). Existing pairs still WORK underneath: envelopes,
     /// mod-send and the live mirror keep flowing; only the affordances are hidden. Flip to
     /// true when the sync UX is ready.</summary>
-    public static bool ShowPrompt(SyncPairs.PairState state) => false;
+    public static bool ShowPrompt(SyncPairs.PairState state) => true;
 
     /// <summary>The pill labels for the state. Requested's label is built per-frame by
     /// <see cref="RequestedLabel"/> (countdown); the rest are static. Paired uses the idiom of
