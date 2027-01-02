@@ -17,15 +17,16 @@ public class TwitchScreenLayoutTests
         var l = TwitchScreenLayout.Compute(Content, 1f);
         Assert.False(l.Stacked);
 
-        // Chat takes the left ~3/4 of the width and the full height.
+        // Chat gets the rest of the width right of the video quarter, full height.
         Assert.Equal(0f, l.Chat.X);
-        Assert.Equal(750f, l.Chat.W);
+        Assert.Equal(1000f - 250f - TwitchScreenLayout.GapUnits, l.Chat.W, 3);
         Assert.Equal(640f, l.Chat.H);
 
-        // Video sits right of the chat, at the top, 16:9, inside the right column.
+        // Video sits in the right quarter, at the top, 16:9, inside the right column.
         Assert.True(l.Video.X >= l.Chat.Right);
         Assert.Equal(0f, l.Video.Y);
         Assert.Equal(l.Video.W * 9f / 16f, l.Video.H, 3);
+        Assert.Equal(250f, l.Video.W, 3); // the quarter: 1000 * 0.25 (height cap not binding here)
         Assert.True(l.Video.Right <= Content.Right + 0.01f);
 
         // Volume strip directly below the video; pills directly below the volume.
@@ -69,6 +70,8 @@ public class TwitchScreenLayoutTests
         var two = TwitchScreenLayout.Compute(new TwitchRect(0, 0, 2000, 1280), 2f);
         Assert.Equal(one.Volume.H * 2f, two.Volume.H, 3);
         Assert.Equal(one.Pills.H * 2f, two.Pills.H, 3);
+        // The video quarter scales with the content width; the chat takes the rest.
+        Assert.Equal(one.Video.W * 2f, two.Video.W, 3);
         Assert.Equal(one.Chat.W * 2f, two.Chat.W, 3);
     }
 
