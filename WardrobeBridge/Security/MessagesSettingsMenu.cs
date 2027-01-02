@@ -40,12 +40,37 @@ public static class MessagesSettingsMenu
     /// tail can push it into the overflow popup.</summary>
     public const int Order = 25;
 
-    /// <summary>Dropdown geometry constants, unscaled (multiplied by the draw scale).</summary>
-    public const float Pad = 10f;
-    public const float RowHeight = 44f;
-    public const float RowGap = 4f;
-    public const float TitleHeight = 18f;
-    public const float TitleGap = 6f;
+    /// <summary>The panel's ONE inner horizontal padding, unscaled (multiplied by the draw
+    /// scale): the title's left edge, every row's left edge and the toggle's right inset all
+    /// sit this far in from the panel edge, so the card has a single visual margin.</summary>
+    public const float Pad = 12f;
+
+    /// <summary>Row height (unscaled, scaled by the draw scale). Sized to the global Settings
+    /// rows (56) rather than the old 44 so the label + description pair has room to breathe.</summary>
+    public const float RowHeight = 52f;
+
+    /// <summary>Gap between stacked rows (unscaled).</summary>
+    public const float RowGap = 6f;
+
+    /// <summary>Vertical padding inside a row (unscaled): the label's top and the description's
+    /// bottom. What is left over between them is the label↔description gap.</summary>
+    public const float RowPadY = 8f;
+
+    /// <summary>The title line's reserved height (unscaled). The title is drawn at
+    /// <see cref="TitleScale"/> of the row label's size, so it reads as a small muted eyebrow
+    /// above the row rather than competing with the row label.</summary>
+    public const float TitleHeight = 16f;
+
+    /// <summary>The title font size relative to the row label's (0.8 — smaller than the label,
+    /// which is what makes the hierarchy read).</summary>
+    public const float TitleScale = 0.8f;
+
+    /// <summary>Gap from the title line to the first row (unscaled).</summary>
+    public const float TitleGap = 10f;
+
+    /// <summary>The panel's corner radius (unscaled) — the same radius the sibling dropdowns
+    /// (friend picker, sync menu) use; the draw must take it from here, not a literal.</summary>
+    public const float Radius = 10f;
 
     /// <summary>Slide length in seconds (short, ease-out, no bounce).</summary>
     public const float SlideSeconds = 0.14f;
@@ -83,8 +108,9 @@ public static class MessagesSettingsMenu
     /// (<paramref name="cardMin"/>/<paramref name="cardMax"/> — the Messages app-window card
     /// rect, already below the status bar), inset by the same horizontal margin the app's own
     /// content uses. Not yet slid: the caller shifts it down by <see cref="SlideOffset"/>.
-    /// Rows are stacked under a title line, one per <see cref="Rows"/> entry, each taking the
-    /// full inner width.
+    /// The title line and every row share ONE inner horizontal padding (<see cref="Pad"/>): the
+    /// title's left edge, the row rects' left edge and (in the draw) the toggle's right inset
+    /// are the same margin, so the card reads with a single inner margin.
     /// </summary>
     public static MenuLayout Layout(Vector2 cardMin, Vector2 cardMax, float scale, int rowCount)
     {
@@ -107,6 +133,19 @@ public static class MessagesSettingsMenu
             rows[i] = new Rect(rowMin, rowMin + new Vector2(rowW, rowH));
         }
         return new MenuLayout(min, max, rows, true);
+    }
+
+    /// <summary>
+    /// Where a row's label and description sit vertically: the label's top is
+    /// <see cref="RowPadY"/> inside the row and the description's bottom is the same
+    /// <see cref="RowPadY"/> above the row's end, so the leftover (the label↔description
+    /// breathing room) is spread evenly around the pair — the block is centred in the row.
+    /// The toggle centres on the row's middle. Pure so the draw and a test agree on the gaps.
+    /// </summary>
+    public static (float LabelTop, float DescriptionBottom) RowTextBand(Rect row, float scale)
+    {
+        var padY = RowPadY * scale;
+        return (row.Min.Y + padY, row.Max.Y - padY);
     }
 
     /// <summary>

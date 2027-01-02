@@ -576,9 +576,15 @@ internal sealed class MessagesScreen
         }
 
         var pad = MessagesSettingsMenu.Pad * scale;
+        // Drop shadow under the panel (the app-window card's own treatment: the same offset
+        // a few pixels down, a theme token — never a raw colour) so the card reads as a layer
+        // ABOVE the list it covers instead of a same-tone patch on it. The host rect grows by
+        // the shadow's drop so the host's clip never cuts it off.
+        const float shadowDropUnits = 4f;
+        var shadowDrop = shadowDropUnits * scale;
         var hostMargin = 2f * scale;
         var hostMin = panel.Min - new Vector2(hostMargin);
-        var hostMax = panel.Max + new Vector2(hostMargin);
+        var hostMax = panel.Max + new Vector2(hostMargin, hostMargin + shadowDrop);
         var hostFlags = ImGuiWindowFlags.NoBackground | ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse
             | ImGuiWindowFlags.NoNav | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoSavedSettings;
         var (baseColors, baseVars) = TabletChrome.StyleDepth();
@@ -590,22 +596,35 @@ internal sealed class MessagesScreen
             hostBegan = true;
             ImGui.BeginChild("##msgs-settings-host", hostMax - hostMin, false, hostFlags);
             var dl = ImGui.GetWindowDrawList();
+            var radius = MessagesSettingsMenu.Radius * scale;
 
-            // Panel glass: the outlined-solid recipe the friend picker uses (opaque Surface,
-            // soft + full themed stroke) — no raw colours, theme tokens only.
+            // Panel glass: the outlined-solid recipe the friend picker / sync menu / overflow
+            // popup use (opaque Surface, soft + full themed stroke) — no raw colours, theme
+            // tokens only. The shadow is drawn FIRST, under the card.
             var outline = TabletChrome.OutlineFor();
-            dl.AddRectFilled(panel.Min, panel.Max, TabletChrome.GuiColor(TabletChrome.Surface), 10f * scale);
-            dl.AddRect(panel.Min, panel.Max, TabletChrome.GuiColor(TabletChrome.WithAlpha(outline.Stroke, 0.40f)), 10f * scale, ImDrawFlags.RoundCornersAll, 3f * scale);
-            dl.AddRect(panel.Min, panel.Max, TabletChrome.GuiColor(outline.Stroke), 10f * scale, ImDrawFlags.RoundCornersAll, 1.5f * scale);
+            dl.AddRectFilled(panel.Min + new Vector2(0f, shadowDrop), panel.Max + new Vector2(0f, shadowDrop),
+                TabletChrome.GuiColor(TabletChrome.WithAlpha(TabletChrome.Body, 0.55f)), radius);
+            dl.AddRectFilled(panel.Min, panel.Max, TabletChrome.GuiColor(TabletChrome.Surface), radius);
+            dl.AddRect(panel.Min, panel.Max, TabletChrome.GuiColor(TabletChrome.WithAlpha(outline.Stroke, 0.40f)), radius, ImDrawFlags.RoundCornersAll, 3f * scale);
+            dl.AddRect(panel.Min, panel.Max, TabletChrome.GuiColor(outline.Stroke), radius, ImDrawFlags.RoundCornersAll, 1.5f * scale);
 
-            // Title line.
+            // Title line: the small muted eyebrow above the rows. It is drawn SMALLER than the
+            // row label (MessagesSettingsMenu.TitleScale) so the label stays the loudest line
+            // in the card, and it starts on the same inner padding as everything else.
             var lineH = ImGui.GetTextLineHeight();
-            dl.AddText(new Vector2(panel.Min.X + pad, panel.Min.Y + pad),
+            var titleLineH = lineH * MessagesSettingsMenu.TitleScale;
+            var titleBand = MessagesSettingsMenu.TitleHeight * scale;
+            dl.AddText(ImGui.GetFont(), ImGui.GetFontSize() * MessagesSettingsMenu.TitleScale,
+                new Vector2(panel.Min.X + pad, panel.Min.Y + pad + (titleBand - titleLineH) * 0.5f),
                 TabletChrome.GuiColor(TabletChrome.Muted), MessagesSettingsMenu.Title);
 
-            // Rows: label + muted subtitle on the left, the shared toggle on the right. The
+            // Rows: label + muted description on the left, the shared toggle on the right. The
             // full row is one hit target (the whole row flips the switch, like the global
             // Settings rows did); the toggle is submitted after it so it owns its own click.
+            const float toggleH = 24f;                       // TabletChrome.Toggle's default height
+            const float toggleW = toggleH * 1.75f;           // its default track width
+            var toggleGap = 12f * scale;                     // text ↔ toggle breathing room
+            var textMaxW = panel.Max.X - pad - toggleW - toggleGap - (panel.Min.X + pad);
             for (var i = 0; i < rows.Count && i < slidRows.Length; i++)
             {
                 var r = rows[i];
@@ -616,19 +635,21 @@ internal sealed class MessagesScreen
                 if (hovered)
                     dl.AddRectFilled(row.Min, row.Max, TabletChrome.GuiColor(TabletChrome.RowHover), 8f * scale);
 
-                // The shared toggle at its default (unscaled) size — the same call the global
-                // Settings rows make; its knob/track read as the house switch family.
-                const float toggleH = 24f;
-                const float toggleW = toggleH * 1.75f;
-                var textMaxW = row.Width - 16f * scale - toggleW - 10f * scale;
+                // Label + description: the label's top and the description's bottom are the same
+                // RowPadY inside the row (MessagesSettingsMenu.RowTextBand), so the pair is
+                // centred in the row and the description has real breathing room under the label.
+                var (labelTop, descBottom) = MessagesSettingsMenu.RowTextBand(row, scale);
                 var label = FitText(r.Label, textMaxW);
                 var sub = FitText(r.Subtitle, textMaxW);
-                dl.AddText(new Vector2(row.Min.X + 8f * scale, row.Min.Y + 6f * scale),
+                dl.AddText(new Vector2(row.Min.X, labelTop),
                     TabletChrome.GuiColor(TabletChrome.Text), label);
-                dl.AddText(new Vector2(row.Min.X + 8f * scale, row.Min.Y + row.Height - lineH - 6f * scale),
+                dl.AddText(new Vector2(row.Min.X, descBottom - lineH),
                     TabletChrome.GuiColor(TabletChrome.Muted), sub);
 
-                ImGui.SetCursorScreenPos(new Vector2(row.Max.X - 10f * scale - toggleW, row.Min.Y + (row.Height - toggleH) * 0.5f));
+                // The shared toggle at its default (unscaled) size — the same call the global
+                // Settings rows make; it centres on the row and is right-aligned on the card's
+                // one inner padding.
+                ImGui.SetCursorScreenPos(new Vector2(panel.Max.X - pad - toggleW, row.Min.Y + (row.Height - toggleH) * 0.5f));
                 var toggleClicked = TabletChrome.Toggle("##msgs-settings-toggle-" + r.Id, r.Value);
                 if (toggleClicked || rowHit)
                     FlipSettingRow(r.Id);

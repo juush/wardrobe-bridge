@@ -95,6 +95,52 @@ public class MessagesSettingsMenuTests
     }
 
     [Fact]
+    public void The_title_and_the_rows_share_one_inner_horizontal_padding()
+    {
+        // Visual pass: the title's left edge, every row's left edge and (in the draw) the
+        // toggle's right inset are all the SAME Pad, so the card has one inner margin.
+        var layout = MessagesSettingsMenu.Layout(CardMin, CardMax, scale: 1f, rowCount: 2);
+        var row = layout.Rows[0];
+        Assert.Equal(layout.Min.X + MessagesSettingsMenu.Pad, row.Min.X, 3);
+        Assert.Equal(layout.Max.X - MessagesSettingsMenu.Pad, row.Max.X, 3);
+        // The title is drawn at panel.Min.X + Pad; the row starts at the same x.
+        Assert.Equal(row.Min.X - layout.Min.X, MessagesSettingsMenu.Pad, 3);
+        // The panel's inner padding is the title line's top AND the panel's bottom margin.
+        Assert.Equal(MessagesSettingsMenu.Pad, layout.Rows[0].Min.Y - layout.Min.Y - MessagesSettingsMenu.TitleHeight - MessagesSettingsMenu.TitleGap, 3);
+        Assert.Equal(MessagesSettingsMenu.Pad, layout.Max.Y - layout.Rows[1].Max.Y, 3);
+    }
+
+    [Fact]
+    public void The_title_is_smaller_than_the_row_label_and_the_row_leaves_room_for_the_pair()
+    {
+        // Visual pass: the muted title is an eyebrow, SMALLER than the row label (never
+        // competing with it); the row is sized like the global Settings rows so the label and
+        // its description are not crammed together.
+        Assert.True(MessagesSettingsMenu.TitleScale < 1f);
+        Assert.Equal(0.8f, MessagesSettingsMenu.TitleScale, 3);
+        Assert.True(MessagesSettingsMenu.RowHeight >= 50f);
+        Assert.Equal(52f, MessagesSettingsMenu.RowHeight, 3);
+        Assert.Equal(10f, MessagesSettingsMenu.Radius, 3);
+        // The text band sits RowPadY inside the row on BOTH ends (the pair is centred in the
+        // row, equal margins above the label and below the description).
+        var layout = MessagesSettingsMenu.Layout(CardMin, CardMax, scale: 1f, rowCount: 1);
+        var row = layout.Rows[0];
+        var (labelTop, descBottom) = MessagesSettingsMenu.RowTextBand(row, scale: 1f);
+        Assert.Equal(row.Min.Y + MessagesSettingsMenu.RowPadY, labelTop, 3);
+        Assert.Equal(row.Max.Y - MessagesSettingsMenu.RowPadY, descBottom, 3);
+        Assert.Equal(labelTop - row.Min.Y, row.Max.Y - descBottom, 3);
+        // At the tablet's real draw scale (1.3) with its 20px text line the band fits two lines
+        // with a real breathing gap (~6.8px): the old 44-row left ~1.6px (the "cramped" bug).
+        var draw = MessagesSettingsMenu.Layout(CardMin, CardMax, scale: 1.3f, rowCount: 1);
+        var (drawLabelTop, drawDescBottom) = MessagesSettingsMenu.RowTextBand(draw.Rows[0], scale: 1.3f);
+        const float line = 20f;
+        var gap = drawDescBottom - drawLabelTop - 2f * line;
+        Assert.True(gap >= 5f, $"label/description gap was {gap}");
+        // The description never overruns the label: its top is below the label's bottom.
+        Assert.True(drawDescBottom - line > drawLabelTop + line);
+    }
+
+    [Fact]
     public void The_slide_starts_above_the_app_area_and_eases_out_to_rest()
     {
         var layout = MessagesSettingsMenu.Layout(CardMin, CardMax, scale: 1f, rowCount: 1);
