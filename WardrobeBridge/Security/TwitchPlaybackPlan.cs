@@ -120,9 +120,11 @@ public static class TwitchPlaybackPlan
     }
 
     /// <summary>Predict the decoder from the resolved protocol/codec/ext. The HLS protocol
-    /// ("m3u8_native") on a live channel is MPEG-TS (Twitch live HLS is .ts); on a VOD it is
-    /// fMP4 (index-dvr.m3u8 with EXT-X-MAP). A clip is a direct MP4. An explicit MP3 acodec or
-    /// ext yields Mp3. Anything else is Unknown — the runtime sniffer is the final word.</summary>
+    /// ("m3u8_native") on a live channel is AAC (Twitch live audio_only is fMP4 with an
+    /// EXT-X-MAP init today; older playlists were MPEG-TS — the pipeline routes per segment by
+    /// container); on a VOD it is fMP4 (index-dvr.m3u8 with EXT-X-MAP). A clip is a direct MP4.
+    /// An explicit MP3 acodec or ext yields Mp3. Anything else is Unknown — the runtime sniffer
+    /// is the final word.</summary>
     public static TwitchDecoder PredictDecoder(in Facts facts)
     {
         var protocol = facts.Protocol ?? string.Empty;
