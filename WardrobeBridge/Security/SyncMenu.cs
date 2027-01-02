@@ -13,6 +13,8 @@ public static class SyncMenu
     /// <summary>Menu row ids (also the click-routing keys).</summary>
     public const string IdAnimations = "animations";
     public const string IdSounds = "sounds";
+    /// <summary>Refuse P2P mod transfers from this peer (pair stays; binaries are refused).</summary>
+    public const string IdModData = "moddata";
     public const string IdAll = "all";
     public const string IdUnpair = "unpair";
 
@@ -26,6 +28,7 @@ public static class SyncMenu
     [
         new(IdAnimations, "Animations", false, false, false),
         new(IdSounds, "Sounds", false, false, false),
+        new(IdModData, "Mod files", false, false, false),
         new(IdAll, "Everything", false, false, false),
         new(IdUnpair, "Unpair", false, false, true),
     ];
@@ -42,8 +45,9 @@ public static class SyncMenu
         [
             RowShapes[0] with { Checked = (blocks & SyncPairs.Blocked.Animations) != 0, Disabled = all },
             RowShapes[1] with { Checked = (blocks & SyncPairs.Blocked.Sounds) != 0, Disabled = all },
-            RowShapes[2] with { Checked = all },
-            RowShapes[3],
+            RowShapes[2] with { Checked = (blocks & SyncPairs.Blocked.ModData) != 0, Disabled = all },
+            RowShapes[3] with { Checked = all },
+            RowShapes[4],
         ];
     }
 
@@ -62,6 +66,7 @@ public static class SyncMenu
         {
             IdAnimations => blocks ^ SyncPairs.Blocked.Animations,
             IdSounds => blocks ^ SyncPairs.Blocked.Sounds,
+            IdModData => blocks ^ SyncPairs.Blocked.ModData,
             IdAll => SyncPairs.Blocked.All,
             _ => blocks,
         };

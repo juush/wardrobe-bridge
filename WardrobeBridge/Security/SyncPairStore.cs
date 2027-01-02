@@ -115,6 +115,9 @@ public static class SyncPairStore
         var handle = p.Handle?.Trim();
         if (handle is { Length: > MaxHandleLength })
             handle = handle[..MaxHandleLength];
-        return new Peer { Key = key, State = state, Handle = string.IsNullOrEmpty(handle) ? null : handle, Blocked = p.Blocked };
+        // Keep only known block bits so a hostile/corrupt byte cannot smuggle flags forward
+        // (Blocked.ModData is additive: old files without bit 4 read as unblocked).
+        var blocked = (byte)(p.Blocked & (byte)SyncPairs.Blocked.All);
+        return new Peer { Key = key, State = state, Handle = string.IsNullOrEmpty(handle) ? null : handle, Blocked = blocked };
     }
 }

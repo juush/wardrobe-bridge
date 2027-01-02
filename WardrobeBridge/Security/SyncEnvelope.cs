@@ -36,6 +36,13 @@ public static class SyncEnvelope
     public const string KindSyncApprove = "sync.ok";
     public const string KindSyncDeny = "sync.no";
     public const string KindSyncCancel = "sync.cancel";
+    // P2P mod-transfer control plane (the data plane rides the app's Supabase Realtime relay;
+    // these tells only carry consent + the per-transfer key/channel + completion).
+    public const string KindTxOffer = "sync.tx.offer";
+    public const string KindTxAccept = "sync.tx.accept";
+    public const string KindTxDecline = "sync.tx.decline";
+    public const string KindTxCancel = "sync.tx.cancel";
+    public const string KindTxDone = "sync.tx.done";
 
     /// <summary>True when the reassembled tell text parses as a sync envelope of the current
     /// version with a KNOWN kind. Unknown kinds parse but yield null from <see cref="Parse"/>
@@ -82,6 +89,7 @@ public static class SyncEnvelope
     private static readonly HashSet<string> KnownKinds = new(StringComparer.Ordinal)
     {
         KindSyncRequest, KindSyncApprove, KindSyncDeny, KindSyncCancel,
+        KindTxOffer, KindTxAccept, KindTxDecline, KindTxCancel, KindTxDone,
     };
 
     /// <summary>Build a one-tell envelope (caller checks the data fits). False when too big.</summary>

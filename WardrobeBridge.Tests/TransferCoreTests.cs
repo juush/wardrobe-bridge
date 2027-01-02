@@ -1,0 +1,521 @@
+using System.Security.Cryptography;
+using System.Text;
+using WardrobeBridge.Security;
+using Xunit;
+
+namespace WardrobeBridge.Tests;
+
+public class FileDigestTests
+{
+    [Fact]
+    public void Known_vector_empty()
+        => Assert.Equal("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", FileDigest.Sha256Hex(ReadOnlySpan<byte>.Empty));
+
+    [Fact]
+    public void Known_vector_abc()
+        => Assert.Equal("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", FileDigest.Sha256Hex(Encoding.ASCII.GetBytes("abc")));
+
+    [Fact]
+    public void Stream_equals_span_and_file_equals_stream()
+    {
+        var bytes = Encoding.UTF8.GetBytes(new string('x', 100_000));
+        using var ms = new MemoryStream(bytes);
+        Assert.Equal(FileDigest.Sha256Hex(bytes), FileDigest.Sha256Hex(ms));
+        var path = Path.Combine(Path.GetTempPath(), "wb-digest-" + Guid.NewGuid().ToString("n"));
+        try
+        {
+            File.WriteAllBytes(path, bytes);
+            Assert.Equal(FileDigest.Sha256Hex(bytes), FileDigest.Sha256FileHex(path));
+        }
+        finally { File.Delete(path); }
+        Assert.Null(FileDigest.Sha256FileHex(path + ".missing"));
+    }
+
+    [Theory]
+    [InlineData(null, false)]
+    [InlineData("", false)]
+    [InlineData("abcd", false)]
+    [InlineData("ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef0123456789", false)]
+    [InlineData("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", true)]
+    public void IsValidHash(string? h, bool ok) => Assert.Equal(ok, FileDigest.IsValidHash(h));
+}
+
+public class TransferCryptoTests
+{
+    [Fact]
+    public void Generated_key_is_32_lowercase_hex_and_unique()
+    {
+        var a = TransferCrypto.GenerateKeyHex();
+        var b = TransferCrypto.GenerateKeyHex();
+        Assert.True(TransferCrypto.IsValidKeyHex(a));
+        Assert.Equal(32, a.Length);
+        Assert.NotEqual(a, b);
+    }
+
+    [Fact]
+    public void DeriveKey_is_deterministic_and_role_separated()
+    {
+        var key = "00112233445566778899aabbccddeeff";
+        var f1 = TransferCrypto.DeriveKey(key, "file");
+        var f2 = TransferCrypto.DeriveKey(key, "file");
+        var d = TransferCrypto.DeriveKey(key, "dir");
+        Assert.Equal(f1, f2);
+        Assert.Equal(16, f1.Length);
+        Assert.NotEqual(f1, d);
+        Assert.NotEqual(f1, TransferCrypto.DeriveKey("ffeeddccbbaa99887766554433221100", "file"));
+    }
+
+    [Fact]
+    public void DeriveKey_matches_rfc5869_reference_vector()
+    {
+        // Cross-language vector: HKDF-SHA256(ikm=0b*16, salt=empty, info="wardrobe-tx1:file")[0..16].
+        // The TypeScript side (lib/sync-transfer-crypto.ts) must produce the identical bytes;
+        // its test asserts the same value so a drift on either side fails its suite.
+        var derived = TransferCrypto.DeriveKey("0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b", "file");
+        Assert.Equal("4fe3fb4269a646c829c1ab0c5a8bf773", Convert.ToHexString(derived).ToLowerInvariant());
+    }
+
+    [Fact]
+    public void Encrypt_decrypt_roundtrip_and_aad_binding()
+    {
+        var key = TransferCrypto.DeriveKey(TransferCrypto.GenerateKeyHex(), "file");
+        var pt = Encoding.UTF8.GetBytes("hello blobs");
+        var aad = Encoding.UTF8.GetBytes("txn:abc12345|file:0|chunk:3");
+        var frame = TransferCrypto.EncryptFrame(key, pt, aad);
+        Assert.Equal(TransferCrypto.NonceBytes + pt.Length + TransferCrypto.TagBytes, frame.Length);
+        Assert.Equal(pt, TransferCrypto.DecryptFrame(key, frame, aad));
+        // Wrong aad / wrong key / tampered tag / truncated frame all yield null, never throw.
+        Assert.Null(TransferCrypto.DecryptFrame(key, frame, Encoding.UTF8.GetBytes("other")));
+        var wrongKey = TransferCrypto.DeriveKey(TransferCrypto.GenerateKeyHex(), "file");
+        Assert.Null(TransferCrypto.DecryptFrame(wrongKey, frame, aad));
+        var bad = (byte[])frame.Clone();
+        bad[^1] ^= 0x01;
+        Assert.Null(TransferCrypto.DecryptFrame(key, bad, aad));
+        Assert.Null(TransferCrypto.DecryptFrame(key, frame.AsSpan(0, 10), aad));
+    }
+
+    [Fact]
+    public void Fresh_nonce_per_frame()
+    {
+        var key = TransferCrypto.DeriveKey(TransferCrypto.GenerateKeyHex(), "file");
+        var aad = Array.Empty<byte>();
+        var a = TransferCrypto.EncryptFrame(key, new byte[4], aad);
+        var b = TransferCrypto.EncryptFrame(key, new byte[4], aad);
+        Assert.NotEqual(a.AsSpan(0, TransferCrypto.NonceBytes).ToArray(), b.AsSpan(0, TransferCrypto.NonceBytes).ToArray());
+    }
+}
+
+public class TransferManifestTests
+{
+    private static TransferManifest Sample() => new()
+    {
+        Mods =
+        {
+            new TransferManifest.ModEntry
+            {
+                Name = "Test Mod", Author = "Someone", Version = "1.2",
+                Files =
+                {
+                    new TransferManifest.FileEntry
+                    {
+                        Hash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+                        Size = 3,
+                        GamePath = "chara/equipment/e0001/model/c0101_top.mdl",
+                    },
+                },
+            },
+        },
+    };
+
+    [Fact]
+    public void Roundtrip_json_validates_and_preserves()
+    {
+        var m = Sample();
+        var json = m.ToJson();
+        Assert.NotNull(json);
+        var back = TransferManifest.FromJson(json);
+        Assert.NotNull(back);
+        Assert.Equal("Test Mod", back!.Mods[0].Name);
+        Assert.Equal(m.Mods[0].Files[0].GamePath, back.Mods[0].Files[0].GamePath);
+        Assert.Equal(3, back.TotalBytes());
+        Assert.Contains(m.Mods[0].Files[0].Hash, back.DistinctHashes());
+    }
+
+    [Theory]
+    [InlineData("chara/equipment/e0001/model/c0101_top.mdl", true)]
+    [InlineData("", false)]
+    [InlineData("/absolute/path", false)]
+    [InlineData("chara/../secret", false)]
+    [InlineData("chara\\win\\path", false)]
+    [InlineData("c:/drive", false)]
+    [InlineData("chara//double", false)]
+    [InlineData("trailing/slash/", false)]
+    [InlineData("./dot", false)]
+    public void Game_path_validation(string path, bool ok)
+        => Assert.Equal(ok, TransferManifest.IsSafeGamePath(path));
+
+    [Fact]
+    public void Validation_rejects_bad_manifests()
+    {
+        Assert.Null(TransferManifest.Validate(null, out _));
+        var noMods = new TransferManifest();
+        Assert.Null(TransferManifest.Validate(noMods, out _));
+        var badHash = Sample();
+        badHash.Mods[0].Files[0].Hash = "nope";
+        Assert.Null(TransferManifest.Validate(badHash, out _));
+        var traversal = Sample();
+        traversal.Mods[0].Files[0].GamePath = "../x";
+        Assert.Null(TransferManifest.Validate(traversal, out _));
+        var dup = Sample();
+        dup.Mods.Add(new TransferManifest.ModEntry
+        {
+            Name = "Other",
+            Files = { new TransferManifest.FileEntry { Hash = dup.Mods[0].Files[0].Hash, Size = 3, GamePath = dup.Mods[0].Files[0].GamePath } },
+        });
+        Assert.Null(TransferManifest.Validate(dup, out _));
+        var noName = Sample();
+        noName.Mods[0].Name = "  ";
+        Assert.Null(TransferManifest.Validate(noName, out _));
+        Assert.Null(TransferManifest.FromJson("{not json"));
+    }
+
+    [Fact]
+    public void Matches_checks_hash_and_size()
+    {
+        var f = Sample().Mods[0].Files[0];
+        Assert.True(TransferManifest.Matches(f, Encoding.ASCII.GetBytes("abc")));
+        Assert.False(TransferManifest.Matches(f, Encoding.ASCII.GetBytes("abd")));
+        Assert.False(TransferManifest.Matches(f, Encoding.ASCII.GetBytes("abcd")));
+    }
+}
+
+public class TransferEnvelopeTests
+{
+    [Fact]
+    public void Offer_roundtrip_fits_1200_bytes()
+    {
+        var id = "0123456789abcdef";
+        var key = TransferCrypto.GenerateKeyHex();
+        var env = TransferEnvelopes.BuildOffer(id, key, "txn:" + id, 12, 480, 12_345_678);
+        Assert.NotNull(env);
+        Assert.True(Encoding.UTF8.GetByteCount(env!) <= SyncEnvelope.MaxEnvelopeBytes);
+        Assert.True(SyncEnvelope.TryParse(env, out var kind, out var data));
+        Assert.Equal(SyncEnvelope.KindTxOffer, kind);
+        var p = TransferEnvelopes.ParseOffer(data);
+        Assert.NotNull(p);
+        Assert.Equal(id, p!.Tx);
+        Assert.Equal(key, p.Key);
+        Assert.Equal("txn:" + id, p.Channel);
+        Assert.Equal(480, p.Files);
+    }
+
+    [Fact]
+    public void Offer_refuses_bad_inputs()
+    {
+        var id = "0123456789abcdef";
+        Assert.Null(TransferEnvelopes.BuildOffer("BAD", TransferCrypto.GenerateKeyHex(), "txn:BAD", 1, 1, 1));
+        Assert.Null(TransferEnvelopes.BuildOffer(id, "short", "txn:" + id, 1, 1, 1));
+        Assert.Null(TransferEnvelopes.BuildOffer(id, TransferCrypto.GenerateKeyHex(), "txn:other", 1, 1, 1));
+        Assert.Null(TransferEnvelopes.ParseOffer(null));
+        Assert.Null(TransferEnvelopes.ParseOffer("{\"tx\":\"" + id + "\",\"key\":\"x\",\"channel\":\"txn:" + id + "\"}"));
+    }
+
+    [Theory]
+    [InlineData(SyncEnvelope.KindTxAccept)]
+    [InlineData(SyncEnvelope.KindTxDecline)]
+    [InlineData(SyncEnvelope.KindTxCancel)]
+    [InlineData(SyncEnvelope.KindTxDone)]
+    public void Replies_roundtrip(string kind)
+    {
+        var env = TransferEnvelopes.BuildReply(kind, "0123456789abcdef");
+        Assert.NotNull(env);
+        Assert.True(SyncEnvelope.TryParse(env, out var k, out var data));
+        Assert.Equal(kind, k);
+        Assert.Equal("0123456789abcdef", TransferEnvelopes.ParseReplyTx(data));
+    }
+
+    [Fact]
+    public void Reply_refuses_unknown_kind()
+        => Assert.Null(TransferEnvelopes.BuildReply(SyncEnvelope.KindSyncRequest, "0123456789abcdef"));
+
+    [Fact]
+    public void All_tx_kinds_are_whitelisted()
+    {
+        string[] kinds =
+        [
+            SyncEnvelope.KindTxOffer, SyncEnvelope.KindTxAccept, SyncEnvelope.KindTxDecline,
+            SyncEnvelope.KindTxCancel, SyncEnvelope.KindTxDone,
+        ];
+        foreach (var k in kinds)
+        {
+            Assert.True(SyncEnvelope.TryBuild(k, null, out var env), k);
+            Assert.True(SyncEnvelope.TryParse(env, out var parsed, out _));
+            Assert.Equal(k, parsed);
+        }
+    }
+}
+
+public class BlockedModDataTests
+{
+    [Fact]
+    public void ModData_bit_is_additive_and_included_in_all()
+    {
+        Assert.Equal(4, (int)SyncPairs.Blocked.ModData);
+        Assert.True(SyncPairs.Blocked.All.HasFlag(SyncPairs.Blocked.ModData));
+        Assert.True(SyncPairs.Blocked.All.HasFlag(SyncPairs.Blocked.Animations));
+        Assert.True(SyncPairs.Blocked.All.HasFlag(SyncPairs.Blocked.Sounds));
+    }
+
+    [Fact]
+    public void Menu_lists_moddata_row_between_sounds_and_all()
+    {
+        var rows = SyncMenu.ItemsFor(SyncPairs.PairState.Paired, SyncPairs.Blocked.None)!;
+        Assert.Equal(new[] { SyncMenu.IdAnimations, SyncMenu.IdSounds, SyncMenu.IdModData, SyncMenu.IdAll, SyncMenu.IdUnpair },
+            rows.Select(r => r.Id));
+        Assert.False(rows.Single(r => r.Id == SyncMenu.IdModData).Checked);
+        var blocked = SyncMenu.ItemsFor(SyncPairs.PairState.Paired, SyncPairs.Blocked.ModData)!;
+        Assert.True(blocked.Single(r => r.Id == SyncMenu.IdModData).Checked);
+        Assert.False(blocked.Single(r => r.Id == SyncMenu.IdAll).Checked);
+        Assert.True(SyncMenu.ItemsFor(SyncPairs.PairState.Paired, SyncPairs.Blocked.All)!
+            .Single(r => r.Id == SyncMenu.IdModData).Checked);
+    }
+
+    [Fact]
+    public void Click_toggles_moddata_and_all_covers_it()
+    {
+        Assert.Equal(SyncPairs.Blocked.ModData, SyncMenu.AfterClick(SyncPairs.Blocked.None, SyncMenu.IdModData));
+        Assert.Equal(SyncPairs.Blocked.None, SyncMenu.AfterClick(SyncPairs.Blocked.ModData, SyncMenu.IdModData));
+        Assert.Equal(SyncPairs.Blocked.All, SyncMenu.AfterClick(SyncPairs.Blocked.ModData, SyncMenu.IdAll));
+        Assert.Equal(SyncPairs.Blocked.None, SyncMenu.AfterClick(SyncPairs.Blocked.All, SyncMenu.IdAll));
+        // "Everything" disables the fine rows; clicking one is a no-op.
+        Assert.Equal(SyncPairs.Blocked.All, SyncMenu.AfterClick(SyncPairs.Blocked.All, SyncMenu.IdModData));
+    }
+
+    [Fact]
+    public void Store_persists_moddata_flag_and_drops_unknown_bits()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "wb-syncstore-" + Guid.NewGuid().ToString("n"));
+        try
+        {
+            SyncPairStore.Save(dir, new[]
+            {
+                new SyncPairStore.Peer { Key = "a@w", State = 3, Blocked = (byte)SyncPairs.Blocked.ModData },
+                new SyncPairStore.Peer { Key = "b@w", State = 3, Blocked = 0x80 },
+            });
+            var rows = SyncPairStore.Load(dir);
+            Assert.Equal((byte)SyncPairs.Blocked.ModData, rows.Single(r => r.Key == "a@w").Blocked);
+            Assert.Equal(0, rows.Single(r => r.Key == "b@w").Blocked);
+            // Inbox reads the flag back on a paired row.
+            var inbox = new SyncInbox(dir);
+            Assert.True(inbox.BlocksFor("a@w").HasFlag(SyncPairs.Blocked.ModData));
+            Assert.Equal(SyncPairs.Blocked.None, inbox.BlocksFor("b@w"));
+        }
+        finally { try { Directory.Delete(dir, true); } catch { } }
+    }
+}
+
+public class TransferStateTests
+{
+    private static (TransferState s, Func<DateTime> now, Action<int> advance) Make()
+    {
+        var t = new DateTime(2027, 1, 2, 12, 0, 0, DateTimeKind.Utc);
+        Func<DateTime> clock = () => t;
+        return (new TransferState(clock), clock, sec => t = t.AddSeconds(sec));
+    }
+
+    [Fact]
+    public void Outgoing_propose_accept_transfer_complete_ack()
+    {
+        var (s, _, adv) = Make();
+        var o = s.Propose("0123456789abcdef");
+        Assert.Equal(TransferState.State.OfferedOut, o.State);
+        Assert.Equal(TransferState.Reply.SendOffer, o.Reply);
+        var a = s.Accept(local: false);
+        Assert.Equal(TransferState.State.Accepted, a.State);
+        Assert.Equal(TransferState.Reply.None, a.Reply);
+        Assert.Equal(TransferState.State.Transferring, s.BeginTransfer().State);
+        adv(5);
+        Assert.Equal(TransferState.State.Transferring, s.Progress().State);
+        var done = s.Complete(local: false);
+        Assert.Equal(TransferState.State.Verified, done.State);
+        Assert.Equal(TransferState.Reply.None, done.Reply);
+        Assert.Equal(TransferState.State.Idle, s.Acknowledge().State);
+    }
+
+    [Fact]
+    public void Incoming_offer_local_accept_replies_accept_then_complete_sends_done()
+    {
+        var (s, _, _) = Make();
+        Assert.Equal(TransferState.Reply.None, s.ReceiveOffer("0123456789abcdef").Reply);
+        Assert.Equal(TransferState.State.OfferedIn, s.Current);
+        var acc = s.Accept(local: true);
+        Assert.Equal(TransferState.Reply.SendAccept, acc.Reply);
+        Assert.Equal(TransferState.State.Accepted, acc.State);
+        s.BeginTransfer();
+        var done = s.Complete(local: true);
+        Assert.Equal(TransferState.State.Verified, done.State);
+        Assert.Equal(TransferState.Reply.SendDone, done.Reply);
+    }
+
+    [Fact]
+    public void One_active_offer_and_reoffer_cooldown()
+    {
+        var (s, _, adv) = Make();
+        s.Propose("0123456789abcdef");
+        // A second offer (local or peer) while one is active is ignored.
+        Assert.Equal(TransferState.Reply.None, s.Propose("1123456789abcdef").Reply);
+        Assert.Equal(TransferState.State.OfferedOut, s.ReceiveOffer("1123456789abcdef").State);
+        s.Cancel(local: true);
+        Assert.Equal(TransferState.State.Cancelled, s.Current);
+        // Cooldown 30s blocks a fresh offer in either direction.
+        Assert.Equal(TransferState.Reply.None, s.Propose("2123456789abcdef").Reply);
+        s.Acknowledge();
+        Assert.Equal(TransferState.Reply.None, s.ReceiveOffer("2123456789abcdef").Reply);
+        adv(31);
+        Assert.Equal(TransferState.State.OfferedIn, s.ReceiveOffer("2123456789abcdef").State);
+    }
+
+    [Fact]
+    public void Offer_times_out_after_60s_and_stall_after_30s()
+    {
+        var (s, _, adv) = Make();
+        s.Propose("0123456789abcdef");
+        adv(59);
+        Assert.Equal(TransferState.Reply.None, s.Tick().Reply);
+        adv(1);
+        var timedOut = s.Tick();
+        Assert.Equal(TransferState.State.Failed, timedOut.State);
+        Assert.Equal(TransferState.Reply.SendCancel, timedOut.Reply);
+        s.Acknowledge();
+        adv(30);
+        s.ReceiveOffer("2123456789abcdef");
+        s.Accept(local: true);
+        adv(29);
+        Assert.Equal(TransferState.Reply.None, s.Tick().Reply);
+        adv(1);
+        var stalled = s.Tick();
+        Assert.Equal(TransferState.State.Failed, stalled.State);
+        Assert.Equal(TransferState.Reply.SendCancel, stalled.Reply);
+    }
+
+    [Fact]
+    public void Local_decline_only_answers_incoming()
+    {
+        var (s, _, _) = Make();
+        Assert.Equal(TransferState.Reply.None, s.LocalDecline().Reply);
+        s.ReceiveOffer("0123456789abcdef");
+        Assert.Equal(TransferState.Reply.SendDecline, s.LocalDecline().Reply);
+        Assert.Equal(TransferState.State.Cancelled, s.Current);
+    }
+
+    [Fact]
+    public void Peer_decline_cancels_outgoing_silently()
+    {
+        var (s, _, _) = Make();
+        s.Propose("0123456789abcdef");
+        var o = s.Decline();
+        Assert.Equal(TransferState.State.Cancelled, o.State);
+        Assert.Equal(TransferState.Reply.None, o.Reply);
+    }
+
+    [Fact]
+    public void Cancel_and_fail_noop_when_idle()
+    {
+        var (s, _, _) = Make();
+        Assert.Equal(TransferState.State.Idle, s.Cancel(local: true).State);
+        Assert.Equal(TransferState.State.Idle, s.Fail(local: true).State);
+    }
+}
+
+public class BlobStoreTests
+{
+    private const string H1 = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    private const string H2 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+
+    [Fact]
+    public void Blob_path_only_for_valid_hashes()
+    {
+        Assert.EndsWith(Path.Combine("sync", "store", H1), BlobStore.BlobPath("/cfg", H1));
+        Assert.Null(BlobStore.BlobPath("/cfg", "../evil"));
+        Assert.Null(BlobStore.BlobPath(null, H1));
+    }
+
+    [Fact]
+    public void Cap_check_counts_only_missing_bytes()
+    {
+        Assert.True(BlobStore.WithinCap(0, 100, 1000));
+        Assert.True(BlobStore.WithinCap(900, 100, 1000));
+        Assert.False(BlobStore.WithinCap(900, 101, 1000));
+        Assert.False(BlobStore.WithinCap(-1, 1, 1000));
+        Assert.False(BlobStore.WithinCap(0, -1, 1000));
+        Assert.True(BlobStore.WithinCap(BlobStore.DefaultCapBytes, 0, 0));
+    }
+
+    [Fact]
+    public void Compact_have_set_roundtrip_and_chunking()
+    {
+        var set = new[] { H1, H2 };
+        var enc = BlobStore.EncodeHave(set);
+        var prefixes = BlobStore.DecodeHavePrefixes(enc);
+        Assert.Equal(2, prefixes.Count);
+        Assert.True(BlobStore.HasCompact(prefixes, H1));
+        Assert.True(BlobStore.HasCompact(prefixes, H2));
+        Assert.False(BlobStore.HasCompact(prefixes, new string('0', 64)));
+        Assert.Empty(BlobStore.DecodeHavePrefixes("junk,,zz"));
+        Assert.Equal(new[] { "" }, BlobStore.EncodeHaveChunks(Array.Empty<string>()));
+    }
+
+    [Fact]
+    public void Have_chunks_respect_payload_cap()
+    {
+        // ~6000 distinct 32-hex prefixes: 6000 * 33 chars > 96 KiB, so the encoder must split.
+        var many = Enumerable.Range(0, 6000).Select(i => RandomNumberGenerator.GetHexString(64, lowercase: true)).ToList();
+        many = many.Distinct().ToList();
+        Assert.True(many.Count > 4000);
+        var chunks = BlobStore.EncodeHaveChunks(many);
+        Assert.True(chunks.Count > 1);
+        Assert.All(chunks, c => Assert.True(Encoding.UTF8.GetByteCount(c) <= BlobStore.MaxHaveChunkBytes));
+        var all = new HashSet<string>();
+        foreach (var c in chunks)
+            foreach (var p in c.Split(',', StringSplitOptions.RemoveEmptyEntries))
+                Assert.True(all.Add(p));
+        Assert.Equal(many.Count, all.Count);
+    }
+
+    [Fact]
+    public void Missing_bytes_skips_have_hashes_and_counts_distinct()
+    {
+        var m = new TransferManifest
+        {
+            Mods =
+            {
+                new TransferManifest.ModEntry
+                {
+                    Name = "a",
+                    Files =
+                    {
+                        new TransferManifest.FileEntry { Hash = H1, Size = 10, GamePath = "a/b.mdl" },
+                        new TransferManifest.FileEntry { Hash = H2, Size = 20, GamePath = "a/c.mdl" },
+                    },
+                },
+                new TransferManifest.ModEntry
+                {
+                    Name = "b",
+                    Files = { new TransferManifest.FileEntry { Hash = H2, Size = 20, GamePath = "b/c.mdl" } },
+                },
+            },
+        };
+        var have = new HashSet<string> { H1 };
+        Assert.Equal(20, BlobStore.MissingBytes(m, have));
+        Assert.Equal(20, BlobStore.IncomingBytes(m, have));
+        Assert.Equal(30, BlobStore.MissingBytes(m, new HashSet<string>()));
+    }
+
+    [Fact]
+    public void Gc_reclaims_only_unreferenced_on_disk_blobs()
+    {
+        var gc = BlobStore.GcReclaimable(new[] { H1 }, new[] { H1, H2, "junk" });
+        Assert.Equal(new[] { H2 }, gc);
+        Assert.Empty(BlobStore.GcReclaimable(new[] { H1, H2 }, new[] { H1, H2 }));
+    }
+}

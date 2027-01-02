@@ -120,6 +120,13 @@
     <Compile Include="../WardrobeBridge/Security/RowSlide.cs" Link="RowSlide.cs" />
     <Compile Include="../WardrobeBridge/Security/SyncMenu.cs" Link="SyncMenu.cs" />
     <Compile Include="../WardrobeBridge/Security/SyncPrompt.cs" Link="SyncPrompt.cs" />
+    <!-- P2P mod transfer pure core: SHA-256 digest, AES-GCM frame crypto + HKDF, manifest,
+         control envelopes, transfer state machine, blob cache ledger. -->
+    <Compile Include="../WardrobeBridge/Security/FileDigest.cs" Link="FileDigest.cs" />
+    <Compile Include="../WardrobeBridge/Security/TransferManifest.cs" Link="TransferManifest.cs" />
+    <Compile Include="../WardrobeBridge/Security/TransferEnvelopes.cs" Link="TransferEnvelopes.cs" />
+    <Compile Include="../WardrobeBridge/Security/TransferState.cs" Link="TransferState.cs" />
+    <Compile Include="../WardrobeBridge/Security/BlobStore.cs" Link="BlobStore.cs" />
     <!-- Home-tile raster icon rules: extraction path, staleness decision, PNG signature. Pure. -->
     <Compile Include="../WardrobeBridge/Security/AppTileIcon.cs" Link="AppTileIcon.cs" />
     <!-- Notifications side-panel uniform-row layout rules: wrap + clamp. Pure. -->

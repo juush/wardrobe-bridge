@@ -18,7 +18,7 @@ public class SyncMenuTests
     public void Paired_menu_rows_and_check_states()
     {
         var rows = SyncMenu.ItemsFor(SyncPairs.PairState.Paired, SyncPairs.Blocked.Animations)!;
-        Assert.Equal(new[] { SyncMenu.IdAnimations, SyncMenu.IdSounds, SyncMenu.IdAll, SyncMenu.IdUnpair },
+        Assert.Equal(new[] { SyncMenu.IdAnimations, SyncMenu.IdSounds, SyncMenu.IdModData, SyncMenu.IdAll, SyncMenu.IdUnpair },
             rows.Select(r => r.Id));
         Assert.True(rows.Single(r => r.Id == SyncMenu.IdAnimations).Checked);
         Assert.False(rows.Single(r => r.Id == SyncMenu.IdSounds).Checked);
@@ -44,12 +44,14 @@ public class SyncMenuTests
         // Toggle off again.
         Assert.Equal(SyncPairs.Blocked.None, SyncMenu.AfterClick(SyncPairs.Blocked.Animations, SyncMenu.IdAnimations));
         Assert.Equal(SyncPairs.Blocked.Sounds, SyncMenu.AfterClick(SyncPairs.Blocked.None, SyncMenu.IdSounds));
-        // With only two capabilities, Animations|Sounds IS Blocked.All (same bits) — so the
-        // "combined flags" case is by definition the Everything case: fine-row clicks are
-        // no-ops there, and only the Everything row toggles them off.
+        // Animations|Sounds is NOT Everything any more (Blocked.ModData is the third bit):
+        // the fine rows stay independently toggleable until Everything is set.
         var both = SyncPairs.Blocked.Animations | SyncPairs.Blocked.Sounds;
-        Assert.Equal(SyncPairs.Blocked.All, both);
-        Assert.Equal(SyncPairs.Blocked.All, SyncMenu.AfterClick(both, SyncMenu.IdAnimations));
+        Assert.NotEqual(SyncPairs.Blocked.All, both);
+        Assert.Equal(SyncPairs.Blocked.Sounds, SyncMenu.AfterClick(both, SyncMenu.IdAnimations));
+        Assert.Equal(SyncPairs.Blocked.Animations, SyncMenu.AfterClick(both, SyncMenu.IdSounds));
+        Assert.Equal(SyncPairs.Blocked.ModData, SyncMenu.AfterClick(SyncPairs.Blocked.None, SyncMenu.IdModData));
+        Assert.Equal(SyncPairs.Blocked.All, SyncMenu.AfterClick(both, SyncMenu.IdModData));
     }
 
     [Fact]
