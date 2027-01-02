@@ -3,9 +3,12 @@
 ## Unreleased
 
 ### Data notice
+- **Overture's Twitch screen watches the stream and its chat, and looks up the channel's support links** — pasting a Twitch channel, VOD or clip link asks Twitch (through the pinned link resolver) for the video stream and plays it in game; for a live channel the screen also reads the public chat anonymously (no account, no sign-in, no messages sent) and asks Twitch's public GraphQL endpoint for the channel's title, viewer count and support links (Patreon, Ko-fi, Subscribe, …). Those requests carry the channel name and leave your machine the same as opening the Twitch page in a browser; support links only open when you click a pill, and nothing happens unless you press Resolve.
+
 - **Overture's new Music tab sends a YouTube link to YouTube** — pasting a YouTube or YouTube Music link in the Music tab asks YouTube, through the pinned link resolver, for that track's audio stream; the pasted link and the requests YouTube makes to serve it leave your machine, the same as opening the link in a browser. Nothing else is sent, and nothing happens unless you press Resolve.
 
 ### Tablet
+- **Overture's Twitch tab now plays the stream video with live chat and support links** — pasting a Twitch channel, VOD or clip link resolves it, plays the picture in a video card (audio-only when the video can't be shown), shows the channel's chat beside it, a volume slider under the video, and Subscribe/support-link pills underneath (a “Subscriber-only” chip when the stream is restricted). Chat is read anonymously and plain-text (no emotes or sending yet); the video card falls back to audio when the optional video component isn't installed.
 - **Overture now has a Music tab (single-track YouTube playback)** — the Radio/Twitch switch in the Overture window gains a third segment: paste a YouTube or YouTube Music link, press Resolve to see the track's title, uploader, duration and format, then Play to hear it in game. Playback uses the same in-game decode and mixer path as the Twitch strip; playback is one track at a time (no queue or search yet).
 - **Overture now has Radio and Twitch tabs** — a segmented control at the top of the Overture window switches the card between the radio player and the Twitch test strip; no other behaviour changed.
 - **Outfits captured in game now keep their Customize+ bone data** — before, the capture quietly dropped the bone edits and a saved outfit's Customize+ & Heels tab always read "saved without data"; capturing an outfit again now stores the profile, and nothing else changed for users.
