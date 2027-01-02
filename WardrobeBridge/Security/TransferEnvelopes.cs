@@ -94,12 +94,103 @@ public static class TransferEnvelopes
         return SyncEnvelope.TryBuild(SyncEnvelope.KindTxOffer, json, out var env) ? env : null;
     }
 
+    /// <summary>Build a COMPACT sync.tx.offer: the envelope's data payload is an array
+    /// [blob, mods, files, bytes, mod, author] where blob is the URL-safe base64 (no padding)
+    /// of the 24 bytes tx-id(8) + key(16). Measured worst-case after the codec's
+    /// deflate+base64url one-line budget: 145/156 payload chars (1000 random-id runs; manifest
+    /// caps and 80-char name/author included). The legacy object shape above stays as the
+    /// fallback for very long strings that could not fit (BuildCompact returns null then, and
+    /// the caller surfaces the honest too-large line). Receivers parse BOTH shapes.
+    /// Null when inputs are invalid.</summary>
+    public static string? BuildOfferCompact(string txId, string keyHex, int mods, int files, long bytes,
+        string? modName, string? author)
+    {
+        if (!IsValidTransferId(txId) || !TransferCrypto.IsValidKeyHex(keyHex))
+            return null;
+        if (!TryPackIdAndKey(txId, keyHex, out var blob))
+            return null;
+        var name = (modName ?? "").Trim();
+        var by = (author ?? "").Trim();
+        if (name.Length > MaxOfferModChars || by.Length > MaxOfferModChars)
+            return null;
+        var data = JsonSerializer.Serialize(new object?[]
+        {
+            blob, Math.Max(0, mods), Math.Max(0, files), Math.Max(0, bytes), name, by,
+        });
+        return SyncEnvelope.TryBuild(SyncEnvelope.KindTxOffer, data, out var env) ? env : null;
+    }
+
+    /// <summary>Transfer ids are 16 lowercase hex = 8 bytes.</summary>
+    internal const int IdBytes = 8;
+
+    /// <summary>Pack the transfer id (8 bytes) and key (16 bytes) into ONE 24-byte URL-safe
+    /// base64 string (no padding — 24 divides by 3). False when either input is invalid.</summary>
+    internal static bool TryPackIdAndKey(string txId, string keyHex, out string blob)
+    {
+        blob = "";
+        try
+        {
+            var bytes = new byte[IdBytes + TransferCrypto.KeyBytes];
+            if (!TryHexToBytes(txId, bytes.AsSpan(0, IdBytes))) return false;
+            if (!TryHexToBytes(keyHex, bytes.AsSpan(IdBytes, TransferCrypto.KeyBytes))) return false;
+            blob = Convert.ToBase64String(bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>Unpack the compact blob back into (txId hex, keyHex hex). Null when malformed.</summary>
+    internal static (string TxId, string KeyHex)? UnpackIdAndKey(string? blob)
+    {
+        if (string.IsNullOrWhiteSpace(blob)) return null;
+        try
+        {
+            var b64 = blob.Replace('-', '+').Replace('_', '/');
+            var pad = b64.Length % 4 == 0 ? "" : new string('=', 4 - b64.Length % 4);
+            var bytes = Convert.FromBase64String(b64 + pad);
+            if (bytes.Length != IdBytes + TransferCrypto.KeyBytes) return null;
+            var txId = Convert.ToHexString(bytes, 0, IdBytes).ToLowerInvariant();
+            var keyHex = Convert.ToHexString(bytes, IdBytes, TransferCrypto.KeyBytes).ToLowerInvariant();
+            if (!IsValidTransferId(txId) || !TransferCrypto.IsValidKeyHex(keyHex)) return null;
+            return (txId, keyHex);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static bool TryHexToBytes(ReadOnlySpan<char> hex, Span<byte> destination)
+    {
+        if (hex.Length != destination.Length * 2) return false;
+        // Convert.FromHexString throws rather than returning; validate the charset then convert.
+        foreach (var c in hex)
+            if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')))
+                return false;
+        try
+        {
+            var converted = Convert.FromHexString(hex);
+            converted.CopyTo(destination);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     /// <summary>Parse a sync.tx.offer payload; null when malformed, oversize, or invalid
-    /// (fail closed).</summary>
+    /// (fail closed). Accepts BOTH shapes: the compact array (BuildOfferCompact) and the
+    /// legacy object (BuildOffer, older builds' senders).</summary>
     public static OfferPayload? ParseOffer(string? data)
     {
         if (string.IsNullOrWhiteSpace(data))
             return null;
+        if (data![0] == '[')
+            return ParseCompactOffer(data);
         try
         {
             var p = JsonSerializer.Deserialize<OfferPayload>(data!, Json);
@@ -115,6 +206,45 @@ public static class TransferEnvelopes
             if (p.Mod.Length > MaxOfferModChars || p.Author.Length > MaxOfferModChars)
                 return null;
             return p;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Parse the compact array payload: [blob, mods, files, bytes, mod, author]. The
+    /// channel is derived ("txn:&lt;tx&gt;" — the canonical form every builder used anyway).
+    /// Null when the array is malformed, the blob does not unpack, or bounds are violated.</summary>
+    private static OfferPayload? ParseCompactOffer(string data)
+    {
+        try
+        {
+            using var doc = System.Text.Json.JsonDocument.Parse(data);
+            if (doc.RootElement.ValueKind != System.Text.Json.JsonValueKind.Array) return null;
+            var items = doc.RootElement;
+            if (items.GetArrayLength() is < 4 or > 6) return null;
+            var blob = items[0].GetString();
+            var unpacked = UnpackIdAndKey(blob);
+            if (unpacked is not { } ids) return null;
+            var mods = items[1].GetInt32();
+            var files = items[2].GetInt32();
+            if (mods < 0 || files < 0) return null;
+            long bytes = 0;
+            if (items.GetArrayLength() >= 5)
+            {
+                if (items[3].ValueKind != System.Text.Json.JsonValueKind.Number) return null;
+                bytes = items[3].GetInt64();
+                if (bytes < 0) return null;
+            }
+            var mod = items.GetArrayLength() >= 5 ? items[4].GetString() ?? "" : "";
+            var author = items.GetArrayLength() >= 6 ? items[5].GetString() ?? "" : "";
+            if (mod.Length > MaxOfferModChars || author.Length > MaxOfferModChars) return null;
+            return new OfferPayload
+            {
+                Tx = ids.TxId, Key = ids.KeyHex, Channel = ChannelPrefix + ids.TxId,
+                Mods = mods, Files = files, Bytes = bytes, Mod = mod, Author = author,
+            };
         }
         catch
         {

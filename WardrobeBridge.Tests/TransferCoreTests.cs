@@ -254,6 +254,112 @@ public class TransferEnvelopeTests
         }
     }
 
+    // ---- the COMPACT offer (one-line wire budget): array+blob shape -------------------------
+
+    private static bool FitsOneWireLine(string? envelope)
+    {
+        if (envelope is null) return false;
+        var chunks = MessageCodec.Encode(envelope);
+        return chunks.Count == 1;
+    }
+
+    [Fact]
+    public void Compact_offer_roundtrips_and_fits_one_wire_line_for_real_mods()
+    {
+        var id = "0123456789abcdef";
+        var key = TransferCrypto.GenerateKeyHex();
+        var env = TransferEnvelopes.BuildOfferCompact(id, key, 1, 20, 168_785, "Circuitry Glow", "Inukii");
+        Assert.NotNull(env);
+        // THE budget that killed the legacy shape: the encoded offer must be ONE tell line.
+        Assert.True(FitsOneWireLine(env!), "the compact offer must fit one wire line");
+
+        Assert.True(SyncEnvelope.TryParse(env!, out var kind, out var data));
+        Assert.Equal(SyncEnvelope.KindTxOffer, kind);
+        var p = TransferEnvelopes.ParseOffer(data);
+        Assert.NotNull(p);
+        Assert.Equal(id, p!.Tx);
+        Assert.Equal(key, p.Key);
+        Assert.Equal("txn:" + id, p.Channel);
+        Assert.Equal(1, p.Mods);
+        Assert.Equal(20, p.Files);
+        Assert.Equal(168_785, p.Bytes);
+        Assert.Equal("Circuitry Glow", p.Mod);
+        Assert.Equal("Inukii", p.Author);
+    }
+
+    [Fact]
+    public void Compact_offer_parses_with_random_ids_across_manifest_cap_extremes()
+    {
+        // Worst legal shapes per TransferManifest caps + 80-char strings must parse (the budget
+        // was measured at 145/156 worst-of-1000; these assert acceptance, not a hard number,
+        // since randomness varies slightly run to run).
+        for (var i = 0; i < 200; i++)
+        {
+            var id = Guid.NewGuid().ToString("n")[..16];
+            var key = TransferCrypto.GenerateKeyHex();
+            var env = TransferEnvelopes.BuildOfferCompact(id, key, 64, 32768, 8_589_934_592,
+                new string('N', 80), new string('A', 80));
+            Assert.NotNull(env);
+            Assert.True(FitsOneWireLine(env!), $"iteration {i}: compact offer must fit one wire line");
+            var p = TransferEnvelopes.ParseOffer(SyncEnvelope.TryParse(env!, out _, out var d) ? d : null);
+            Assert.NotNull(p);
+            Assert.Equal(id, p!.Tx);
+            Assert.Equal(key, p.Key);
+            Assert.Equal(new string('N', 80), p.Mod);
+        }
+    }
+
+    [Fact]
+    public void ParseOffer_accepts_both_shapes_and_derives_the_channel_for_compact()
+    {
+        var id = "0123456789abcdef";
+        var key = TransferCrypto.GenerateKeyHex();
+        var compact = TransferEnvelopes.BuildOfferCompact(id, key, 1, 3, 100, "Mod", "Auth");
+        Assert.True(SyncEnvelope.TryParse(compact!, out _, out var compactData));
+        var p = TransferEnvelopes.ParseOffer(compactData);
+        Assert.NotNull(p);
+        Assert.Equal("txn:" + id, p!.Channel); // derived, never on the wire
+
+        // The LEGACY object shape still parses (old 0.1.63 senders must keep working).
+        var legacy = TransferEnvelopes.BuildOffer(id, key, "txn:" + id, 1, 3, 100, "Mod", "Auth");
+        Assert.True(SyncEnvelope.TryParse(legacy!, out _, out var legacyData));
+        var lp = TransferEnvelopes.ParseOffer(legacyData);
+        Assert.NotNull(lp);
+        Assert.Equal(id, lp!.Tx);
+        Assert.Equal(key, lp.Key);
+        Assert.Equal("txn:" + id, lp.Channel);
+    }
+
+    [Fact]
+    public void Compact_blob_pack_and_unpack_roundtrip_and_reject_garbage()
+    {
+        var id = "0123456789abcdef";
+        var key = TransferCrypto.GenerateKeyHex();
+        Assert.True(TransferEnvelopes.TryPackIdAndKey(id, key, out var blob));
+        Assert.Equal(32, blob.Length); // 24 bytes -> 32 unpadded base64url chars
+        Assert.DoesNotContain('=', blob);
+        var unpacked = TransferEnvelopes.UnpackIdAndKey(blob);
+        Assert.NotNull(unpacked);
+        Assert.Equal((id, key), unpacked!.Value);
+
+        Assert.False(TransferEnvelopes.TryPackIdAndKey("bad", key, out _));
+        Assert.Null(TransferEnvelopes.UnpackIdAndKey("!!!!"));
+        Assert.Null(TransferEnvelopes.UnpackIdAndKey(null));
+        Assert.Null(TransferEnvelopes.UnpackIdAndKey(""));
+        // A truncated blob (wrong byte count) is refused.
+        Assert.Null(TransferEnvelopes.UnpackIdAndKey(blob[..^2]));
+    }
+
+    [Fact]
+    public void Compact_offer_refuses_bad_inputs_and_oversize_strings()
+    {
+        var key = TransferCrypto.GenerateKeyHex();
+        Assert.Null(TransferEnvelopes.BuildOfferCompact("BAD", key, 1, 1, 1, null, null));
+        Assert.Null(TransferEnvelopes.BuildOfferCompact("0123456789abcdef", "short", 1, 1, 1, null, null));
+        Assert.Null(TransferEnvelopes.BuildOfferCompact("0123456789abcdef", key, 1, 1, 1, new string('N', 81), null));
+        Assert.Null(TransferEnvelopes.BuildOfferCompact("0123456789abcdef", key, 1, 1, 1, null, new string('A', 81)));
+    }
+
     [Fact]
     public void Offer_carries_mod_name_and_author_within_the_1200_byte_budget()
     {

@@ -337,9 +337,15 @@ internal sealed class MessengerService
             if (o.Reply != TransferState.Reply.SendOffer)
                 return false;
             var keyHex = TransferCrypto.GenerateKeyHex();
-            var env = TransferEnvelopes.BuildOffer(id, keyHex, TransferEnvelopes.ChannelPrefix + id, mods, files, bytes, modName, author);
+            // Compact-first: the array+blob shape squeezes the offer into the codec's one-line
+            // budget (the legacy object shape overflowed it for real mods — see the measured
+            // budget in TransferEnvelopes.BuildOfferCompact). Legacy stays as the fallback for
+            // inputs the compact shape refuses.
+            var env = TransferEnvelopes.BuildOfferCompact(id, keyHex, mods, files, bytes, modName, author)
+                ?? TransferEnvelopes.BuildOffer(id, keyHex, TransferEnvelopes.ChannelPrefix + id, mods, files, bytes, modName, author);
             if (env is null)
             {
+                _log.Info("Atelier: mod offer too large to send (the offer summary does not fit the tell wire budget)");
                 tx.Reset();
                 return false;
             }
