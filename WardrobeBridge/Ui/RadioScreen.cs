@@ -17,18 +17,21 @@ internal sealed class RadioScreen
     private readonly RadioSetupPanel? _setup;
     private readonly TwitchTestRow _twitch;
     private readonly MusicRow? _music;
+    private readonly TwitchScreen? _twitchScreen;
 
     // Layout constants in unscaled units, following KupoScreen's U(scale) pattern.
     private const float UnitPx = 1f;
     private const float MarginUnits = 12f;
     private const float GapUnits = 10f;
 
-    public RadioScreen(RadioService radio, RadioSetupPanel? setup = null, TwitchTestRow? twitch = null, MusicRow? music = null)
+    public RadioScreen(RadioService radio, RadioSetupPanel? setup = null, TwitchTestRow? twitch = null,
+        MusicRow? music = null, TwitchScreen? twitchScreen = null)
     {
         _radio = radio;
         _setup = setup;
         _twitch = twitch ?? new TwitchTestRow(null, null);
         _music = music ?? new MusicRow(null, null);
+        _twitchScreen = twitchScreen;
     }
 
     private static float U(float scale) => UnitPx * scale;
@@ -71,7 +74,16 @@ internal sealed class RadioScreen
         y = DrawSourceTabs(dl, x, w, y, scale) + gap;
         if (_tab == 1)
         {
-            // ---- Twitch (test) strip --------------------------------------------------------
+            // ---- Twitch screen --------------------------------------------------------------
+            // The full Twitch view (chat column, video card, volume, support pills) when it is
+            // wired; without it (a build without the video stack) the old test strip still
+            // resolves and plays audio. A paste is forwarded to the screen's own resolve flow.
+            if (_twitchScreen is { } screen)
+            {
+                screen.Draw(new Vector2(x, y), new Vector2(w, contentPos.Y + contentSize.Y - y), scale);
+                ImGui.SetCursorScreenPos(new Vector2(contentPos.X, contentPos.Y + contentSize.Y));
+                return;
+            }
             // Paste a Twitch link, resolve it through the pinned yt-dlp, see the facts.
             y = _twitch.Draw(new Vector2(x, y), w, y, scale);
             y += gap * 0.5f;

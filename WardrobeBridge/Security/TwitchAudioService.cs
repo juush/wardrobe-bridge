@@ -77,10 +77,14 @@ internal sealed class TwitchAudioService : TwitchTestRow.ITwitchPlaybackHost, ID
     /// <summary>The last resolve outcome's error copy, or empty when the last resolve was fine.</summary>
     internal string LastErrorCopy => _lastError == TwitchError.None ? string.Empty : TwitchPlaybackPlan.ErrorCopy(_lastError);
 
+    /// <summary>Playback volume 0..1 (clamped on read; applied when a stream starts through
+    /// PlayLive and live for the running handle via the screen's slider).</summary>
     internal float Volume
     {
-        get => TwitchCore.ClampVolume(TwitchCore.DefaultVolume);
+        get => TwitchCore.ClampVolume(_volume);
+        set => _volume = value;
     }
+    private volatile float _volume = TwitchCore.DefaultVolume;
 
     // ---- ITwitchPlaybackHost ----------------------------------------------------------------
 

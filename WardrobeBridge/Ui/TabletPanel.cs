@@ -278,6 +278,17 @@ public sealed class TabletPanel : IUiPanel
         if (MusicRow.PlaybackHost is Security.TwitchAudioService)
             MusicRow.PlaybackHost = null;
         MusicRow.PlayPlan = null;
+        // The Twitch screen stack too: the supervisor joins its render thread, the chat
+        // disconnects, and the screen itself drops its textures. Recreated lazily on the next
+        // Overture draw.
+        try { _twitchScreen?.Dispose(); } catch { }
+        _twitchScreen = null;
+        try { _twitchChat?.Dispose(); } catch { }
+        _twitchChat = null;
+        try { _twitchGql?.Dispose(); } catch { }
+        _twitchGql = null;
+        try { _twitchSupervisor?.Dispose(); } catch { }
+        _twitchSupervisor = null;
     }
 
     /// <summary>True when the given peer's chat is floating in its own window.</summary>
@@ -1939,6 +1950,31 @@ public sealed class TabletPanel : IUiPanel
             try { configDir = Plugin.PluginInterface.ConfigDirectory.FullName; } catch { }
             _musicRow = new MusicRow(configDir, _log);
         }
+        if (_twitchScreen is null && !_twitchScreenFailed)
+        {
+            // The Overture Twitch screen: the composite view over the mpv video stack, the
+            // anonymous IRC chat and the GQL support lookup. Constructed lazily on the first
+            // Overture draw like the other media hosts; if anything here throws the tab falls
+            // back to the plain test strip (the bool keeps a broken stack from retry-spamming).
+            string? configDir = null;
+            try { configDir = Plugin.PluginInterface.ConfigDirectory.FullName; } catch { }
+            if (!string.IsNullOrEmpty(configDir))
+            {
+                try
+                {
+                    _twitchChat ??= new Security.TwitchChatService(_log);
+                    _twitchGql ??= new Security.TwitchGqlClient();
+                    _twitchSupervisor ??= new Security.MpvSupervisor(_log, configDir);
+                    _twitchScreen = new Ui.TwitchScreen(_textures, configDir, _log,
+                        _twitchSupervisor, _twitchChat, _twitchGql);
+                }
+                catch (Exception e)
+                {
+                    _twitchScreenFailed = true;
+                    _log.Warning(e, "Atelier: could not create the Overture Twitch screen");
+                }
+            }
+        }
         if (_twitchAudio is null)
         {
             // Slice 3: the Twitch audio playback service + its audio provider (same singleton the
@@ -1963,7 +1999,11 @@ public sealed class TabletPanel : IUiPanel
                 }
             }
         }
-        _radioScreen ??= new RadioScreen(_radio, _radioSetup, _twitchRow, _musicRow);
+        // The screen's own volume slider drives the shared audio service (the video is muted;
+        // this is the audio-of-record path's volume).
+        if (_twitchScreen is { } screen && _twitchAudio is { } audio)
+            audio.Volume = screen.Volume;
+        _radioScreen ??= new RadioScreen(_radio, _radioSetup, _twitchRow, _musicRow, _twitchScreen);
         _radioScreen.Draw(contentPos, contentSize, scale);
     }
 
@@ -1976,6 +2016,16 @@ public sealed class TabletPanel : IUiPanel
     /// <summary>The Music (test) row's harness: owned here like the Twitch row; created lazily on
     /// the first Overture draw.</summary>
     private MusicRow? _musicRow;
+
+    /// <summary>The Overture Twitch screen (chat + video + support pills) and its services:
+    /// owned here like the other media hosts, created lazily on the first Overture draw. A
+    /// failed construction latches <see name="_twitchScreenFailed"/> so the tab keeps the plain
+    /// test strip instead of retry-thrashing a broken stack every frame.</summary>
+    private Ui.TwitchScreen? _twitchScreen;
+    private Security.TwitchChatService? _twitchChat;
+    private Security.TwitchGqlClient? _twitchGql;
+    private Security.MpvSupervisor? _twitchSupervisor;
+    private bool _twitchScreenFailed;
 
     /// <summary>The Twitch audio playback service (slice 3): owned here next to the radio so it
     /// survives screen reconstruction; created lazily on the first Overture draw. Also plays
