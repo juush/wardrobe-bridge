@@ -179,6 +179,9 @@
     <Compile Include="../WardrobeBridge/Security/ModSendPickerModel.cs" Link="ModSendPickerModel.cs" />
     <!-- Home-screen app-icon hover lift: eased hover timer, scale curve, soft-shadow ramp. Pure. -->
     <Compile Include="../WardrobeBridge/Security/IconHover.cs" Link="IconHover.cs" />
+    <!-- Runtime media dependency planning: platform classification (Windows / Wine / Linux),
+         pinned component catalogue, and the "radio needs nothing" invariant. Pure. -->
+    <Compile Include="../WardrobeBridge/Security/MediaComponentPlan.cs" Link="MediaComponentPlan.cs" />
   </ItemGroup>
 
 </Project>
