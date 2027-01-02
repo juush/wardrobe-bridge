@@ -94,6 +94,23 @@ internal sealed class TwitchAudioService : TwitchTestRow.ITwitchPlaybackHost, ID
     public void Play(TwitchTarget target, TwitchResolved resolved)
     {
         if (_disposed) return;
+        var plan = MusicPlans.FromTwitch(target, resolved);
+        if (plan is null)
+        {
+            // Unusable resolved record: nothing to play. Keep the row's error surface honest.
+            _lastError = TwitchError.ExtractorBroken;
+            return;
+        }
+        PlayPlan(plan, target.NormalizedUrl, target.Kind == TwitchTarget.LinkKind.Live);
+    }
+
+    /// <summary>Play one source-neutral plan — the same MF decode + SYSTEM-mixer PlayLive path
+    /// the Twitch links use. <paramref name="playbackKey"/> is the string the row's Play/Stop
+    /// button compares against (<see cref="CurrentUrl"/>); <paramref name="live"/> means the
+    /// stream reconnects on drop instead of ending (true only for a live channel today).</summary>
+    public void PlayPlan(MusicPlaybackPlan plan, string playbackKey, bool live)
+    {
+        if (_disposed) return;
         try
         {
             lock (_gate)
@@ -101,10 +118,10 @@ internal sealed class TwitchAudioService : TwitchTestRow.ITwitchPlaybackHost, ID
                 if (RadioStateMachine.IsActive(_machine.State)) return; // already playing something: stop first (Stop is the toggle)
                 _machine.UserPlay();
                 _lastError = TwitchError.None;
-                _currentUrl = target.NormalizedUrl;
+                _currentUrl = playbackKey;
                 var cts = CancellationTokenSource.CreateLinkedTokenSource(_disposeCts.Token);
                 _runCts = cts;
-                _runTask = Task.Run(() => RunAsync(target, resolved, cts.Token));
+                _runTask = Task.Run(() => RunPlanAsync(plan, live, cts.Token));
             }
         }
         catch (Exception e)
@@ -141,9 +158,8 @@ internal sealed class TwitchAudioService : TwitchTestRow.ITwitchPlaybackHost, ID
     /// <summary>Playback ended on its own and the link was NOT live: go Idle (the stream is
     /// finite — a VOD past its end or a clip). Live links stay active and reconnect with
     /// backoff (the same loop the radio uses).</summary>
-    private async Task RunAsync(TwitchTarget target, TwitchResolved resolved, CancellationToken ct)
+    private async Task RunPlanAsync(MusicPlaybackPlan plan, bool live, CancellationToken ct)
     {
-        var live = target.Kind == TwitchTarget.LinkKind.Live;
         var attempt = 0;
         try
         {
@@ -151,7 +167,7 @@ internal sealed class TwitchAudioService : TwitchTestRow.ITwitchPlaybackHost, ID
             {
                 try
                 {
-                    var pcm = new TwitchPcmStream(_http, target, resolved, _decoder, _temp,
+                    var pcm = new TwitchPcmStream(_http, plan, _decoder, _temp,
                         line => _log.Info("[twitch] " + line), ct);
                     var ended = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
                     ITwitchPlaybackHandle handle;
