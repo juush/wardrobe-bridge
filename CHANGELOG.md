@@ -1,13 +1,15 @@
 # Changelog
 
-## Unreleased
+## 0.1.64 — 2027-01-02
 
 ### Tablet
+- **Overture's Twitch tab is now live** — pasting a Twitch channel link in the tab's own address box resolves the stream and plays it: the picture in a video card sized as a proper corner quarter of the window (about half the free height, top right), the channel's anonymous chat filling the rest of the width, a volume slider under the video, and the Subscribe + support pills beneath (a "Subscriber-only" chip when the stream is restricted). The optional video engine's trust check no longer rejects its own downloaded copy (archive installs kept failing it before, forcing audio-only).
 - **Overture's Twitch video now fills about a quarter of the window, top right** — the video card is sized by the window's height (about half the free height) instead of a fixed quarter of the width, so it sits flush in the top-right corner as a proper corner quarter while chat keeps the remaining space (before, the card was a shallow strip and the picture looked tiny).
 
 ### Whisper
-- **“Send to a friend” now finds the mod you pick** — pressing Send in a mod's drawer or in Whisper's send-a-mod picker failed with “Mod folder not found” for every mod; the chosen mod's folder is now resolved against Penumbra's mod directory before it is read, so the offer goes out as intended.
-- **Whisper's action pills moved next to the clock** — while a conversation is open, the Send mod and sync/transfer pills now sit at the left edge of the status bar, right of the clock, instead of trailing the app name towards the screen's right edge; the send-a-mod and new-message menus now match the in-app settings card (search bar included).
+- **Whisper's action pills moved next to the clock** — while a conversation is open, the Send mod and sync/transfer pills now sit at the left edge of the status bar, right of the clock, instead of trailing the app name towards the screen's right edge.
+- **The send-a-mod and new-message menus now match the in-app settings card** — both open as the same floating dropdown card as Whisper's settings (centred, drop shadow, title line, slide-down), with a search bar over the rows.
+- **"Send to a friend" now finds the mod you pick** — pressing Send in a mod's drawer or in Whisper's send-a-mod picker failed with "Mod folder not found" for every mod; the chosen mod's folder is now resolved against Penumbra's mod directory before it is read, so the offer goes out as intended.
 
 ## 0.1.63 — 2027-01-02
 
