@@ -70,6 +70,8 @@
     <Compile Include="../WardrobeBridge/Security/TabletDrawMode.cs" Link="TabletDrawMode.cs" />
     <!-- Home-feed tie-stable ordering: (createdAt desc, id desc) total key. Pure. -->
     <Compile Include="../WardrobeBridge/Security/FeedOrder.cs" Link="FeedOrder.cs" />
+    <!-- Tablet/phone post author credit: "@username" label + avatar initial. Pure. -->
+    <Compile Include="../WardrobeBridge/Security/PostAuthor.cs" Link="PostAuthor.cs" />
     <!-- Enabled-mod override summary: game-path category mapping + grouping. Pure. -->
     <Compile Include="../WardrobeBridge/Security/ModOverrides.cs" Link="ModOverrides.cs" />
     <!-- Notifications panel click routing: chip/panel/toggle/outside/underneath. Pure. -->
