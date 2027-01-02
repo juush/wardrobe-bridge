@@ -32,7 +32,9 @@ public static class SyncPairs
     /// <summary>Capabilities a receiver can individually block from a paired peer. "All" blocks
     /// every capability (the blunt hammer); the flags are for finer grain. ModData (bit 4,
     /// additive so persisted rows keep their meaning) refuses P2P mod transfers from the peer
-    /// without tearing the pair down; "Everything" (All) includes it.</summary>
+    /// without tearing the pair down; LiveMirror (bit 8, additive) refuses the automatic
+    /// live-mirror of the peer's worn state while manual outfit shares stay allowed;
+    /// "Everything" (All) includes both.</summary>
     [Flags]
     public enum Blocked : byte
     {
@@ -40,7 +42,8 @@ public static class SyncPairs
         Animations = 1,
         Sounds = 2,
         ModData = 4,
-        All = Animations | Sounds | ModData,
+        LiveMirror = 8,
+        All = Animations | Sounds | ModData | LiveMirror,
     }
 
     /// <summary>All state transitions for one peer's CURRENT stored row. Returns the new state

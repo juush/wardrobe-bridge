@@ -35,6 +35,18 @@ public static class SyncPairStore
         public string? Handle { get; set; }
         /// <summary><see cref="SyncPairs.Blocked"/> flags.</summary>
         public byte Blocked { get; set; }
+        /// <summary><see cref="LiveMirror.MirrorState"/> (live mirror lifecycle for this pair).</summary>
+        public int MirrorState { get; set; }
+        /// <summary>Live mirror shared key (32 lowercase hex) while a mirror is active.</summary>
+        public string? MirrorKey { get; set; }
+        /// <summary>Live mirror realtime channel name (live:&lt;pair-hash&gt;).</summary>
+        public string? MirrorChannel { get; set; }
+        /// <summary>True when THIS side wants the live mirror on (local toggle).</summary>
+        public bool MirrorLocal { get; set; }
+        /// <summary>True when the PEER enabled the mirror (their sync.live.on ack).</summary>
+        public bool MirrorPeer { get; set; }
+        /// <summary>Last generation emitted/received by this pair's mirror (hex).</summary>
+        public string? MirrorGen { get; set; }
     }
 
     private sealed class Document
@@ -116,8 +128,28 @@ public static class SyncPairStore
         if (handle is { Length: > MaxHandleLength })
             handle = handle[..MaxHandleLength];
         // Keep only known block bits so a hostile/corrupt byte cannot smuggle flags forward
-        // (Blocked.ModData is additive: old files without bit 4 read as unblocked).
+        // (Blocked.ModData / Blocked.LiveMirror are additive: old files without those bits
+        // read as unblocked).
         var blocked = (byte)(p.Blocked & (byte)SyncPairs.Blocked.All);
-        return new Peer { Key = key, State = state, Handle = string.IsNullOrEmpty(handle) ? null : handle, Blocked = blocked };
+        // Mirror fields: only meaningful while paired; drop a bad key/channel instead of keeping
+        // garbage. A mirror state out of range reads as Off.
+        var mirrorState = p.MirrorState;
+        if (mirrorState < 0 || mirrorState > (int)LiveMirror.MirrorState.PausedCap)
+            mirrorState = (int)LiveMirror.MirrorState.Off;
+        var mirrorKey = p.MirrorKey;
+        if (!TransferCrypto.IsValidKeyHex(mirrorKey)) mirrorKey = null;
+        var mirrorChannel = p.MirrorChannel;
+        if (string.IsNullOrWhiteSpace(mirrorChannel) || !mirrorChannel!.StartsWith(LiveMirror.ChannelPrefix, StringComparison.Ordinal))
+            mirrorChannel = null;
+        string? mirrorGen = null;
+        if (LiveMirror.Session.TryParseGen(p.MirrorGen, out _)) mirrorGen = p.MirrorGen;
+        var local = p.MirrorLocal && mirrorState != (int)LiveMirror.MirrorState.Off;
+        var peer = p.MirrorPeer && mirrorState != (int)LiveMirror.MirrorState.Off;
+        return new Peer
+        {
+            Key = key, State = state, Handle = string.IsNullOrEmpty(handle) ? null : handle, Blocked = blocked,
+            MirrorState = mirrorState, MirrorKey = mirrorKey, MirrorChannel = mirrorChannel,
+            MirrorLocal = local, MirrorPeer = peer, MirrorGen = mirrorGen,
+        };
     }
 }

@@ -18,7 +18,7 @@ public class SyncMenuTests
     public void Paired_menu_rows_and_check_states()
     {
         var rows = SyncMenu.ItemsFor(SyncPairs.PairState.Paired, SyncPairs.Blocked.Animations)!;
-        Assert.Equal(new[] { SyncMenu.IdAnimations, SyncMenu.IdSounds, SyncMenu.IdModData, SyncMenu.IdAll, SyncMenu.IdUnpair },
+        Assert.Equal(new[] { SyncMenu.IdAnimations, SyncMenu.IdSounds, SyncMenu.IdModData, SyncMenu.IdLiveMirror, SyncMenu.IdAll, SyncMenu.IdUnpair },
             rows.Select(r => r.Id));
         Assert.True(rows.Single(r => r.Id == SyncMenu.IdAnimations).Checked);
         Assert.False(rows.Single(r => r.Id == SyncMenu.IdSounds).Checked);
@@ -31,10 +31,14 @@ public class SyncMenuTests
     public void Everything_blocks_the_fine_rows_and_disables_them()
     {
         var rows = SyncMenu.ItemsFor(SyncPairs.PairState.Paired, SyncPairs.Blocked.All)!;
-        Assert.All(rows.Where(r => r.Id != SyncMenu.IdUnpair), r => Assert.True(r.Checked));
+        // The live-mirror row is a separate opt-in toggle (never "checked" by Everything and
+        // never disabled by it); every block row is checked + disabled.
+        Assert.All(rows.Where(r => r.Id is not (SyncMenu.IdUnpair or SyncMenu.IdLiveMirror)), r => Assert.True(r.Checked));
         Assert.True(rows.Single(r => r.Id == SyncMenu.IdAnimations).Disabled);
         Assert.True(rows.Single(r => r.Id == SyncMenu.IdSounds).Disabled);
+        Assert.True(rows.Single(r => r.Id == SyncMenu.IdModData).Disabled);
         Assert.False(rows.Single(r => r.Id == SyncMenu.IdAll).Disabled);
+        Assert.False(rows.Single(r => r.Id == SyncMenu.IdLiveMirror).Checked);
     }
 
     [Fact]
@@ -51,7 +55,9 @@ public class SyncMenuTests
         Assert.Equal(SyncPairs.Blocked.Sounds, SyncMenu.AfterClick(both, SyncMenu.IdAnimations));
         Assert.Equal(SyncPairs.Blocked.Animations, SyncMenu.AfterClick(both, SyncMenu.IdSounds));
         Assert.Equal(SyncPairs.Blocked.ModData, SyncMenu.AfterClick(SyncPairs.Blocked.None, SyncMenu.IdModData));
-        Assert.Equal(SyncPairs.Blocked.All, SyncMenu.AfterClick(both, SyncMenu.IdModData));
+        // Animations|Sounds has 2 bits of the 4-bit All (ModData + LiveMirror): one click short.
+        Assert.NotEqual(SyncPairs.Blocked.All, SyncMenu.AfterClick(both, SyncMenu.IdModData));
+        Assert.Equal(SyncPairs.Blocked.All, SyncMenu.AfterClick(both | SyncPairs.Blocked.LiveMirror, SyncMenu.IdModData));
     }
 
     [Fact]

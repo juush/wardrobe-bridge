@@ -270,7 +270,7 @@ public class BlockedModDataTests
     public void Menu_lists_moddata_row_between_sounds_and_all()
     {
         var rows = SyncMenu.ItemsFor(SyncPairs.PairState.Paired, SyncPairs.Blocked.None)!;
-        Assert.Equal(new[] { SyncMenu.IdAnimations, SyncMenu.IdSounds, SyncMenu.IdModData, SyncMenu.IdAll, SyncMenu.IdUnpair },
+        Assert.Equal(new[] { SyncMenu.IdAnimations, SyncMenu.IdSounds, SyncMenu.IdModData, SyncMenu.IdLiveMirror, SyncMenu.IdAll, SyncMenu.IdUnpair },
             rows.Select(r => r.Id));
         Assert.False(rows.Single(r => r.Id == SyncMenu.IdModData).Checked);
         var blocked = SyncMenu.ItemsFor(SyncPairs.PairState.Paired, SyncPairs.Blocked.ModData)!;

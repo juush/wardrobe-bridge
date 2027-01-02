@@ -138,6 +138,211 @@ public sealed class SyncInbox
         Changed?.Invoke();
     }
 
+    // ── live mirror session (per pair) ─────────────────────────────────────────────────────
+
+    /// <summary>The pair's live-mirror record (null when the peer has no row).</summary>
+    public LiveMirror.Session? MirrorSessionOf(string peer)
+    {
+        lock (_gate)
+        {
+            if (!_peers.TryGetValue(NormKey(peer), out var p)) return null;
+            return new LiveMirror.Session
+            {
+                State = (LiveMirror.MirrorState)p.MirrorState,
+                Key = p.MirrorKey,
+                Channel = p.MirrorChannel,
+                LocalEnabled = p.MirrorLocal,
+                PeerEnabled = p.MirrorPeer,
+                Gen = LiveMirror.Session.TryParseGen(p.MirrorGen, out var g) ? g : 0,
+            };
+        }
+    }
+
+    /// <summary>True when the pair's mirror is live: paired, not blocked, both sides enabled,
+    /// and a key is present (the exact <see cref="LiveMirror.CanRun"/> gate).</summary>
+    public bool MirrorActive(string peer)
+    {
+        lock (_gate)
+        {
+            if (!_peers.TryGetValue(NormKey(peer), out var p)) return false;
+            return LiveMirror.CanRun(
+                (SyncPairs.PairState)p.State == SyncPairs.PairState.Paired,
+                (SyncPairs.Blocked)p.Blocked,
+                p.MirrorLocal, p.MirrorPeer, p.MirrorKey);
+        }
+    }
+
+    /// <summary>Record the local user's mirror intent (the menu toggle). Returns the envelope to
+    /// SEND (a fresh sync.live.on invite when turning on; sync.live.off when turning off), or
+    /// null when the toggle cannot apply (not paired, blocked). Turning ON moves the state to
+    /// Invited (or InvitedByPeer when the peer had already invited us); turning OFF returns to
+    /// Off and clears the session.</summary>
+    public string? SetMirrorEnabled(string peer, bool enabled)
+    {
+        lock (_gate)
+        {
+            var key = NormKey(peer);
+            if (!_peers.TryGetValue(key, out var p) || (SyncPairs.PairState)p.State != SyncPairs.PairState.Paired)
+                return null;
+            var blocks = (SyncPairs.Blocked)p.Blocked;
+            if (!enabled)
+            {
+                var had = (LiveMirror.MirrorState)p.MirrorState != LiveMirror.MirrorState.Off;
+                var offKey = p.MirrorKey;
+                ClearMirror(p);
+                SaveLocked();
+                Changed?.Invoke();
+                return had ? LiveMirror.BuildOff(offKey, "off") : null;
+            }
+            if (!LiveMirror.MayAcceptInvite(true, blocks))
+                return null; // Blocked.LiveMirror: the local toggle cannot enable the mirror
+            var state = (LiveMirror.MirrorState)p.MirrorState;
+            if (state == LiveMirror.MirrorState.Active)
+                return null; // already live
+            if (state == LiveMirror.MirrorState.InvitedByPeer)
+            {
+                // We accept their invite: echo their key + channel as our sync.live.on (the ack).
+                p.MirrorLocal = true;
+                p.MirrorPeer = true;
+                p.MirrorState = (int)LiveMirror.MirrorState.Active;
+                SaveLocked();
+                Changed?.Invoke();
+                return p.MirrorKey is not null && p.MirrorChannel is not null
+                    ? LiveMirror.BuildOn(p.MirrorKey, p.MirrorChannel, ack: true, gen: p.MirrorGen)
+                    : null;
+            }
+            // Fresh invite: our key + the deterministic per-pair channel.
+            var newKey = TransferCrypto.GenerateKeyHex();
+            var channel = LiveMirror.ChannelFor(key);
+            p.MirrorKey = newKey;
+            p.MirrorChannel = channel;
+            p.MirrorLocal = true;
+            p.MirrorPeer = false;
+            p.MirrorState = (int)LiveMirror.MirrorState.Invited;
+            SaveLocked();
+            Changed?.Invoke();
+            return LiveMirror.BuildOn(newKey, channel, ack: false);
+        }
+    }
+
+    /// <summary>An inbound sync.live.on arrived. If we already invited them, this is their
+    /// answer (their key is adopted — the inviter's key wins unless the peer answered first):
+    /// the session goes Active. If they invited us and we have not enabled the mirror, the
+    /// record moves to InvitedByPeer (the UI shows the pending toggle). Returns the envelope
+    /// to SEND back (our ack) or null.</summary>
+    public string? OnMirrorInvite(string peer, LiveMirror.EnablePayload invite)
+    {
+        lock (_gate)
+        {
+            var key = NormKey(peer);
+            if (!_peers.TryGetValue(key, out var p) || (SyncPairs.PairState)p.State != SyncPairs.PairState.Paired)
+                return null;
+            if (!LiveMirror.MayAcceptInvite(true, (SyncPairs.Blocked)p.Blocked))
+                return null;
+            var state = (LiveMirror.MirrorState)p.MirrorState;
+            switch (state)
+            {
+                case LiveMirror.MirrorState.Invited:
+                    // Their answer to OUR invite: adopt their key/channel only when we have none
+                    // (the inviter drove the key; an ack echoes ours). Both sides enable.
+                    p.MirrorKey ??= invite.Key;
+                    p.MirrorChannel ??= invite.Channel;
+                    p.MirrorPeer = true;
+                    p.MirrorState = (int)LiveMirror.MirrorState.Active;
+                    SaveLocked();
+                    Changed?.Invoke();
+                    return null; // our invite already went out; no extra envelope
+                case LiveMirror.MirrorState.Active:
+                    return null; // duplicate/retransmit
+                default:
+                    // They are inviting US: remember their key/channel, stay InvitedByPeer until
+                    // our user enables the mirror (consent is opt-in per side).
+                    if (!p.MirrorLocal)
+                    {
+                        p.MirrorKey = invite.Key;
+                        p.MirrorChannel = invite.Channel;
+                        p.MirrorPeer = true;
+                        p.MirrorState = (int)LiveMirror.MirrorState.InvitedByPeer;
+                        SaveLocked();
+                        Changed?.Invoke();
+                    }
+                    return null;
+            }
+        }
+    }
+
+    /// <summary>An inbound sync.live.off arrived: the peer disabled the mirror. When it names
+    /// our key (or none), tear the session down to Off; when we were Invited (waiting for their
+    /// answer), a sync.live.off is their DECLINE and also lands Off. Nothing is sent back.</summary>
+    public void OnMirrorOff(string peer, LiveMirror.OffPayload? off)
+    {
+        lock (_gate)
+        {
+            var key = NormKey(peer);
+            if (!_peers.TryGetValue(key, out var p)) return;
+            var state = (LiveMirror.MirrorState)p.MirrorState;
+            if (state == LiveMirror.MirrorState.Off) return;
+            if (off?.Key is not null && p.MirrorKey is not null && !string.Equals(off.Key, p.MirrorKey, StringComparison.Ordinal))
+                return; // stale key from a previous session: ignore
+            ClearMirror(p);
+            SaveLocked();
+            Changed?.Invoke();
+        }
+    }
+
+    /// <summary>Record the storage-cap pause (receiver) or clear it. A paused mirror stays
+    /// local+peer enabled; only the state flips so the UI/system line can say why.</summary>
+    public void SetMirrorPaused(string peer, bool paused)
+    {
+        lock (_gate)
+        {
+            if (!_peers.TryGetValue(NormKey(peer), out var p)) return;
+            if ((LiveMirror.MirrorState)p.MirrorState == LiveMirror.MirrorState.Off) return;
+            p.MirrorState = (int)(paused ? LiveMirror.MirrorState.PausedCap : LiveMirror.MirrorState.Active);
+            SaveLocked();
+        }
+        Changed?.Invoke();
+    }
+
+    /// <summary>Bump + persist the per-pair generation counter (the sender stamps each
+    /// generation; the receiver records what it applied). Returns the new gen hex.</summary>
+    public string NextMirrorGen(string peer)
+    {
+        lock (_gate)
+        {
+            var key = NormKey(peer);
+            if (!_peers.TryGetValue(key, out var p)) return "0";
+            var gen = (LiveMirror.Session.TryParseGen(p.MirrorGen, out var g) ? g : 0) + 1;
+            p.MirrorGen = gen.ToString("x");
+            SaveLocked();
+            return p.MirrorGen;
+        }
+    }
+
+    /// <summary>Record the receiver's applied generation (so a restart resumes the ordering).</summary>
+    public void NoteMirrorGen(string peer, ulong gen)
+    {
+        lock (_gate)
+        {
+            var key = NormKey(peer);
+            if (!_peers.TryGetValue(key, out var p)) return;
+            var cur = LiveMirror.Session.TryParseGen(p.MirrorGen, out var g) ? g : 0;
+            if (gen <= cur) return;
+            p.MirrorGen = gen.ToString("x");
+            SaveLocked();
+        }
+    }
+
+    private static void ClearMirror(SyncPairStore.Peer p)
+    {
+        p.MirrorState = (int)LiveMirror.MirrorState.Off;
+        p.MirrorKey = null;
+        p.MirrorChannel = null;
+        p.MirrorLocal = false;
+        p.MirrorPeer = false;
+        p.MirrorGen = null;
+    }
+
     /// <summary>The canonical peer key form used by the inbox (trimmed lowercase).</summary>
     public static string NormalizePeerKey(string peer) => NormKey(peer);
 
@@ -213,12 +418,22 @@ public sealed class SyncInbox
             }
             else
             {
+                // A transition that keeps the pair live (e.g. mutual request -> Paired) must NOT
+                // lose the per-peer consent bits (blocks) or the live-mirror session; a fresh
+                // pair (or a revoked/re-paired edge) starts with both cleared.
+                var keeping = row is not null && newState == SyncPairs.PairState.Paired && (SyncPairs.PairState)row.State == SyncPairs.PairState.Paired;
                 _peers[peer] = new SyncPairStore.Peer
                 {
                     Key = peer,
                     State = (int)newState,
                     Handle = row?.Handle,
                     Blocked = newState == SyncPairs.PairState.Paired ? row?.Blocked ?? 0 : (byte)0,
+                    MirrorState = keeping ? row!.MirrorState : 0,
+                    MirrorKey = keeping ? row!.MirrorKey : null,
+                    MirrorChannel = keeping ? row!.MirrorChannel : null,
+                    MirrorLocal = keeping && row!.MirrorLocal,
+                    MirrorPeer = keeping && row!.MirrorPeer,
+                    MirrorGen = keeping ? row!.MirrorGen : null,
                 };
                 if (newState == SyncPairs.PairState.Requested)
                     _requestedAt[peer] = Clock();

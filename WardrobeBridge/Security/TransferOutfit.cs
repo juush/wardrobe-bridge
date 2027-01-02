@@ -46,6 +46,21 @@ public static class TransferOutfit
         public string? Error { get; set; }
     }
 
+    /// <summary>
+    /// UN-NORMALIZED view of the worn state used for LIVE-MIRROR change hashing: the capture
+    /// path's raw legs before <see cref="TransferOutfitDoc"/> caps/validates them. It exists so
+    /// the change-hash covers the whole worn state — a Customize+ payload over the 32 KB cap
+    /// still changes the hash (the user changed their shape) rather than silently hashing the
+    /// same "omitted" leg twice. Not a wire shape.
+    /// </summary>
+    public sealed class OutfitLite
+    {
+        public JsonElement? Design { get; set; }
+        public JsonElement? Customize { get; set; }
+        public string? Heels { get; set; }
+        public string? Job { get; set; }
+    }
+
     /// <summary>Wire + normalized document shape. camelCase JSON.</summary>
     public sealed class TransferOutfitDoc
     {

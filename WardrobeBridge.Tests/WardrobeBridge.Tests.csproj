@@ -152,6 +152,11 @@
     <!-- Swarm seeding pure rules: request/reply id matching, first-wins, have-set bookkeeping,
          bounded concurrency, per-peer acceptance gate. Pure. -->
     <Compile Include="../WardrobeBridge/Security/SwarmRouting.cs" Link="SwarmRouting.cs" />
+    <!-- Live mirror pure rules: worn-state doc hash, capture debounce, consent gate, generation
+         ordering, apply rate limiter, storage cap guard, envelope payloads. Pure. -->
+    <Compile Include="../WardrobeBridge/Security/LiveMirror.cs" Link="LiveMirror.cs" />
+    <!-- Live mirror sender-side capture helpers: worn-state view, change-type predicate, gen tag. Pure. -->
+    <Compile Include="../WardrobeBridge/Security/LiveCapture.cs" Link="LiveCapture.cs" />
   </ItemGroup>
 
 </Project>

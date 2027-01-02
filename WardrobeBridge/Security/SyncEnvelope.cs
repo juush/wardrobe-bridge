@@ -43,6 +43,11 @@ public static class SyncEnvelope
     public const string KindTxDecline = "sync.tx.decline";
     public const string KindTxCancel = "sync.tx.cancel";
     public const string KindTxDone = "sync.tx.done";
+    // LIVE MIRROR control plane: enable/ack (key + channel + gen) and disable/decline. Both
+    // fit the 1200-byte budget (key 32 hex + channel ≤ 24 chars); the live state itself never
+    // rides chat — it rides the per-pair realtime channel named here.
+    public const string KindLiveOn = "sync.live.on";
+    public const string KindLiveOff = "sync.live.off";
 
     /// <summary>True when the reassembled tell text parses as a sync envelope of the current
     /// version with a KNOWN kind. Unknown kinds parse but yield null from <see cref="Parse"/>
@@ -90,6 +95,7 @@ public static class SyncEnvelope
     {
         KindSyncRequest, KindSyncApprove, KindSyncDeny, KindSyncCancel,
         KindTxOffer, KindTxAccept, KindTxDecline, KindTxCancel, KindTxDone,
+        KindLiveOn, KindLiveOff,
     };
 
     /// <summary>Build a one-tell envelope (caller checks the data fits). False when too big.</summary>
