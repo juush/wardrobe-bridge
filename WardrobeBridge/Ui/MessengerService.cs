@@ -183,8 +183,9 @@ internal sealed class MessengerService
     /// the offer (Idle, off the re-offer cooldown, one offer per peer). The offer envelope
     /// carries the mod name + author alongside the summary; the exported file index is kept in
     /// <see cref="ModSend"/> so the app's sender route can read the bytes by hash.</summary>
-    public bool ProposeModTransfer(string peer, string modDir, string? fallbackName = null, string? reject = null)
+    public bool ProposeModTransfer(string peer, string modDir, string? fallbackName, out string? reject)
     {
+        reject = null;
         if (_sync.StateOf(peer) != SyncPairs.PairState.Paired)
         {
             reject = "not paired";
