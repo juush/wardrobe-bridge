@@ -1,0 +1,194 @@
+# Runtime media components — design and pinned catalogue
+
+Status: **planning + pure layer only.** The detector's impure probes and the downloader service
+are NOT written. This document plus `WardrobeBridge/Security/MediaComponentPlan.cs` (and its
+tests) are the dependency-planning contract a follow-up feature builds on.
+
+This covers the AetherPhone-style pattern the user asked about: a game media feature that, on
+first use, offers an "Install (N MB)" prompt and downloads a pinned, SHA-256-verified component
+into the plugin config directory. Users run the game on **Windows** and on **Linux under Wine/
+Proton (XIVLauncher)**, so the planner must pick the right artefact per platform.
+
+> **Radio is not part of this story.** The tablet's Radio app is a managed MP3 decoder over a
+> plain HTTP stream (`RadioCore`, `Radio/RadioFrames.cs`, NLayer). It downloads **nothing** on any
+> platform, and `MediaComponentPlan.NeededForRadio` is `false` for every component — pinned by
+> tests. Nothing in this document may change that.
+
+## 1. Platform detection
+
+### What the .NET runtime actually reports
+
+- Native Windows: `RuntimeInformation.IsOSPlatform(OSPlatform.Windows)` is true.
+- Linux under Wine/Proton: the game process is a **Windows** process, so `OSPlatform.Windows` is
+  true and `OSPlatform.Linux` is **false**. The runtime cannot see the Linux host.
+- Real Linux: `OSPlatform.Linux` is true.
+
+So `OSPlatform.Linux` reliably identifies a genuine Linux process, but it can never tell
+"native Windows" from "Windows under Wine".
+
+### AetherPhone's approach (evaluated)
+
+AetherPhone's `Core/Video/WineEnvironment.cs`:
+
+```csharp
+var ntdll = GetModuleHandle("ntdll.dll");
+return ntdll != nint.Zero && GetProcAddress(ntdll, "wine_get_version") != nint.Zero;
+```
+
+This is the **authoritative** Wine signal: `wine_get_version` is an export Wine adds to its
+`ntdll.dll`, so it is present iff Wine is driving the process. AetherPhone also reads
+`wine_get_host_version` (gives "Linux"/"Darwin") in `Core/Platform/WineHost.cs`.
+
+Its own docs note the caveat that matters for our fallback plan: *"XIVLauncher Wine can hide
+`wine_get_version` while still allowing host processes."* AetherPhone then relies on the
+`__wine_unix_spawnvp` ntdll export being present (that is what their native-child launch
+needs), and it can probe the host with `uname -s` on a worker when the launcher hides the
+version string.
+
+### Recommendation
+
+**Primary signal — ntdll exports** (`GetProcAddress(GetModuleHandle("ntdll.dll"), …)`):
+1. `wine_get_version` present → Wine.
+2. else `__wine_unix_spawnvp` present → Wine (survives a hidden version string; it is also
+   exactly what a native-Linux child launch needs).
+
+**Fallback signal — when no export resolves** (some launchers strip them):
+- the prefix registry key `HKCU\Software\Wine` / `HKLM\Software\Wine` exists (verified present in
+  our Proton prefix's `system.reg`: `Software\Wine\LicenseInformation`, `\Ports`, `\Time Zones\…`),
+  **or**
+- the `Z:\` drive root exists (Wine maps the Linux root there by default), **or**
+- a Wine-only environment variable name is present (`WINEPREFIX`, `WINEARCH`, `WINEDEBUG`,
+  `WINELOADER`, `WINEDLLOVERRIDES`).
+
+The pure classifier in `MediaComponentPlan.Classify` applies exactly this order: `IsLinux` first
+(a real Linux process is never "Windows under Wine"), then primary exports, then fallback. A
+probe where nothing says Wine is native Windows.
+
+The IMPURE probes (P/Invoke `GetModuleHandle`/`GetProcAddress`, `Microsoft.Win32.Registry`,
+`Environment.GetEnvironmentVariableNames`, `Directory.Exists(@"Z:\")`) are NOT written in this
+task — a follow-up fills a `MediaComponentPlan.Probe` and calls `Classify`/`Plan`.
+
+### Our dev-box reality
+
+The dev box is Linux (CachyOS, kernel 7.4) with the game under Wine via XIVLauncher at
+`/mnt/Ganymede/ffxiv/dev.goats.xivlauncher` (Proton prefix in `protonprefix/`, `Z:` root present,
+Wine registry keys present). The pure tests take injected probes and never read the host OS, so
+they pass identically on this Linux box and on Windows CI.
+
+## 2. Component × platform artefact table
+
+Legend: **✓ verified** = size and/or digest confirmed from an upstream source in this session;
+**TODO UNVERIFIED** = not confirmed here, value left null/0 in the code with a TODO note — never
+invented.
+
+| Component | Platform cell | Asset | Size | Source | Verification |
+| --- | --- | --- | --- | --- | --- |
+| mpv (libmpv) | Windows native | `mpv-dev-lgpl-x86_64-20261102-git-a687796d9d.7z` → `libmpv-2.dll` | 29,029,444 B archive ✓ (DLL 101,742,080 B) | `github.com/zhongfly/mpv-winbuild/releases/download/2026-11-02-a687796d9d/…` | ✓ release `sha256.txt` + GitHub asset digest; DLL SHA-256 `0c05c3ae…7be41f` |
+| mpv (libmpv) | Windows under Wine | same Windows asset | same | same | same |
+| mpv (libmpv) | Linux native | `libmpv.so.2` from the distro | n/a | distro package | **not downloaded** (distro-provided) |
+| yt-dlp | Windows native | `yt-dlp.exe` | 23,575,744 B ✓ | `github.com/yt-dlp/yt-dlp/releases/download/2026.10.26/yt-dlp.exe` | ✓ signed `SHA2-256SUMS` digest `f5389d36…177a7d` |
+| yt-dlp | Windows under Wine | `yt-dlp_linux` (native Linux build) | **TODO UNVERIFIED** | `…/2026.10.26/yt-dlp_linux` | ✓ digest `767ba9dc…c6795` (same signed sums); size **TODO** |
+| yt-dlp | Linux native | `yt-dlp_linux` | **TODO UNVERIFIED** | same | ✓ digest; size **TODO** |
+| deno | Windows native | `deno-x86_64-pc-windows-msvc.zip` → `deno.exe` | 42,917,472 B archive ✓ (exe 98,081,568 B) | `github.com/denoland/deno/releases/download/v2.9.8/…` | ✓ release `.sha256sum` + asset digest; exe SHA-256 `92439780…79266` |
+| deno | Windows under Wine | same Windows asset | same | same | same |
+| deno | Linux native | `deno-x86_64-unknown-linux-gnu.zip` → `deno` | **TODO UNVERIFIED** | `…/v2.9.8/deno-x86_64-unknown-linux-gnu.zip` | **TODO UNVERIFIED** (name follows deno's release naming; digest/size unconfirmed) |
+
+### Runtime invocation difference per platform
+
+- **Windows native**: run `.exe` directly (`yt-dlp.exe`, `deno.exe`); load `libmpv-2.dll` from its
+  verified path only (never Windows' DLL search), with mpv's own yt-dlp lookup disabled when no
+  verified yt-dlp exists.
+- **Windows under Wine**: mpv/deno are Windows binaries and load/run as on Windows. yt-dlp uses the
+  **native Linux** binary because **`yt-dlp.exe` can die on start with SIGFPE under Wine**
+  (AetherPhone documents this for 2026.10.26 too — their pin does not fix it). The Linux binary
+  must be `chmod +x`'d and launched through a host process: Wine exposes `__wine_unix_spawnvp`
+  in `ntdll`, and a Unix path is `Z:\…` (or the `\\?\unix\…` prefix). If `__wine_unix_spawnvp`
+  is absent, native-child launch is unavailable and the Wine cell degrades to the Windows exe.
+- **Linux native**: run `yt-dlp_linux` / `deno` binaries (chmod +x) directly; use the distro's
+  `libmpv.so.2` (no download).
+
+Note on Linux video: AetherPhone's `LinuxVideoCodecs.cs` is only about **Media Foundation under
+Wine** needing the host's GStreamer codec plugins (it prints distro install commands per distro);
+it does not ship a Linux libmpv. The Linux audio path in our plugin is already managed (NLayer),
+so this table's "no Linux mpv download" matches that.
+
+## 3. Storage layout (under the plugin config directory)
+
+When a downloader is written, mirror AetherPhone's layout so the marker discipline carries over.
+Root: the Dalamud plugin config directory (`PluginInterface.ConfigDirectory`, the same place
+`SyncStore`/`BridgeToken` use), a subfolder per component family:
+
+```
+pluginConfigs/WardrobeBridge/
+  mediadeps/
+    mpv/
+      libmpv-2.dll
+      .version        # the pinned version/tag that was installed
+      .sha256         # digest of the verified payload (trust marker)
+    yt-dlp/
+      yt-dlp.exe      # Windows cell
+      yt-dlp_linux    # Linux / Wine cell (chmod +x)
+      .version
+      .sha256
+      .highest-yt-dlp # anti-rollback: highest accepted tag for the channel
+    deno/
+      deno.exe
+      deno
+      .version
+      .sha256
+```
+
+Rules carried from AetherPhone's markers (for the future downloader to honour):
+- A file with a matching `.sha256` marker is trusted without re-hashing on the hot path.
+- The marker is deleted before a replacement; a missing marker requires a matching pinned hash or a
+  verified download.
+- Each component has a download cap and an extraction cap about 3× its current size.
+- yt-dlp keeps the highest accepted tag per channel in `.highest-*` and refuses an older tag, so a
+  replayed old release cannot roll yt-dlp back.
+
+## 4. First-run prompt flow
+
+Per component, on first use of a feature that needs it:
+1. The planner returns the decision for this platform (`MediaComponentPlan.Plan(probe)`).
+2. If a patchable component is **needed and not installed**, show an "Install (N MB)" prompt
+   **before any download starts**, with N from the pin's `SizeBytes`.
+3. "Not now" is honoured **per component**: that component stays uninstalled; the feature that
+   needed it stays unavailable (with a short reason line), and other components can still be
+   installed independently.
+4. Radio never shows a prompt: it has no component.
+
+`Plan` already yields the size to show (`Decision.Pin.SizeBytes`) and whether a cell is a real
+download (`Pin` non-null). The prompt copy lives in the follow-up feature; keep it English and
+Wardrobe Atelier-facing.
+
+## 5. Failure and retry copy
+
+Suggested (user-facing, English, Wardrobe Atelier copy):
+- Download failed verification: *"The download didn't match its expected checksum and was
+  deleted. Retry to download again."*
+- Size/cap exceeded: *"The download was larger than expected and was stopped."*
+- No source answered: *"Couldn't reach the download source. Check your connection and retry."*
+- Native-child launch under Wine unavailable: *"This Linux feature needs the launcher to allow
+  native processes."* (only relevant once the Wine yt-dlp path ships)
+
+Retry is per component and re-runs the same verification; a failed download is deleted, never
+kept.
+
+## 6. Invariants (tested)
+
+- Radio needs no component on any platform (`NeededForRadio` false everywhere).
+- Every component has a catalogue cell for both OS families ("windows"/"linux") — a missing cell
+  fails the tests.
+- A downloadable cell carries a verified size+digest, or is explicitly marked TODO/UNVERIFIED.
+- Classification order: real Linux first, then ntdll exports (primary), then registry/`Z:`/env
+  (fallback), else native Windows.
+
+## 7. Follow-up (not done here)
+
+1. The **impure probes** filling `MediaComponentPlan.Probe` (ntdll exports, registry, `Z:` root,
+   env names) — and wiring `Classify`/`Plan` to the plugin.
+2. The **downloader service**: HTTP fetch with caps, SHA-256 verify, staged extraction, marker
+   files, per-component retry, the first-run prompt.
+3. Measure the **TODO UNVERIFIED** cells (yt-dlp_linux size, deno Linux zip name/size/digest) and
+   fill them in before those cells are ever downloadable.
+4. Any feature code that actually consumes these components — radio is excluded and must stay so.
