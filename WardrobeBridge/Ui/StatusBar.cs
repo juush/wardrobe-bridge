@@ -187,20 +187,28 @@ internal sealed class StatusBar
         var miniMax = miniMin + new Vector2(miniW, miniH);
         var capsule = new StatusBarCapsule.Layout(miniMin, miniMax);
         var hasClose = StatusBarCapsule.HasLeft(hasApp);
+        // With no left segment the container IS the right segment: the capsule's left edge moves
+        // to miniMin so the app-title pill keeps the OLD pill's silhouette exactly (no phantom
+        // bulge where the ✖ square would be), and the centre label stays centred in the bar.
+        var capsuleMin = hasClose ? capsule.CapsuleMin : miniMin;
+        var capsuleMax = capsule.CapsuleMax;
 
         // One shared container: one Surface wash, one themed outline, rounded all around.
         // Hover fills only the HOVERED segment's rect (per-corner rounding keeps the capsule's
         // outer ends round where the fill would otherwise square them off).
-        var capsuleMin = capsule.CapsuleMin;
-        var capsuleMax = capsule.CapsuleMax;
         var leftRect = (capsule.LeftMin, capsule.LeftMax);
         var rightRect = (capsule.RightMin, capsule.RightMax);
 
         // Hit testing: two InvisibleButtons that ABUT at the divider (the pure HitSegment's
         // half-open rule — a point on the shared edge belongs to the right segment — matches
-        // ImGui's item assignment because the rects are disjoint).
-        ImGui.SetCursorScreenPos(capsule.LeftMin);
-        ImGui.InvisibleButton("##status-close", new Vector2(capsule.Height, capsule.Height));
+        // ImGui's item assignment because the rects are disjoint). The close button is only
+        // SUBMITTED while the left segment exists; when an app is open the region left of the
+        // pill is left alone entirely (no invisible button stealing the app's clicks).
+        if (hasClose)
+        {
+            ImGui.SetCursorScreenPos(capsule.LeftMin);
+            ImGui.InvisibleButton("##status-close", new Vector2(capsule.Height, capsule.Height));
+        }
         var closeHovered = hasClose && ImGui.IsItemHovered();
         var closePressed = hasClose && ImGui.IsItemClicked(ImGuiMouseButton.Left);
 
