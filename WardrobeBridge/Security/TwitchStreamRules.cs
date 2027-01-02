@@ -100,7 +100,15 @@ public static class TwitchTs
             if ((adaptation & 0x01) == 0) return; // no payload
 
             var payloadStart = 4;
-            if ((adaptation & 0x02) != 0) payloadStart += 1 + packet[4]; // adaptation field length
+            if ((adaptation & 0x02) != 0)
+            {
+                // adaptation_field_length is the byte count AFTER the length byte itself, so a
+                // packet whose adaptation field swallows the whole packet (or overruns it on
+                // garbage data — e.g. a stray 0x47 inside an fMP4 segment) has no payload. Drop
+                // that packet instead of slicing out of range.
+                payloadStart += 1 + packet[4];
+            }
+            if (payloadStart >= packet.Length) return;
 
             var payload = packet[payloadStart..];
             if (pid == PatPid) { ParsePat(payload, unitStart); return; }

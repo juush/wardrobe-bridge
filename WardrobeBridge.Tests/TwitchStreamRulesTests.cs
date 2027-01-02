@@ -209,6 +209,30 @@ public class TwitchStreamRulesTests
     }
 
     [Fact]
+    public void Demux_drops_packet_whose_adaptation_field_overruns_the_packet()
+    {
+        // Real fMP4 segment bytes (not TS) contain stray 0x47 bytes that the sync scanner accepts
+        // as packet starts; an adaptation_field_length of 213 makes payloadStart 218 > 188 and
+        // used to throw ArgumentOutOfRangeException out of the pump (the in-game live failure).
+        // The demuxer must drop that garbage packet and keep processing the next real one.
+        const int audioPid = 256;
+        var audio = new byte[] { 0xAA, 0xBB, 0xCC };
+        var garbage = new byte[188];
+        garbage[0] = 0x47;
+        garbage[1] = 0x40;
+        garbage[2] = 0x00;
+        garbage[3] = 0x30; // adaptation field + payload
+        garbage[4] = 213;  // adaptation field length → payload starts past the packet
+        var demux = new TwitchTs.Demuxer();
+        demux.Demux(Concat(
+            Packet(0, true, PatSection(100)),
+            Packet(100, true, PmtSection(audioPid, 0x0F)),
+            garbage,
+            Packet(audioPid, true, Pes(audio))));
+        Assert.Equal(audio, demux.Output);
+    }
+
+    [Fact]
     public void Demux_reset_forgets_learned_pids()
     {
         const int audioPid = 256;
