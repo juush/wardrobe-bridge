@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Whisper
+- **“Send to a friend” now finds the mod you pick** — pressing Send in a mod's drawer or in Whisper's send-a-mod picker failed with “Mod folder not found” for every mod; the chosen mod's folder is now resolved against Penumbra's mod directory before it is read, so the offer goes out as intended.
+
 ## 0.1.63 — 2027-01-02
 
 ### Data notice
