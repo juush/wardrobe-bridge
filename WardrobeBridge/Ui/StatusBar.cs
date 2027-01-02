@@ -116,6 +116,14 @@ internal sealed class StatusBar
         return false;
     }
 
+    /// <summary>The hovered header pill's tooltip for THIS frame (set while the pills draw,
+    /// painted at the END of Draw). ImGui's SetTooltip opens a separate window that is begun
+    /// MID-frame — later-started windows (the mini phone, the chat popouts, What's New) render
+    /// ABOVE it, so the phone's corner clipped through the pills' tooltips. Deferring the text
+    /// onto the foreground draw list (the same layer the notifications panel and the overflow
+    /// popup draw on) keeps it above everything drawn this frame.</summary>
+    private string? _hoverTooltip;
+
     public void Draw(Vector2 pos, float width, float scale, Vector2 boundsMin = default, Vector2 boundsMax = default)
     {
         // The panel's click-swallow flag (NotificationsProvider.ClicksSwallowedThisFrame) is set
@@ -293,7 +301,7 @@ internal sealed class StatusBar
                 headerHitId = action.Id;
             var hovered = ImGui.IsItemHovered();
             if (!string.IsNullOrEmpty(action.Tooltip) && hovered)
-                ImGui.SetTooltip(action.Tooltip);
+                _hoverTooltip = action.Tooltip;
 
             // Colours are resolved HERE, per frame, from the active theme tokens (resolved at
             // draw time inside the shell's per-app theme scope) — never cached, never raw hex.
@@ -328,7 +336,7 @@ internal sealed class StatusBar
                 overflowHit = true;
             var ohov = ImGui.IsItemHovered();
             if (ohov)
-                ImGui.SetTooltip(HeaderOverflow.Tooltip);
+                _hoverTooltip = HeaderOverflow.Tooltip;
             var open = _overflowOpen;
             var fill = ohov || open ? TabletChrome.RowHover : TabletChrome.WithAlpha(TabletChrome.Surface, 0.72f);
             dl.AddRectFilled(overflowPillMin, overflowPillMax, TabletChrome.GuiColor(fill), oh * 0.5f);
@@ -665,6 +673,34 @@ internal sealed class StatusBar
         var requested = AppHeaderRegistry.RequestedFor(AppId);
         if (requested is { Enabled: true } && clickTarget is HeaderClickRouting.Target.Underneath or HeaderClickRouting.Target.Action)
             requested.Invoked?.Invoke();
+
+        // Deferred tooltip paint (see _hoverTooltip): the foreground list is the topmost layer
+        // of THIS frame, so the mini phone / popouts drawn after the bar never cover it. The
+        // tip floats at the cursor offset like ImGui's own, sized to the text, clamped to the
+        // display, and keeps the pill family's Surface fill + themed stroke (tokens, no hex).
+        if (!string.IsNullOrEmpty(_hoverTooltip))
+        {
+            var tipText = _hoverTooltip!;
+            var mouseTip = ImGui.GetIO().MousePos;
+            var tipTw = ImGui.CalcTextSize(tipText).X;
+            var tipTh = ImGui.GetTextLineHeight();
+            var tipPad = 8f * scale;
+            var tipMin = new Vector2(mouseTip.X + 16f * scale, mouseTip.Y + 20f * scale);
+            var tipMax = tipMin + new Vector2(tipTw + tipPad * 2f, tipTh + tipPad * 2f);
+            var display = ImGui.GetIO().DisplaySize;
+            var shift = Vector2.Min(Vector2.Zero, new Vector2(display.X, display.Y) - tipMax);
+            if (shift != Vector2.Zero)
+            {
+                tipMin += shift;
+                tipMax += shift;
+            }
+            var fg = ImGui.GetForegroundDrawList();
+            fg.AddRectFilled(tipMin, tipMax, TabletChrome.GuiColor(TabletChrome.Surface), 6f * scale);
+            fg.AddRect(tipMin, tipMax, TabletChrome.GuiColor(TabletChrome.OutlineFor().Stroke), 6f * scale,
+                ImDrawFlags.RoundCornersAll, 1f * scale);
+            fg.AddText(new Vector2(tipMin.X + tipPad, tipMin.Y + tipPad), TabletChrome.GuiColor(TabletChrome.Text), tipText);
+        }
+        _hoverTooltip = null;
     }
 
     /// <summary>
