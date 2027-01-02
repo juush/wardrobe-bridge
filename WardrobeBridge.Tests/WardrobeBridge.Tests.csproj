@@ -189,6 +189,13 @@
     <!-- Media setup rules: component folder/marker names, payload names, progress maths, cap
          decision, first-run setup panel visibility. Pure. -->
     <Compile Include="../WardrobeBridge/Security/MediaSetupRules.cs" Link="MediaSetupRules.cs" />
+    <!-- Twitch audio (Overture app): link grammar, playback plan, yt-dlp print parser, stream
+         sniff, minimal HLS playlist parse. Pure — the process/decode half is not linked here. -->
+    <Compile Include="../WardrobeBridge/Security/TwitchTarget.cs" Link="TwitchTarget.cs" />
+    <Compile Include="../WardrobeBridge/Security/TwitchPlaybackPlan.cs" Link="TwitchPlaybackPlan.cs" />
+    <Compile Include="../WardrobeBridge/Security/TwitchPrintParse.cs" Link="TwitchPrintParse.cs" />
+    <Compile Include="../WardrobeBridge/Security/TwitchStreamSniff.cs" Link="TwitchStreamSniff.cs" />
+    <Compile Include="../WardrobeBridge/Security/TwitchHls.cs" Link="TwitchHls.cs" />
   </ItemGroup>
 
 </Project>
