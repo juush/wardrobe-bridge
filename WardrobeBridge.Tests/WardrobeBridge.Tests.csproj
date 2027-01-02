@@ -82,6 +82,8 @@
     <Compile Include="../WardrobeBridge/Security/NotifyPanelHit.cs" Link="NotifyPanelHit.cs" />
     <Compile Include="../WardrobeBridge/Security/DragOcclusion.cs" Link="DragOcclusion.cs" />
     <Compile Include="../WardrobeBridge/Security/NotifyPanelShapeToggle.cs" Link="NotifyPanelShapeToggle.cs" />
+    <!-- Notifications panel header settings cog button geometry + hit test. Pure. -->
+    <Compile Include="../WardrobeBridge/Security/NotifyCog.cs" Link="NotifyCog.cs" />
     <!-- Notifications panel "Alerts" switch rules (badge, parking, chip label). Pure. -->
     <Compile Include="../WardrobeBridge/Security/NotifyPanelToggle.cs" Link="NotifyPanelToggle.cs" />
     <!-- Signed-in user's profile-picture bubble: cache file name, staleness, geometry. Pure. -->

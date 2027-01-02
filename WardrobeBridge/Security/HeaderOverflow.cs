@@ -142,12 +142,14 @@ public static class HeaderOverflow
         OverflowLayout popup,
         bool hasToggleRect, Vector2 toggleMin, Vector2 toggleMax,
         bool hasAvatarRect, Vector2 avatarMin, Vector2 avatarMax,
-        IReadOnlyList<Vector2>? rowMins, IReadOnlyList<Vector2>? rowMaxs)
+        IReadOnlyList<Vector2>? rowMins, IReadOnlyList<Vector2>? rowMaxs,
+        bool hasCogRect = false, Vector2 cogMin = default, Vector2 cogMax = default)
     {
         var panelTarget = HeaderClickRouting.Resolve(panelOpen, panelVisible, hasPanelRect,
             mouse, chipMin, chipMax, hasChip, panelMin, panelMax,
             slots, visibleCount, hasToggleRect, toggleMin, toggleMax,
-            hasAvatarRect, avatarMin, avatarMax, rowMins, rowMaxs);
+            hasAvatarRect, avatarMin, avatarMax, rowMins, rowMaxs,
+            hasCogRect, cogMin, cogMax);
         if (panelTarget != HeaderClickRouting.Target.Underneath)
             return new OverflowTarget(OverflowTarget.Kind.Panel, panelTarget, -1);
 

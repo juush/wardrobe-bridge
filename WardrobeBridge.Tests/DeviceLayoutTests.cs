@@ -189,8 +189,8 @@ public class DeviceLayoutTests
     [Fact]
     public void Six_default_apps_fit_the_phone_launcher_grid_on_two_rows()
     {
-        // The launcher has six tiles (Penumbra, Settings, AetherLens, Kupo!, Messages,
-        // Minimize); the phone grid must place all of them without a collision push.
+        // The launcher has six tiles (Penumbra, AetherLens, Kupo!, Messages, Minimize and the
+        // sixth slot); the phone grid must place all of them without a collision push.
         var contentX = Design * (342f - 2f * 16f);
         var contentY = Design * 612f;
         var cols = DeviceLayout.GridCols(DeviceShapeKind.Phone, Design, contentX);

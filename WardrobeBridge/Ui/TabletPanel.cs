@@ -165,6 +165,9 @@ public sealed class TabletPanel : IUiPanel
         // bar owns the click (Target.Row); the tablet routes it like any other open request
         // (opens the tablet, enters Messages, selects the conversation).
         _statusBar.ConversationRequested += OpenConversation;
+        // The notifications panel's header cog (Target.Cog): the bar owns the click and closed
+        // its panel; the shell opens the full Settings screen (the way in — the home tile is gone).
+        _statusBar.SettingsRequested += OpenSettings;
         // The notifications panel's [Tablet | Phone] pill tabs: the bar owns the click
         // (Target.ShapeToggle) and asks for a shape; the shell persists it. Mapping a shape
         // also mirrors the Settings page's rules (mini-device position is per-shape, the zoom
@@ -456,6 +459,10 @@ public sealed class TabletPanel : IUiPanel
     /// <summary>The peer whose conversation is open in the messenger (null = none/other screen).</summary>
     public string? SelectedPeer
         => _config.TabletOpen && !_config.TabletMinimized && _screen == Screen.Messages && _config.MessagingEnabled ? _messages.SelectedPeer : null;
+
+    /// <summary>Opens the tablet straight into the Settings app (the notifications panel's cog
+    /// button — the only way in since the home-screen tile was removed).</summary>
+    public void OpenSettings() => OpenApp("settings");
 
     /// <summary>Opens the tablet straight into a conversation (used by the floating popups).</summary>
     public void OpenConversation(string peer)
@@ -1740,10 +1747,11 @@ public sealed class TabletPanel : IUiPanel
             return new HomeApp { Id = id, Label = label, Glyph = glyph, IconImage = image, IconColor = color, DefaultCol = defaultCol, DefaultRow = defaultRow, Col = col, Row = row };
         }
 
+        // No Settings tile: the notifications panel's cog button (StatusBar.SettingsRequested ->
+        // OpenSettings) is the way into the full Settings screen.
         _apps = new List<HomeApp>
         {
             Tile("penumbra", "Penumbra", "P", AppTheme.Penumbra.Accent, -1, 0),
-            Tile("settings", "Settings", "S", TabletChrome.Surface, 0, 0),
             Tile("aetherlens", "AetherLens", "A", AppTheme.AetherLens.Accent, 1, 0),
             Tile("kupo", "Kupo!", "K", AppTheme.Penumbra.Accent, 2, 0, Security.AppTileIcon.KupoFileName),
         };

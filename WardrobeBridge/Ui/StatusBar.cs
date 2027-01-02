@@ -482,6 +482,7 @@ internal sealed class StatusBar
         _hasToggleRect = false;
         _hasAvatarRect = false;
         _hasShapeToggleRect = false;
+        _hasCogRect = false;
         _rowMins.Clear();
         _rowMaxs.Clear();
         NotificationsProvider.Instance.SetToggleRect(default, default, false);
@@ -544,7 +545,8 @@ internal sealed class StatusBar
             headerSlots, headerVisible,
             _hasToggleRect, _toggleMin, _toggleMax,
             _hasAvatarRect, _avatarMin, _avatarMax,
-            _rowMins, _rowMaxs);
+            _rowMins, _rowMaxs,
+            _hasCogRect, _cogMin, _cogMax);
 
         // The shape tabs sit inside the panel like the toggle: test them explicitly after the
         // composed resolution picked the panel (the routing has no shape-rect parameters; the
@@ -569,7 +571,8 @@ internal sealed class StatusBar
             popupLayout,
             _hasToggleRect, _toggleMin, _toggleMax,
             _hasAvatarRect, _avatarMin, _avatarMax,
-            _rowMins, _rowMaxs);
+            _rowMins, _rowMaxs,
+            _hasCogRect, _cogMin, _cogMax);
         // A click the notifications panel owns (chip/panel/widgets): keep HeaderClickRouting's
         // answer — the overflow composes UNDER it (it cannot override the panel's priority).
         var overflowClaimed = overflowTarget.TargetKind != OverflowTarget.Kind.None
@@ -616,6 +619,12 @@ internal sealed class StatusBar
                 ToggleAlerts(); // swallowed like the panel, but the switch flips and the panel stays open
             else if (clickTarget == HeaderClickRouting.Target.Avatar)
                 OpenOwnProfileCard(); // swallowed, panel stays open: the card opens over the tablet
+            else if (clickTarget == HeaderClickRouting.Target.Cog)
+            {
+                // Swallowed, panel closes: the shell opens the full Settings screen.
+                notify.BubbleOpen = false;
+                SettingsRequested?.Invoke();
+            }
             else if (clickTarget == HeaderClickRouting.Target.Row)
                 OpenRowConversation(_panelPressRow); // swallowed, panel stays open: DM rows jump to Messages
             else if (clickTarget == HeaderClickRouting.Target.ShapeToggle)
@@ -805,6 +814,11 @@ internal sealed class StatusBar
     /// click opens the user's own profile card instead of dismissing the panel.</summary>
     private Vector2 _avatarMin, _avatarMax;
     private bool _hasAvatarRect;
+    /// <summary>The panel header's settings cog button hit rect this frame (Security/NotifyCog)
+    /// and whether it was laid out — the routing tests it before the avatar so a click opens
+    /// the tablet's full Settings screen and closes the panel.</summary>
+    private Vector2 _cogMin, _cogMax;
+    private bool _hasCogRect;
     /// <summary>The notification rows' hit rects this frame, newest first, index-aligned with
     /// the panel's drawn rows — the routing resolves Target.Row and the bar fires the row's
     /// action (a DM row opens the conversation in the tablet).</summary>
@@ -881,6 +895,10 @@ internal sealed class StatusBar
     /// shape kind). The shell maps it onto Configuration.Shape and saves — the bar itself has
     /// no config.</summary>
     public static event Action<DeviceShapeKind>? ShapeChanged;
+
+    /// <summary>Raised when the panel header's settings cog is clicked: the tablet opens its
+    /// full Settings screen (the bar owns the click and closed the panel itself).</summary>
+    public event Action? SettingsRequested;
 
     /// <summary>
     /// The panel header's "Alerts" switch: a pill (track + knob) with the label beside it,
@@ -998,6 +1016,24 @@ internal sealed class StatusBar
         _avatarMax = avMax;
         _hasAvatarRect = true;
         DrawProfileBubble(dl, avMin, avMax, scale, alpha);
+
+        // Settings cog button: a small square in the header family immediately LEFT of the
+        // avatar bubble (Security/NotifyCog lays out the rect). Its rect is published for the
+        // click routing (Target.Cog opens the tablet's full Settings screen and closes the
+        // panel). Theme tokens only (Track fill, RowHover wash, themed outline, Text ink);
+        // no animation — it appears/disappears with the panel's own slide.
+        var (cogMin, cogMax) = NotifyCog.Rect(avMin, avMax, ImGui.GetTextLineHeight(), scale);
+        _cogMin = cogMin;
+        _cogMax = cogMax;
+        _hasCogRect = true;
+        var cogHovered = ImGui.IsMouseHoveringRect(cogMin, cogMax);
+        var cogCentre = (cogMin + cogMax) * 0.5f;
+        dl.AddRectFilled(cogMin, cogMax, Col(ImGui.ColorConvertFloat4ToU32(cogHovered ? TabletChrome.RowHover : TabletChrome.Track)), 8f * scale);
+        dl.AddRect(cogMin, cogMax, Col(ImGui.ColorConvertFloat4ToU32(TabletChrome.OutlineFor().Stroke)), 8f * scale, ImDrawFlags.RoundCornersAll, 1f * scale);
+        var cogGlyphSize = ImGui.CalcTextSize(NotifyCog.Glyph);
+        dl.AddText(cogCentre - cogGlyphSize * 0.5f, cogHovered ? textCol : mutedCol, NotifyCog.Glyph);
+        if (cogHovered)
+            _hoverTooltip = NotifyCog.Tooltip;
 
         // "Alerts" switch row directly under the title. Its pill + label rect is published for
         // the click routing (Target.Toggle) — the panel is a draw-list overlay, so the bar owns

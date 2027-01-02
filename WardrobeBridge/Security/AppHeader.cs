@@ -499,6 +499,10 @@ public static class HeaderClickRouting
         /// panel, the clicked pill asks the shell to switch shape, the panel stays open.
         /// Mirror of <see cref="WardrobeBridge.Security.NotifyPanelHit.Target.ShapeToggle"/>.</summary>
         ShapeToggle,
+        /// <summary>The panel header's settings cog button (left of the avatar bubble):
+        /// swallowed like the panel, the click opens the tablet's Settings screen and closes
+        /// the panel. Mirror of <see cref="WardrobeBridge.Security.NotifyPanelHit.Target.Cog"/>.</summary>
+        Cog,
         /// <summary>Anywhere else while the panel is open: dismisses the panel only.</summary>
         Outside,
         /// <summary>A header action (the bar's own): <see cref="ResolveAction"/> names it.</summary>
@@ -582,7 +586,29 @@ public static class HeaderClickRouting
         var hasRows = rowMins is { Count: > 0 } && rowMaxs is { Count: > 0 };
         return ResolveCore(panelOpen, panelVisible, hasPanelRect, mouse, chipMin, chipMax, hasChip,
             panelMin, panelMax, slots, visibleCount, hasToggleRect, toggleMin, toggleMax,
-            hasAvatarRect, avatarMin, avatarMax, hasRows, rowMins, rowMaxs);
+            hasAvatarRect, avatarMin, avatarMax, hasRows, rowMins, rowMaxs,
+            hasCogRect: false, cogMin: default, cogMax: default);
+    }
+
+    /// <summary>
+    /// The same composition WITH the panel header's settings cog button rect (left of the
+    /// avatar bubble): a click on it is <see cref="Target.Cog"/> — swallowed like the panel, and
+    /// the bar asks the shell to open Settings and close the panel.
+    /// </summary>
+    public static Target Resolve(bool panelOpen, bool panelVisible, bool hasPanelRect,
+        Vector2 mouse, Vector2 chipMin, Vector2 chipMax, bool hasChip,
+        Vector2 panelMin, Vector2 panelMax,
+        IReadOnlyList<AppHeader.Slot> slots, int visibleCount,
+        bool hasToggleRect, Vector2 toggleMin, Vector2 toggleMax,
+        bool hasAvatarRect, Vector2 avatarMin, Vector2 avatarMax,
+        IReadOnlyList<Vector2>? rowMins, IReadOnlyList<Vector2>? rowMaxs,
+        bool hasCogRect, Vector2 cogMin, Vector2 cogMax)
+    {
+        var hasRows = rowMins is { Count: > 0 } && rowMaxs is { Count: > 0 };
+        return ResolveCore(panelOpen, panelVisible, hasPanelRect, mouse, chipMin, chipMax, hasChip,
+            panelMin, panelMax, slots, visibleCount, hasToggleRect, toggleMin, toggleMax,
+            hasAvatarRect, avatarMin, avatarMax, hasRows, rowMins, rowMaxs,
+            hasCogRect, cogMin, cogMax);
     }
 
     private static Target ResolveCore(bool panelOpen, bool panelVisible, bool hasPanelRect,
@@ -591,18 +617,22 @@ public static class HeaderClickRouting
         IReadOnlyList<AppHeader.Slot> slots, int visibleCount,
         bool hasToggleRect, Vector2 toggleMin, Vector2 toggleMax,
         bool hasAvatarRect, Vector2 avatarMin, Vector2 avatarMax,
-        bool hasRows, IReadOnlyList<Vector2>? rowMins, IReadOnlyList<Vector2>? rowMaxs)
+        bool hasRows, IReadOnlyList<Vector2>? rowMins, IReadOnlyList<Vector2>? rowMaxs,
+        bool hasCogRect = false, Vector2 cogMin = default, Vector2 cogMax = default)
     {
         var panelTarget = NotifyPanelHit.Resolve(panelOpen, panelVisible, hasPanelRect,
             mouse, chipMin, chipMax, hasChip, panelMin, panelMax,
             hasToggleRect, toggleMin, toggleMax, hasAvatarRect, avatarMin, avatarMax,
-            rowMins, rowMaxs);
+            rowMins, rowMaxs,
+            hasShapeToggleRect: false, shapeToggleMin: default, shapeToggleMax: default,
+            hasCogRect: hasCogRect, cogMin: cogMin, cogMax: cogMax);
         if (panelTarget != NotifyPanelHit.Target.Underneath)
             return panelTarget switch
             {
                 NotifyPanelHit.Target.Chip => Target.Chip,
                 NotifyPanelHit.Target.Panel => Target.Panel,
                 NotifyPanelHit.Target.Toggle => Target.Toggle,
+                NotifyPanelHit.Target.Cog => Target.Cog,
                 NotifyPanelHit.Target.Avatar => Target.Avatar,
                 NotifyPanelHit.Target.Row => Target.Row,
                 _ => Target.Outside,
@@ -645,7 +675,7 @@ public static class HeaderClickRouting
     /// underneath reacts and the panel stays open.
     /// </summary>
     public static bool SwallowsClick(Target target)
-        => target is Target.Panel or Target.Toggle or Target.Avatar or Target.Row or Target.ShapeToggle;
+        => target is Target.Panel or Target.Toggle or Target.Avatar or Target.Row or Target.ShapeToggle or Target.Cog;
 
     /// <summary>True when the click dismisses the open panel: the panel itself only. The
     /// switch (Toggle) fires and keeps the panel open.</summary>

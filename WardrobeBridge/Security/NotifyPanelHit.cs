@@ -40,6 +40,10 @@ public static class NotifyPanelHit
         /// header): swallowed like the panel, does NOT dismiss it — the clicked pill switches
         /// the tablet's shape (Security/NotifyPanelShapeToggle lays out and hit-tests them).</summary>
         ShapeToggle,
+        /// <summary>The panel header's settings cog button (left of the avatar bubble):
+        /// swallowed like the panel, and the click opens the tablet's Settings screen and
+        /// closes the panel (Security/NotifyCog lays out and hit-tests it).</summary>
+        Cog,
         /// <summary>Anywhere else while the panel is open: dismisses the panel only.</summary>
         Outside,
     }
@@ -126,12 +130,33 @@ public static class NotifyPanelHit
         bool hasAvatarRect, Vector2 avatarMin, Vector2 avatarMax,
         IReadOnlyList<Vector2>? rowMins, IReadOnlyList<Vector2>? rowMaxs,
         bool hasShapeToggleRect, Vector2 shapeToggleMin, Vector2 shapeToggleMax)
+        => Resolve(panelOpen, panelVisible, hasPanelRect, mouse, chipMin, chipMax, hasChip,
+            panelMin, panelMax, hasToggleRect, toggleMin, toggleMax,
+            hasAvatarRect, avatarMin, avatarMax, rowMins, rowMaxs,
+            hasShapeToggleRect, shapeToggleMin, shapeToggleMax,
+            hasCogRect: false, cogMin: default, cogMax: default);
+
+    /// <summary>
+    /// The same resolution WITH the panel header's settings cog button rect (left of the avatar
+    /// bubble): tested after the toggle switch / shape tabs and before the avatar (it never
+    /// overlaps either). A click there is swallowed like the panel, does not dismiss it, and the
+    /// shell opens the full Settings screen (closing the panel).
+    /// </summary>
+    public static Target Resolve(bool panelOpen, bool panelVisible, bool hasPanelRect,
+        Vector2 mouse, Vector2 chipMin, Vector2 chipMax, bool hasChip,
+        Vector2 panelMin, Vector2 panelMax,
+        bool hasToggleRect, Vector2 toggleMin, Vector2 toggleMax,
+        bool hasAvatarRect, Vector2 avatarMin, Vector2 avatarMax,
+        IReadOnlyList<Vector2>? rowMins, IReadOnlyList<Vector2>? rowMaxs,
+        bool hasShapeToggleRect, Vector2 shapeToggleMin, Vector2 shapeToggleMax,
+        bool hasCogRect, Vector2 cogMin, Vector2 cogMax)
     {
         var hasRows = rowMins is { Count: > 0 } && rowMaxs is { Count: > 0 };
         return ResolveCore(panelOpen, panelVisible, hasPanelRect, mouse, chipMin, chipMax, hasChip,
             panelMin, panelMax, hasToggleRect, toggleMin, toggleMax,
             hasAvatarRect, avatarMin, avatarMax, hasRows, rowMins, rowMaxs,
-            hasShapeToggleRect, shapeToggleMin, shapeToggleMax);
+            hasShapeToggleRect, shapeToggleMin, shapeToggleMax,
+            hasCogRect, cogMin, cogMax);
     }
 
     private static Target ResolveCore(bool panelOpen, bool panelVisible, bool hasPanelRect,
@@ -140,7 +165,8 @@ public static class NotifyPanelHit
         bool hasToggleRect, Vector2 toggleMin, Vector2 toggleMax,
         bool hasAvatarRect, Vector2 avatarMin, Vector2 avatarMax,
         bool hasRows, IReadOnlyList<Vector2>? rowMins, IReadOnlyList<Vector2>? rowMaxs,
-        bool hasShapeToggleRect = false, Vector2 shapeToggleMin = default, Vector2 shapeToggleMax = default)
+        bool hasShapeToggleRect = false, Vector2 shapeToggleMin = default, Vector2 shapeToggleMax = default,
+        bool hasCogRect = false, Vector2 cogMin = default, Vector2 cogMax = default)
     {
         if (hasChip && InRect(mouse, chipMin, chipMax))
             return Target.Chip;
@@ -151,6 +177,8 @@ public static class NotifyPanelHit
                 return Target.Toggle;
             if (hasShapeToggleRect && InRect(mouse, shapeToggleMin, shapeToggleMax))
                 return Target.ShapeToggle;
+            if (hasCogRect && InRect(mouse, cogMin, cogMax))
+                return Target.Cog;
             if (hasAvatarRect && InRect(mouse, avatarMin, avatarMax))
                 return Target.Avatar;
             if (hasRows && rowMins is not null && rowMaxs is not null
@@ -189,13 +217,14 @@ public static class NotifyPanelHit
     /// normal click-through the app has always got from the strip around the notification bar).
     /// </summary>
     public static bool SwallowsClick(Target target)
-        => target is Target.Panel or Target.Toggle or Target.Avatar or Target.Row or Target.ShapeToggle;
+        => target is Target.Panel or Target.Toggle or Target.Avatar or Target.Row or Target.ShapeToggle or Target.Cog;
 
     /// <summary>
     /// True when a click on the open panel must dismiss it: the panel itself (and nothing
-    /// else). A click on the panel's own switch toggles and leaves the panel open; the profile
-    /// bubble opens the profile card and leaves the panel open; a notification row fires its
-    /// own action and leaves the panel open.
+    /// else). A click on the panel's own switch toggles and leaves the panel open; the cog opens
+    /// Settings and leaves the panel to its own close; the profile bubble opens the profile
+    /// card and leaves the panel open; a notification row fires its own action and leaves the
+    /// panel open.
     /// </summary>
     public static bool DismissesPanel(Target target) => target == Target.Panel;
 
