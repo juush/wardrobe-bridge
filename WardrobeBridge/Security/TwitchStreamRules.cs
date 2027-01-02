@@ -373,7 +373,25 @@ public static class TwitchStreamRules
         HlsLive = 2,
         /// <summary>A bare progressive MP3 byte stream.</summary>
         Mp3Stream = 3,
+        /// <summary>A direct MPEG-TS file: demux to ADTS then decode (a local .ts source).</summary>
+        DirectTs = 4,
     }
+
+    /// <summary>The transport implied by a source-neutral <see cref="MusicPlaybackPlan"/>: the
+    /// same route the Twitch facts produce, expressed as the pipeline's own enum so the stream
+    /// can run on a plan alone (a YouTube track or a local file never touches TwitchTarget).
+    /// A plan with an unknown container falls back to Direct (the sniffer is the final word on
+    /// the direct path).</summary>
+    public static Transport TransportForPlan(MusicPlaybackPlan plan) => plan.Container switch
+    {
+        MusicContainer.Mp3Stream => Transport.Mp3Stream,
+        MusicContainer.TsPlaylist => Transport.HlsLive,
+        MusicContainer.FMp4Playlist => Transport.HlsVod,
+        MusicContainer.DirectM4a => Transport.Direct,
+        MusicContainer.DirectMp4 => Transport.Direct,
+        MusicContainer.DirectTs => Transport.DirectTs,
+        _ => Transport.Direct,
+    };
 
     /// <summary>Pick the transport from the resolved facts and the target shape.</summary>
     public static Transport TransportFor(TwitchTarget target, TwitchResolved resolved)

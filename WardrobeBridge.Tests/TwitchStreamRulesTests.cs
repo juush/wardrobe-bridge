@@ -420,4 +420,23 @@ public class TwitchStreamRulesTests
         foreach (var error in Enum.GetValues<TwitchError>())
             Assert.Equal(TwitchPlaybackPlan.ErrorCopy(error), TwitchStreamRules.ErrorCopy(error));
     }
+
+    // ---- source-neutral plan → transport -------------------------------------------------------
+
+    [Fact]
+    public void plan_routes_match_the_twitch_facts_routes()
+    {
+        Assert.Equal(TwitchStreamRules.Transport.Mp3Stream,
+            TwitchStreamRules.TransportForPlan(new MusicPlaybackPlan("u", MusicContainer.Mp3Stream, MusicOrigin.YouTube)));
+        Assert.Equal(TwitchStreamRules.Transport.HlsLive,
+            TwitchStreamRules.TransportForPlan(new MusicPlaybackPlan("u", MusicContainer.TsPlaylist, MusicOrigin.Live)));
+        Assert.Equal(TwitchStreamRules.Transport.HlsVod,
+            TwitchStreamRules.TransportForPlan(new MusicPlaybackPlan("u", MusicContainer.FMp4Playlist, MusicOrigin.Twitch)));
+        Assert.Equal(TwitchStreamRules.Transport.Direct,
+            TwitchStreamRules.TransportForPlan(new MusicPlaybackPlan("u", MusicContainer.DirectM4a, MusicOrigin.YouTube)));
+        Assert.Equal(TwitchStreamRules.Transport.Direct,
+            TwitchStreamRules.TransportForPlan(new MusicPlaybackPlan("u", MusicContainer.DirectMp4, MusicOrigin.Twitch)));
+        Assert.Equal(TwitchStreamRules.Transport.DirectTs,
+            TwitchStreamRules.TransportForPlan(new MusicPlaybackPlan("u", MusicContainer.DirectTs, MusicOrigin.Local)));
+    }
 }

@@ -268,8 +268,8 @@ internal sealed class TwitchPcmStream : Stream
     private const int MaxStalledReloads = 8;
 
     private readonly HttpClient _http;
-    private readonly TwitchTarget _target;
-    private readonly TwitchResolved _resolved;
+    private readonly MusicPlaybackPlan _plan;
+    private readonly string _url;
     private readonly ITwitchAudioDecoder _decoder;
     private readonly TwitchTempFiles _temp;
     private readonly Action<string>? _log;
@@ -281,6 +281,32 @@ internal sealed class TwitchPcmStream : Stream
 
     private bool _disposed;
 
+    /// <summary>Run the pipeline over a source-neutral <see cref="MusicPlaybackPlan"/>: the
+    /// transport is <see cref="TwitchStreamRules.TransportForPlan"/> and the media URL is the
+    /// plan's URL (a YouTube m4a, a Twitch clip/VOD/HLS, or a local file path — the plan shape
+    /// is all the pipeline needs).</summary>
+    public TwitchPcmStream(
+        HttpClient http,
+        MusicPlaybackPlan plan,
+        ITwitchAudioDecoder decoder,
+        TwitchTempFiles temp,
+        Action<string>? log,
+        CancellationToken ct)
+    {
+        _http = http;
+        _plan = plan;
+        _url = plan.Url ?? string.Empty;
+        _decoder = decoder;
+        _temp = temp;
+        _log = log;
+        _ct = ct;
+        _transport = TwitchStreamRules.TransportForPlan(plan);
+        _pump = Task.Run(() => PumpAsync(ct), CancellationToken.None);
+    }
+
+    /// <summary>The Twitch entry point (unchanged behaviour): the same plan is built from the
+    /// target + resolved facts via <see cref="MusicPlans.FromTwitch"/> and the plan ctor runs.
+    /// Null plan (an unusable resolved record) becomes an empty direct plan.</summary>
     public TwitchPcmStream(
         HttpClient http,
         TwitchTarget target,
@@ -289,16 +315,12 @@ internal sealed class TwitchPcmStream : Stream
         TwitchTempFiles temp,
         Action<string>? log,
         CancellationToken ct)
+        : this(http,
+            MusicPlans.FromTwitch(target, resolved)
+                ?? new MusicPlaybackPlan(resolved.Url ?? string.Empty, MusicContainer.DirectMp4,
+                    target.Kind == TwitchTarget.LinkKind.Live ? MusicOrigin.Live : MusicOrigin.Twitch),
+            decoder, temp, log, ct)
     {
-        _http = http;
-        _target = target;
-        _resolved = resolved;
-        _decoder = decoder;
-        _temp = temp;
-        _log = log;
-        _ct = ct;
-        _transport = TwitchStreamRules.TransportFor(target, resolved);
-        _pump = Task.Run(() => PumpAsync(ct), CancellationToken.None);
     }
 
     /// <summary>The transport the pipeline chose (for the service's log line).</summary>
@@ -353,6 +375,9 @@ internal sealed class TwitchPcmStream : Stream
                 case TwitchStreamRules.Transport.HlsLive:
                     await PumpHlsLiveAsync(ct).ConfigureAwait(false);
                     break;
+                case TwitchStreamRules.Transport.DirectTs:
+                    await PumpDirectTsAsync(ct).ConfigureAwait(false);
+                    break;
                 default:
                     await PumpDirectAsync(ct).ConfigureAwait(false);
                     break;
@@ -382,9 +407,39 @@ internal sealed class TwitchPcmStream : Stream
 
     private async Task PumpDirectAsync(CancellationToken ct)
     {
-        // A clip: the resolved url is the direct mp4; download it whole (bounded), decode.
-        var path = await DownloadToTempAsync(new Uri(_resolved.Url), "clip", ".mp4", SegmentCapBytes, ct).ConfigureAwait(false);
+        // A direct file: a Twitch clip (mp4), a YouTube itag 140 (m4a), or a local file. Download
+        // it whole (bounded), decode. The extension follows the plan's container so the temp
+        // file carries the right suffix for the Media Foundation reader.
+        var (prefix, ext) = _plan.Container == MusicContainer.DirectM4a ? ("audio", ".m4a") : ("clip", ".mp4");
+        var path = await DownloadToTempAsync(new Uri(_url), prefix, ext, SegmentCapBytes, ct).ConfigureAwait(false);
         await DecodeFileToPcmAsync(path, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>A direct MPEG-TS file (a local .ts): demux the whole file to ADTS AAC and decode
+    /// it from a temp .aac. Bounded by the same segment cap as a direct clip.</summary>
+    private async Task PumpDirectTsAsync(CancellationToken ct)
+    {
+        var rawPath = await DownloadToTempAsync(new Uri(_url), "ts", ".ts", SegmentCapBytes, ct).ConfigureAwait(false);
+        var data = await File.ReadAllBytesAsync(rawPath, ct).ConfigureAwait(false);
+        DeleteFile(rawPath);
+        var demuxer = new TwitchTs.Demuxer();
+        demuxer.Demux(data.AsSpan());
+        if (demuxer.HasUnsupportedAudio)
+            throw new TwitchStreamException(TwitchError.DecodeUnsupported, "ts file uses an unsupported audio codec");
+        var audio = demuxer.Output;
+        if (audio.Length == 0)
+            throw new TwitchStreamException(TwitchError.DecodeUnsupported, "ts file has no audio");
+        var aacPath = _temp.NewPath("ts", ".aac");
+        Track(aacPath);
+        try
+        {
+            await File.WriteAllBytesAsync(aacPath, audio, ct).ConfigureAwait(false);
+            await DecodeFileToPcmAsync(aacPath, ct, ownFile: false).ConfigureAwait(false);
+        }
+        finally
+        {
+            DeleteFile(aacPath);
+        }
     }
 
     private async Task PumpMp3Async(CancellationToken ct)
@@ -392,7 +447,7 @@ internal sealed class TwitchPcmStream : Stream
         // A bare MP3 stream: the radio's NLayer reader decodes it incrementally into float PCM.
         // The radio's reader is fixed at 44.1 kHz; Twitch's format here is whatever the server
         // serves — in practice no Twitch audio_only resolves to mp3, this path is defensive.
-        var lease = await RadioStreamLease.OpenAsync(_http, _resolved.Url, ct).ConfigureAwait(false);
+        var lease = await RadioStreamLease.OpenAsync(_http, _url, ct).ConfigureAwait(false);
         try
         {
             using var pcm = new Mp3PcmStream(lease, _log);
@@ -412,7 +467,7 @@ internal sealed class TwitchPcmStream : Stream
 
     private async Task PumpHlsVodAsync(CancellationToken ct)
     {
-        var playlistUri = new Uri(_resolved.Url);
+        var playlistUri = new Uri(_url);
         var (mediaUri, media) = await LoadMediaPlaylistAsync(playlistUri, ct).ConfigureAwait(false);
         if (media.Segments.Count == 0)
             throw new TwitchStreamException(TwitchError.DecodeUnsupported, "VOD playlist has no segments");
@@ -450,7 +505,7 @@ internal sealed class TwitchPcmStream : Stream
 
     private async Task PumpHlsLiveAsync(CancellationToken ct)
     {
-        var mediaUri = new Uri(_resolved.Url);
+        var mediaUri = new Uri(_url);
         TwitchHlsMediaPlaylist? media = null;
         long lastQueued = -1;
         var stalledReloads = 0;
