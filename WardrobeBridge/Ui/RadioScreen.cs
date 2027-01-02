@@ -6,7 +6,7 @@ using WardrobeBridge.Security;
 namespace WardrobeBridge.Ui;
 
 /// <summary>
-/// The TV tablet's Radio app: plays the desktop app's Pyre Radio station in game and shows its
+/// The TV tablet's Overture app: plays the desktop app's Pyre Radio station in game and shows its
 /// now-playing line. A pure view over <see cref="RadioService"/> — the service owns the network,
 /// decode and playback threads; this class only draws and forwards clicks. Styled with the
 /// tablet's palette (TabletChrome) like every other app.
@@ -59,7 +59,7 @@ internal sealed class RadioScreen
             : _playFillT + (playT - _playFillT) * MathF.Min(1f, ImGui.GetIO().DeltaTime / 0.18f);
 
         // ---- State line --------------------------------------------------------------------
-        // No in-screen "Radio" title (status-bar relocation): the status bar's centre pill
+        // No in-screen "Overture" title (status-bar relocation): the status bar's centre pill
         // already names the app ("radio"), so the state line now starts the card.
         var state = _radio.State;
         dl.AddText(new Vector2(x, y), Col(MutedColor()), RadioStateMachine.StateLine(state));

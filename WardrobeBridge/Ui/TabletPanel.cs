@@ -1748,9 +1748,9 @@ public sealed class TabletPanel : IUiPanel
         // re-appends the tile at its configured cell (SetMessagingEnabled clears the cached list).
         if (MessagingGate.ShouldShowTile(MessagingGate.AppId, _config.MessagingEnabled))
             _apps.Add(Tile(MessagingGate.AppId, "Messages", "M", AppTheme.Wardrobe.Accent, 0, 1));
-        // Same pattern for the Radio tile (Settings "Radio" switch, opt-out).
+        // Same pattern for the Overture tile (Settings "Radio" switch, opt-out).
         if (RadioGate.ShouldShowTile(RadioGate.AppId, _config.RadioEnabled) && _radio is not null)
-            _apps.Add(Tile(RadioGate.AppId, "Radio", "R", AppTheme.AetherLens.Accent, 1, 1));
+            _apps.Add(Tile(RadioGate.AppId, "Overture", "R", AppTheme.AetherLens.Accent, 1, 1));
 
         if (migrated)
             _config.Save(Plugin.PluginInterface);
@@ -1819,7 +1819,7 @@ public sealed class TabletPanel : IUiPanel
         ApplyRadioGate();
     }
 
-    /// <summary>Enforces the Radio switch on the shell: the Radio screen must not stay open
+    /// <summary>Enforces the Radio switch on the shell: the Overture screen must not stay open
     /// while the feature is disabled, and an active stream stops with the feature.</summary>
     private void ApplyRadioGate()
     {
@@ -1833,14 +1833,14 @@ public sealed class TabletPanel : IUiPanel
         }
     }
 
-    /// <summary>The Radio app window's content: the styled player card (state, now-playing,
+    /// <summary>The Overture app window's content: the styled player card (state, now-playing,
     /// play/pause, volume). The service owns everything behind it.</summary>
     private void DrawRadio(Vector2 contentPos, Vector2 contentSize, float scale)
     {
         if (_radio is null)
         {
             var dl = ImGui.GetWindowDrawList();
-            dl.AddText(contentPos, TabletChrome.GuiColor(TabletChrome.Muted), "Radio is unavailable in this build.");
+            dl.AddText(contentPos, TabletChrome.GuiColor(TabletChrome.Muted), "Overture is unavailable in this build.");
             return;
         }
         _radioScreen ??= new RadioScreen(_radio);
@@ -2201,8 +2201,8 @@ public sealed class TabletPanel : IUiPanel
         y += popCardH + 26f * scale;
 
         // --- Section: Radio (own card in Features, mirroring the Messaging row) ---
-        // The master switch for the Radio feature: off hides the Radio tile, closes an open
-        // Radio screen and stops an active stream (see SetRadioEnabled/ApplyRadioGate).
+        // The master switch for the Radio feature: off hides the Overture tile, closes an open
+        // Overture screen and stops an active stream (see SetRadioEnabled/ApplyRadioGate).
         var radRowH = 56f * scale;
         var radCardH = radRowH + 8f * scale;
         dl.AddRectFilled(new Vector2(x, y), new Vector2(x + w, y + radCardH), TabletChrome.GuiColor(TabletChrome.Surface), 16f * scale);
@@ -2210,10 +2210,10 @@ public sealed class TabletPanel : IUiPanel
         var radHit = ImGui.InvisibleButton("##settings-radio", new Vector2(w - 16f * scale, radRowH));
         if (ImGui.IsItemHovered())
             dl.AddRectFilled(new Vector2(x + 8f * scale, y + 4f * scale), new Vector2(x + w - 8f * scale, y + 4f * scale + radRowH), TabletChrome.GuiColor(TabletChrome.RowHover), 12f * scale);
-        dl.AddText(new Vector2(x + 24f * scale, y + 4f * scale + 10f * scale), TabletChrome.GuiColor(TabletChrome.Text), "Radio");
+        dl.AddText(new Vector2(x + 24f * scale, y + 4f * scale + 10f * scale), TabletChrome.GuiColor(TabletChrome.Text), "Overture");
         var radSub = _config.RadioEnabled
-            ? "On — Radio app plays Pyre Radio in game"
-            : "Off — Radio app hidden, no playback";
+            ? "On — Overture app plays Pyre Radio in game"
+            : "Off — Overture app hidden, no playback";
         var radSubMaxW = w - 24f * scale - 44f * scale;
         while (radSub.Length > 4 && ImGui.CalcTextSize(radSub).X > radSubMaxW)
             radSub = radSub[..^4] + "...";
