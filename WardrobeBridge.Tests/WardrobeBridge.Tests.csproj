@@ -196,6 +196,8 @@
     <Compile Include="../WardrobeBridge/Security/TwitchPrintParse.cs" Link="TwitchPrintParse.cs" />
     <Compile Include="../WardrobeBridge/Security/TwitchStreamSniff.cs" Link="TwitchStreamSniff.cs" />
     <Compile Include="../WardrobeBridge/Security/TwitchHls.cs" Link="TwitchHls.cs" />
+    <!-- Twitch decode pipeline pure rules: MPEG-TS demuxer, ADTS splitter, bounded buffer maths. -->
+    <Compile Include="../WardrobeBridge/Security/TwitchStreamRules.cs" Link="TwitchStreamRules.cs" />
     <!-- Twitch (test) row pure rules: resolve/play button labels+gating, state word, facts line. Pure. -->
     <Compile Include="../WardrobeBridge/Security/TwitchTestRow.cs" Link="TwitchTestRow.cs" />
   </ItemGroup>
