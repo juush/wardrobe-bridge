@@ -519,3 +519,161 @@ public class BlobStoreTests
         Assert.Empty(BlobStore.GcReclaimable(new[] { H1, H2 }, new[] { H1, H2 }));
     }
 }
+
+public class SyncStoreRecordTests
+{
+    private static string TmpDir()
+    {
+        var d = Path.Combine(Path.GetTempPath(), "wb-syncrecord-" + Guid.NewGuid().ToString("n"));
+        Directory.CreateDirectory(d);
+        return d;
+    }
+
+    private static TransferManifest SampleManifest(string h1, string h2) => new()
+    {
+        Mods =
+        {
+            new TransferManifest.ModEntry
+            {
+                Name = "Test Mod", Author = "Someone", Version = "1.0",
+                Files =
+                {
+                    new TransferManifest.FileEntry { Hash = h1, Size = 3, GamePath = "chara/equipment/e0001/model/a.mdl" },
+                    new TransferManifest.FileEntry { Hash = h2, Size = 0, GamePath = "chara/equipment/e0001/texture/b.tex" },
+                },
+            },
+        },
+    };
+
+    [Fact]
+    public void Blob_store_is_idempotent_and_verifies_digest()
+    {
+        var dir = TmpDir();
+        try
+        {
+            var bytes = System.Text.Encoding.ASCII.GetBytes("abc");
+            var h = FileDigest.Sha256Hex(bytes);
+            var n = new SyncStore(dir);
+            Assert.Equal(SyncStore.BlobPut.Ok, n.PutBlob(bytes));
+            Assert.True(File.Exists(BlobStore.BlobPath(dir, h)!));
+            Assert.Equal(SyncStore.BlobPut.Ok, n.PutBlob(bytes)); // idempotent
+            // A body that does not hash to its declared key is refused (no file written).
+            var bad = new byte[] { 1, 2, 3 };
+            Assert.Equal(SyncStore.BlobPut.HashMismatch, n.PutBlob(bad, FileDigest.Sha256Hex(new byte[] { 9 })));
+            Assert.False(File.Exists(BlobStore.BlobPath(dir, FileDigest.Sha256Hex(bad))));
+            Assert.Equal(SyncStore.BlobPut.Empty, n.PutBlob(Array.Empty<byte>(), FileDigest.Sha256Hex(new byte[0]), declaredSize: 5));
+        }
+        finally { try { Directory.Delete(dir, true); } catch { } }
+    }
+
+    [Fact]
+    public void Cache_bytes_and_have_set()
+    {
+        var dir = TmpDir();
+        try
+        {
+            var n = new SyncStore(dir);
+            var a = System.Text.Encoding.ASCII.GetBytes("abc");
+            var b = new byte[50];
+            n.PutBlob(a);
+            n.PutBlob(b);
+            Assert.Equal(53, n.CacheBytes());
+            var have = n.HaveHashes();
+            Assert.Contains(FileDigest.Sha256Hex(a), have);
+            Assert.Contains(FileDigest.Sha256Hex(b), have);
+            Assert.Equal(2, n.HaveHashes().Count);
+        }
+        finally { try { Directory.Delete(dir, true); } catch { } }
+    }
+
+    [Fact]
+    public void Assemble_builds_collision_safe_plan_and_refcounts_gc()
+    {
+        var dir = TmpDir();
+        try
+        {
+            var n = new SyncStore(dir);
+            var a = System.Text.Encoding.ASCII.GetBytes("abc");
+            var b = new byte[20];
+            var h1 = FileDigest.Sha256Hex(a);
+            var h2 = FileDigest.Sha256Hex(b);
+            var manifest = SampleManifest(h1, h2);
+            // Missing blob -> Assemble refuses (fail closed).
+            Assert.Null(n.Assemble(manifest, new[] { "Test Mod" }));
+            n.PutBlob(a);
+            n.PutBlob(b);
+            var plan = n.Assemble(manifest, new[] { "Test Mod" });
+            Assert.NotNull(plan);
+            Assert.Equal("Test Mod (sync)", plan!.FolderName);
+            Assert.Equal(2, plan.Files.Count);
+            Assert.Equal(plan.Files[0].BlobPath, Path.Combine(dir, "sync", "store", h1));
+            // A second assembly collides with the existing name -> numbered variant.
+            var plan2 = n.Assemble(manifest, new[] { "Test Mod", "Test Mod (sync)" });
+            Assert.Equal("Test Mod (sync) 2", plan2!.FolderName);
+            // Both plans reference the same blobs -> nothing reclaimable once registered.
+            n.RegisterMod(plan.FolderName, "Test Mod", "", "", plan.BlobHashes);
+            Assert.Empty(n.GcPlan().Reclaimable);
+            Assert.Contains(h1, n.OnDiskHashes());
+            Assert.Equal(new[] { h1, h2 }.OrderBy(x => x), n.OnDiskHashes().OrderBy(x => x));
+        }
+        finally { try { Directory.Delete(dir, true); } catch { } }
+    }
+
+    [Fact]
+    public void Gc_plan_keeps_referenced_blobs_and_sweep_removes_only_reclaimable()
+    {
+        var dir = TmpDir();
+        try
+        {
+            var n = new SyncStore(dir);
+            var a = System.Text.Encoding.ASCII.GetBytes("abc");
+            var b = new byte[20];
+            var h1 = FileDigest.Sha256Hex(a);
+            var h2 = FileDigest.Sha256Hex(b);
+            n.PutBlob(a);
+            n.PutBlob(b);
+            var plan = n.GcPlan(new[] { h1 });
+            Assert.Equal(new[] { h2 }, plan.Reclaimable);
+            Assert.Equal(20, plan.ReclaimableBytes);
+            // Sweep is user-triggered: a second call reports nothing left.
+            Assert.Equal(20, n.SweepGc(new[] { h1 }));
+            Assert.Equal(new[] { h1 }, n.OnDiskHashes());
+            Assert.Equal(0, n.SweepGc(new[] { h1 }));
+        }
+        finally { try { Directory.Delete(dir, true); } catch { } }
+    }
+
+    [Fact]
+    public void Synthetic_mod_files_are_meta_only_with_filereswap_redirects()
+    {
+        var dir = TmpDir();
+        try
+        {
+            var n = new SyncStore(dir);
+            var a = System.Text.Encoding.ASCII.GetBytes("abc");
+            var b = new byte[20];
+            var h1 = FileDigest.Sha256Hex(a);
+            var h2 = FileDigest.Sha256Hex(b);
+            n.PutBlob(a);
+            n.PutBlob(b);
+            var manifest = SampleManifest(h1, h2);
+            var plan = n.Assemble(manifest, Array.Empty<string>())!;
+            var staging = n.WriteSyntheticMod(plan, "peer@world");
+            Assert.Equal(plan.StagingDir, staging);
+            var meta = File.ReadAllText(Path.Combine(staging, "meta.json"));
+            Assert.Contains("Test Mod", meta);
+            var def = File.ReadAllText(Path.Combine(staging, "default_mod.json"));
+            Assert.Contains("chara/equipment/e0001/model/a.mdl", def);
+            Assert.Equal(new[] { "default.json", "default_mod.json", "meta.json" },
+                Directory.GetFiles(staging).Select(Path.GetFileName).OrderBy(x => x, StringComparer.Ordinal).ToArray());
+            n.RegisterMod(plan.FolderName, "Test Mod", "Someone", "1.0", plan.BlobHashes);
+            Assert.Equal(2, n.ReferencedHashes().Count);
+            Assert.Single(n.TrackedMods());
+            n.UnregisterMod(plan.FolderName);
+            Assert.Empty(n.ReferencedHashes());
+            Assert.Equal(new[] { h1, h2 }.OrderBy(x => x), n.GcPlan().Reclaimable.OrderBy(x => x));
+        }
+        finally { try { Directory.Delete(dir, true); } catch { } }
+    }
+
+}

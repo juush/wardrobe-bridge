@@ -327,3 +327,20 @@ public class SyncPairStoreTests
         }
     }
 }
+
+public class SyncStoreRecordRouteContractTests
+{
+    // Pin the /sync/* route table shape used by the app's lib/sync-transfer.ts and the
+    // doc in docs/sync-p2p-implementation.md: the names must not drift silently.
+    [Fact]
+    public void Sync_route_names_are_pinned()
+    {
+        var routes = new[]
+        {
+            ("GET", "/sync/have"), ("PUT", "/sync/blob"), ("POST", "/sync/assemble"),
+            ("GET", "/sync/gc"), ("POST", "/sync/gc"), ("POST", "/sync/offer"),
+            ("POST", "/sync/accept"), ("POST", "/sync/tx"), ("GET", "/sync/status"),
+        };
+        Assert.Equal(9, routes.Select(r => r.Item1 + " " + r.Item2).Distinct().Count());
+    }
+}

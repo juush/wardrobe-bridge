@@ -1,0 +1,405 @@
+using System.Text;
+using System.Text.Json;
+
+namespace WardrobeBridge.Security;
+
+/// <summary>
+/// Plugin-side storage for received P2P mod-sync payloads (the Mare-style part):
+///
+///   * content-addressed blob cache at &lt;plugin config&gt;/sync/store/&lt;sha256&gt; — every file
+///     body is stored ONCE as its raw bytes (no compression: no zstd dependency exists in-tree,
+///     and game textures barely compress anyway);
+///   * received mods become SYNTHETIC Penumbra mods: a tiny folder under Penumbra's mod root
+///     holding only meta.json + an empty default_mod.json, with every file expressed as a
+///     Penumbra FILE REDIRECTION (option FileSwaps: game path → blob path on disk) — the
+///     blob stays in the cache and is shared between every mod that references it;
+///   * refcount GC: a blob referenced by any synthetic mod (tracked in sync/mod_refs.json —
+///     synthetic mod folders carry NO game files, so scanning them is not possible) stays;
+///     unreferenced blobs are swept ONLY on an explicit user-triggered cleanup
+///     (<see cref="GcPlan"/> reports first; <see cref="SweepGc"/> deletes).
+///
+/// Pure BCL: no Dalamud, no ImGui — xUnit drives it directly against temp directories. The
+/// HTTP layer (HttpBridge /sync/* routes) calls into it and performs the Penumbra.AddMod
+/// IPC for assembled planes.
+/// </summary>
+public sealed class SyncStore
+{
+    /// <summary>Sync scratch dir under the plugin config folder (store/, mods/ = synthetic mod
+    /// staging folders, mod_refs.json = blob refcounts, gc.json = last GC report).</summary>
+    public const string DirName = "sync";
+    public const string RefsFileName = "mod_refs.json";
+    public const string GcFileName = "gc.json";
+
+    /// <summary>Suffix appended to a transferred mod's name for its synthetic Penumbra folder.</summary>
+    public const string SyntheticSuffix = " (sync)";
+
+    /// <summary>Outcome of a blob PUT.</summary>
+    public enum BlobPut
+    {
+        Ok,
+        Empty,
+        HashMismatch,
+        TooBig,
+        IoError,
+    }
+
+    private sealed class RefsDoc
+    {
+        public int Version { get; set; } = 1;
+        public List<RefRow> Mods { get; set; } = new();
+    }
+
+    private sealed class RefRow
+    {
+        public string Folder { get; set; } = "";
+        public string Name { get; set; } = "";
+        public string Author { get; set; } = "";
+        public string Version { get; set; } = "";
+        /// <summary>Distinct blob hashes this synthetic mod references.</summary>
+        public List<string> Blobs { get; set; } = new();
+    }
+
+    public sealed record GcReport(List<string> Reclaimable, long ReclaimableBytes);
+
+    private readonly string? _configDir;
+    private readonly object _gate = new();
+    private readonly Dictionary<string, RefRow> _refs = new(StringComparer.OrdinalIgnoreCase);
+
+    public SyncStore(string? configDir)
+    {
+        _configDir = configDir;
+        LoadRefs();
+    }
+
+    /// <summary>Whether the store is usable (a config dir was supplied).</summary>
+    public bool Available => !string.IsNullOrWhiteSpace(_configDir);
+
+    private string ConfigDir => _configDir!;
+    private string StoreDir => Path.Combine(ConfigDir, DirName, BlobStore.DirName);
+    private string ModsDir => Path.Combine(ConfigDir, DirName, "mods");
+    private string RefsPath => Path.Combine(ConfigDir, DirName, RefsFileName);
+
+    private void LoadRefs()
+    {
+        try
+        {
+            if (!File.Exists(RefsPath))
+                return;
+            var doc = JsonSerializer.Deserialize<RefsDoc>(File.ReadAllText(RefsPath), Json);
+            if (doc?.Mods is null) return;
+            foreach (var r in doc.Mods)
+            {
+                if (string.IsNullOrWhiteSpace(r.Folder)) continue;
+                _refs[r.Folder] = new RefRow
+                {
+                    Folder = r.Folder, Name = r.Name ?? "", Author = r.Author ?? "", Version = r.Version ?? "",
+                    Blobs = (r.Blobs ?? new List<string>()).Where(FileDigest.IsValidHash).Distinct().ToList(),
+                };
+            }
+        }
+        catch
+        {
+            // Corrupt refs file: start empty (blobs become reclaimable on the next GC).
+        }
+    }
+
+    private void SaveRefsLocked()
+    {
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(ConfigDir, DirName));
+            var doc = new RefsDoc { Mods = _refs.Values.ToList() };
+            var tmp = RefsPath + ".tmp";
+            File.WriteAllText(tmp, JsonSerializer.Serialize(doc, Json));
+            File.Move(tmp, RefsPath, overwrite: true);
+        }
+        catch
+        {
+            // Best-effort persistence; in-memory rows stay authoritative for this session.
+        }
+    }
+
+    private static readonly JsonSerializerOptions Json = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        PropertyNameCaseInsensitive = true,
+        WriteIndented = false,
+    };
+
+    /// <summary>Store a blob body idempotently. Verifies the digest equals the declared hash
+    /// (when given) and the declared size, and enforces the store cap. Returns Ok when already
+    /// present or newly written. Body bytes are written temp-then-move so a reader never sees
+    /// a partial blob.</summary>
+    public BlobPut PutBlob(byte[] body, string? declaredHash = null, long? declaredSize = null)
+    {
+        if (!Available) return BlobPut.IoError;
+        if (body is null || body.Length == 0) return BlobPut.Empty;
+        if (body.LongLength > TransferManifest.MaxFileBytes) return BlobPut.TooBig;
+        if (declaredSize is { } ds && ds != body.LongLength) return BlobPut.HashMismatch;
+        var actual = FileDigest.Sha256Hex(body);
+        if (declaredHash is not null && !string.Equals(declaredHash, actual, StringComparison.Ordinal))
+            return BlobPut.HashMismatch;
+        var path = BlobStore.BlobPath(ConfigDir, actual);
+        if (path is null) return BlobPut.HashMismatch;
+        try
+        {
+            lock (_gate)
+            {
+                if (File.Exists(path))
+                    return BlobPut.Ok; // content-addressed: same bytes, nothing to do
+                Directory.CreateDirectory(StoreDir);
+                var tmp = path + ".tmp";
+                File.WriteAllBytes(tmp, body);
+                File.Move(tmp, path, overwrite: true);
+                return BlobPut.Ok;
+            }
+        }
+        catch
+        {
+            return BlobPut.IoError;
+        }
+    }
+
+    /// <summary>Read a cached blob's bytes, or null when absent/invalid hash.</summary>
+    public byte[]? ReadBlob(string hash)
+    {
+        var path = BlobStore.BlobPath(_configDir, hash);
+        if (path is null || !File.Exists(path)) return null;
+        try { return File.ReadAllBytes(path); } catch { return null; }
+    }
+
+    /// <summary>Hashes currently on disk in the blob store.</summary>
+    public List<string> OnDiskHashes()
+    {
+        if (!Available) return new List<string>();
+        try
+        {
+            if (!Directory.Exists(StoreDir)) return new List<string>();
+            return Directory.GetFiles(StoreDir)
+                .Select(Path.GetFileName)
+                .Where(FileDigest.IsValidHash)
+                .Select(n => n!)
+                .OrderBy(n => n, StringComparer.Ordinal)
+                .ToList();
+        }
+        catch
+        {
+            return new List<string>();
+        }
+    }
+
+    /// <summary>Total bytes of the blob store on disk.</summary>
+    public long CacheBytes()
+    {
+        if (!Available) return 0;
+        long total = 0;
+        foreach (var h in OnDiskHashes())
+        {
+            var p = BlobStore.BlobPath(ConfigDir, h);
+            if (p is null) continue;
+            try { total += new FileInfo(p).Length; } catch { }
+        }
+        return total;
+    }
+
+    /// <summary>The receiver's have-set: all blob hashes currently cached.</summary>
+    public List<string> HaveHashes() => OnDiskHashes();
+
+    /// <summary>Whether a transfer of this manifest fits under the storage cap (only missing
+    /// blobs count toward the cap).</summary>
+    public bool FitsCap(TransferManifest manifest, long capBytes, out long missingBytes)
+    {
+        var have = new HashSet<string>(HaveHashes(), StringComparer.Ordinal);
+        missingBytes = BlobStore.MissingBytes(manifest, have);
+        return BlobStore.WithinCap(CacheBytes(), missingBytes, capBytes);
+    }
+
+    /// <summary>Hash set referenced by all tracked synthetic mods (refcount >= 1).</summary>
+    public HashSet<string> ReferencedHashes()
+    {
+        lock (_gate)
+        {
+            var set = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var r in _refs.Values)
+                foreach (var h in r.Blobs)
+                    set.Add(h);
+            return set;
+        }
+    }
+
+    /// <summary>Pick a collision-safe synthetic folder name for a mod: "Name (sync)", then
+    /// "Name (sync 2)", "Name (sync 3)", … avoiding existing refs and existing folders under
+    /// <paramref name="existingFolders"/> (Penumbra's ModList keys).</summary>
+    public string UniqueFolderName(string modName, IEnumerable<string> existingFolders)
+    {
+        lock (_gate)
+        {
+            var taken = new HashSet<string>(existingFolders, StringComparer.OrdinalIgnoreCase);
+            foreach (var f in _refs.Keys) taken.Add(f);
+            var baseName = (modName ?? "").Trim() + SyntheticSuffix;
+            var candidate = baseName;
+            var n = 2;
+            while (taken.Contains(candidate) || Directory.Exists(Path.Combine(ModsDir, candidate)))
+            {
+                candidate = $"{baseName} {n}";
+                n++;
+            }
+            return candidate;
+        }
+    }
+
+    /// <summary>Plan an assembly: the synthetic folder name for each manifest mod + the
+    /// per-file blob paths. Null (fail closed) when any blob in the manifest is not cached.
+    /// Caller performs the folder write + Penumbra.AddMod for each plane.</summary>
+    public sealed record AssemblePlan(string FolderName, string StagingDir, List<AssembledFile> Files,
+        string Name, string Author, string Version, List<string> BlobHashes);
+    public sealed record AssembledFile(string GamePath, string BlobPath, string Hash);
+
+    public AssemblePlan? Assemble(TransferManifest manifest, IEnumerable<string> existingFolders, string? nameOverride = null)
+    {
+        if (!Available) return null;
+        var mod = manifest.Mods is { Count: > 0 } ? manifest.Mods[0] : null;
+        if (mod is null) return null;
+        foreach (var f in mod.Files)
+        {
+            var p = BlobStore.BlobPath(ConfigDir, f.Hash);
+            if (p is null || !File.Exists(p)) return null;
+        }
+        var folder = UniqueFolderName(nameOverride ?? mod.Name, existingFolders);
+        var files = mod.Files.Select(f => new AssembledFile(f.GamePath, BlobStore.BlobPath(ConfigDir, f.Hash)!, f.Hash)).ToList();
+        var staging = Path.Combine(ModsDir, folder);
+        return new AssemblePlan(folder, staging, files, nameOverride ?? mod.Name, mod.Author, mod.Version,
+            mod.Files.Select(f => f.Hash).Distinct(StringComparer.Ordinal).ToList());
+    }
+
+    /// <summary>Record a tracked synthetic mod (after its folder is placed + added to
+    /// Penumbra) so its blobs are refcounted against GC. Replaces any row with the same folder.</summary>
+    public void RegisterMod(string folder, string name, string author, string version, IEnumerable<string> blobs)
+    {
+        lock (_gate)
+        {
+            _refs[folder] = new RefRow
+            {
+                Folder = folder, Name = name ?? "", Author = author ?? "", Version = version ?? "",
+                Blobs = blobs.Where(FileDigest.IsValidHash).Distinct(StringComparer.Ordinal).ToList(),
+            };
+            SaveRefsLocked();
+        }
+    }
+
+    /// <summary>Recorded synthetic mods (folder + blobs) — for the app UI cleanup view later.</summary>
+    public IReadOnlyList<(string Folder, string Name, IReadOnlyList<string> Blobs)> TrackedMods()
+    {
+        lock (_gate)
+            return _refs.Values.Select(r => (r.Folder, r.Name, (IReadOnlyList<string>)r.Blobs)).ToList();
+    }
+
+    /// <summary>GC plan: every on-disk blob not referenced by any tracked synthetic mod,
+    /// plus the bytes reclaiming them would free. The endpoint returns this BEFORE sweeping
+    /// (user decides); <see cref="SweepGc"/> deletes exactly this set.</summary>
+    public GcReport GcPlan(IEnumerable<string>? referenced = null)
+    {
+        var keep = referenced is null ? ReferencedHashes() : new HashSet<string>(referenced, StringComparer.Ordinal);
+        var onDisk = OnDiskHashes();
+        var reclaimable = BlobStore.GcReclaimable(keep, onDisk);
+        long bytes = 0;
+        foreach (var h in reclaimable)
+        {
+            var p = BlobStore.BlobPath(ConfigDir, h);
+            if (p is null) continue;
+            try { bytes += new FileInfo(p).Length; } catch { }
+        }
+        return new GcReport(reclaimable, bytes);
+    }
+
+    /// <summary>User-triggered sweep: delete every reclaimable blob (unreferenced). Returns
+    /// bytes reclaimed. Never called automatically.</summary>
+    public long SweepGc(IEnumerable<string>? referenced = null)
+    {
+        if (!Available) return 0;
+        var plan = GcPlan(referenced);
+        long freed = 0;
+        lock (_gate)
+        {
+            foreach (var h in plan.Reclaimable)
+            {
+                var p = BlobStore.BlobPath(ConfigDir, h);
+                if (p is null || !File.Exists(p)) continue;
+                try
+                {
+                    var len = new FileInfo(p).Length;
+                    File.Delete(p);
+                    freed += len;
+                }
+                catch { /* best effort per blob */ }
+            }
+            try
+            {
+                var report = Path.Combine(ConfigDir, DirName, GcFileName);
+                File.WriteAllText(report, JsonSerializer.Serialize(new { sweptAt = DateTime.UtcNow, reclaimed = plan.Reclaimable.Count, bytes = freed }, Json));
+            }
+            catch { }
+        }
+        return freed;
+    }
+
+    /// <summary>Write a synthetic Penumbra mod folder for an assembled plan: meta.json with
+    /// the mod identity and the outgoing-aware group, default_mod.json with the FileSwaps
+    /// redirects (game path → blob path), and an empty default.json. Returns the staging
+    /// directory (the caller copies it to the Penumbra mod root and calls Penumbra.AddMod).</summary>
+    public string WriteSyntheticMod(AssemblePlan plan, string? sourceId = null)
+    {
+        Directory.CreateDirectory(plan.StagingDir);
+        var meta = SyntheticMeta(plan.Name, plan.Author, plan.Version, plan.FolderName, sourceId);
+        File.WriteAllText(Path.Combine(plan.StagingDir, "meta.json"), meta.ToString(Newtonsoft.Json.Formatting.Indented));
+        var redirects = RedirectManifest(plan.Files);
+        File.WriteAllText(Path.Combine(plan.StagingDir, "default_mod.json"), redirects.ToString(Newtonsoft.Json.Formatting.Indented));
+        File.WriteAllText(Path.Combine(plan.StagingDir, "default.json"), "{}\n");
+        return plan.StagingDir;
+    }
+
+    /// <summary>meta.json object for a synthetic mod (Penumbra ModMeta shape).</summary>
+    public static Newtonsoft.Json.Linq.JObject SyntheticMeta(string name, string author, string version, string folder, string? sourceId)
+    {
+        var meta = new Newtonsoft.Json.Linq.JObject
+        {
+            ["FileVersion"] = 1,
+            ["Name"] = name,
+            ["Author"] = string.IsNullOrWhiteSpace(author) ? "Wardrobe sync" : author,
+            ["Description"] = "Received via Wardrobe peer sync" + (sourceId is null ? "" : $" (from {sourceId})"),
+            ["Version"] = string.IsNullOrWhiteSpace(version) ? "1.0" : version,
+            ["Website"] = "",
+            ["ModTags"] = new Newtonsoft.Json.Linq.JArray("sync"),
+        };
+        return meta;
+    }
+
+    /// <summary>default_mod.json object: FileSwaps mapping game path → blob file path.</summary>
+    public static Newtonsoft.Json.Linq.JObject RedirectManifest(IEnumerable<AssembledFile> files)
+    {
+        var swaps = new Newtonsoft.Json.Linq.JObject();
+        foreach (var f in files)
+            swaps[f.GamePath] = f.BlobPath;
+        return new Newtonsoft.Json.Linq.JObject { ["Files"] = swaps };
+    }
+
+    /// <summary>default_mod.json object from a manifest + explicit blob paths aligned by index.</summary>
+    public static Newtonsoft.Json.Linq.JObject RedirectManifest(TransferManifest manifest, IReadOnlyList<string> blobPaths)
+    {
+        var swaps = new Newtonsoft.Json.Linq.JObject();
+        var mod = manifest.Mods[0];
+        for (var i = 0; i < mod.Files.Count && i < blobPaths.Count; i++)
+            swaps[mod.Files[i].GamePath] = blobPaths[i];
+        return new Newtonsoft.Json.Linq.JObject { ["Files"] = swaps };
+    }
+
+    /// <summary>Remove the tracking row for a synthetic mod folder (unpair cleanup path).</summary>
+    public void UnregisterMod(string folder)
+    {
+        lock (_gate)
+        {
+            if (_refs.Remove(folder))
+                SaveRefsLocked();
+        }
+    }
+}

@@ -19,6 +19,10 @@ public sealed class Configuration : IPluginConfiguration
     /// <summary>Port the local HTTP bridge listens on. Must match Wardrobe Settings.</summary>
     public int Port { get; set; } = 5731;
 
+    /// <summary>Storage cap (bytes) for received P2P mod-sync blobs. Default 2 GB; 0 or less
+    /// falls back to BlobStore.DefaultCapBytes. Checked before accepting transfer offers.</summary>
+    public long SyncStorageCapBytes { get; set; } = 2L * 1024 * 1024 * 1024;
+
     /// <summary>Penumbra collection to toggle mods in. Empty = the game's current collection.</summary>
     public string? Collection { get; set; }
 

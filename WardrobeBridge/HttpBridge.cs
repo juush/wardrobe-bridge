@@ -36,6 +36,8 @@ public sealed class HttpBridge : IDisposable
     /// legacy 1-leg Glamourer apply and no extra capture data).</summary>
     private readonly CustomizePlus? _customize;
     private readonly SimpleHeels? _heels;
+    /// <summary>P2P mod-sync blob cache + synthetic mod ledger (plugin config dir).</summary>
+    private readonly SyncStore _syncStore;
     private readonly TcpListener _listener;
     private readonly CancellationTokenSource _cts = new();
     private readonly string? _token;
@@ -80,6 +82,7 @@ public sealed class HttpBridge : IDisposable
         _itemOptions = itemOptions ?? new ItemOptionService(penumbra, meta, dataManager, log);
         _customize = customize;
         _heels = heels;
+        _syncStore = new SyncStore(pluginInterface.ConfigDirectory.FullName);
         _listener = new TcpListener(IPAddress.Loopback, _config.Port);
         // Per-install API token: persisted in the plugin config folder (and mirrored to
         // <Penumbra config>/wardrobe_token.txt on start / config change so the app can read it).
@@ -168,7 +171,21 @@ public sealed class HttpBridge : IDisposable
         string Method,
         string Path,
         Dictionary<string, string> Headers,
-        string Body);
+        string Body)
+    {
+        /// <summary>Raw request body bytes (X-Wardrobe-Body-B64: base64 JSON-decoded — the
+        /// /sync/blob PUT path; {} when the header is absent or malformed).</summary>
+        public byte[] RawBody
+        {
+            get
+            {
+                if (!Headers.TryGetValue("X-Wardrobe-Body-B64", out var b64) || string.IsNullOrWhiteSpace(b64))
+                    return Array.Empty<byte>();
+                try { return Convert.FromBase64String(b64); }
+                catch { return Array.Empty<byte>(); }
+            }
+        }
+    }
 
     private sealed record HttpResponse(int Status, object Payload, string ContentType = "application/json", string? Location = null);
 
@@ -526,6 +543,19 @@ public sealed class HttpBridge : IDisposable
             LogRing.Info("Logs cleared");
             return new(200, new { lines = LogRing.Snapshot() });
         }
+        // P2P mod-sync storage routes (app data plane hands verified blobs + manifests here).
+        if (req.Method == "GET" && req.Path == "/sync/have")
+            return HandleSyncHave();
+        if (req.Method == "PUT" && req.Path == "/sync/blob")
+            return HandleSyncBlob(req);
+        if (req.Method == "POST" && req.Path == "/sync/assemble")
+            return HandleSyncAssemble(req);
+        if (req.Method == "GET" && req.Path == "/sync/gc")
+            return new(200, new { ok = true, reclaimable = _syncStore.GcPlan().Reclaimable, bytes = _syncStore.GcPlan().ReclaimableBytes });
+        if (req.Method == "POST" && req.Path == "/sync/gc")
+            return HandleSyncGc(req);
+        if (req.Method == "GET" && req.Path == "/sync/status")
+            return new(200, new { ok = true, blobs = _syncStore.OnDiskHashes().Count, bytes = _syncStore.CacheBytes(), cap_bytes = _config.SyncStorageCapBytes > 0 ? _config.SyncStorageCapBytes : BlobStore.DefaultCapBytes, mods = _syncStore.TrackedMods().Count });
 
         return new(404, new { error = "Not found." });
     }
@@ -1208,6 +1238,7 @@ public sealed class HttpBridge : IDisposable
         penumbra_config_dir = _config.PenumbraConfigDir,
         detected_penumbra_config_dir = _folders.DetectedConfigDir,
         auto_detected = string.IsNullOrWhiteSpace(_config.PenumbraConfigDir),
+        sync_storage_cap_bytes = _config.SyncStorageCapBytes > 0 ? _config.SyncStorageCapBytes : BlobStore.DefaultCapBytes,
     };
 
     private HttpResponse HandleSetConfig(HttpRequest req)
@@ -1216,9 +1247,22 @@ public sealed class HttpBridge : IDisposable
         try { json = JObject.Parse(req.Body); }
         catch { return new(400, new { error = "Invalid JSON body." }); }
 
+        // Optional sync storage cap (bytes): checked before accepting transfer offers.
+        var capNode = json["sync_storage_cap_bytes"];
+        if (capNode is not null)
+        {
+            var cap = capNode.Type == JTokenType.Null ? 0 : capNode.Value<long>();
+            if (cap < 0)
+                return new(400, new { error = "sync_storage_cap_bytes must be >= 0." });
+            _config.SyncStorageCapBytes = cap > 0 ? cap : BlobStore.DefaultCapBytes;
+            _config.Save(_pluginInterface);
+            if (json["penumbra_config_dir"] is null)
+                return new(200, ConfigInfo());
+        }
+
         var token = json["penumbra_config_dir"];
         if (token is null)
-            return new(400, new { error = "Expected { \"penumbra_config_dir\": string | null }." });
+            return new(400, new { error = "Expected { \"penumbra_config_dir\": string | null } or { \"sync_storage_cap_bytes\": number }." });
 
         var value = token.Type == JTokenType.Null ? null : token.Value<string>();
         if (!string.IsNullOrWhiteSpace(value) && !Directory.Exists(value.Trim()))
@@ -1599,6 +1643,107 @@ public sealed class HttpBridge : IDisposable
     /// is hashed by relative path + file content; meta.json is ignored because duplicate mods
     /// usually carry different names there. Returns one entry per mod with its duplicate siblings.
     /// </summary>
+    // ---- P2P mod-sync storage routes -----------------------------------------------------
+
+    /// <summary>GET /sync/have → the receiver's cached blob hashes as compact chunks (the
+    /// have-exchange payload: 32-hex prefixes, ≤ 96 KiB per chunk).</summary>
+    private HttpResponse HandleSyncHave()
+    {
+        var chunks = BlobStore.EncodeHaveChunks(_syncStore.HaveHashes());
+        return new(200, new { ok = true, chunks, count = _syncStore.HaveHashes().Count });
+    }
+
+    /// <summary>PUT /sync/blob — body bytes arrive as base64 JSON: {"hash":"&lt;sha256&gt;","size":N,
+    /// "b64":"..."} (POST /sync/blob with the same JSON is accepted too; the body stays under the
+    /// bridge's 1 MiB body cap so blobs are sent as sequential &lt;1 MiB pieces). Idempotent
+    /// content-addressed write; the digest + size are verified before anything hits disk.</summary>
+    private HttpResponse HandleSyncBlob(HttpRequest req)
+    {
+        JObject json;
+        try { json = JObject.Parse(req.Body); }
+        catch { return new(400, new { error = "Invalid JSON body." }); }
+        var hash = json.Value<string>("hash");
+        var b64 = json.Value<string>("b64");
+        var size = json.Value<long?>("size");
+        if (!FileDigest.IsValidHash(hash) || string.IsNullOrEmpty(b64))
+            return new(400, new { error = "Expected { hash: sha256 hex, b64: base64 bytes, size?: number }." });
+        byte[] body;
+        try { body = Convert.FromBase64String(b64!); }
+        catch { return new(400, new { error = "Invalid base64 body." }); }
+        var put = _syncStore.PutBlob(body, hash, size);
+        return put == SyncStore.BlobPut.Ok
+            ? new(200, new { ok = true, hash, size = body.Length })
+            : new(409, new { error = put.ToString() });
+    }
+
+    /// <summary>POST /sync/assemble { manifest: {...}, source?: string, name?: string } —
+    /// builds the synthetic Penumbra mod from cached blobs: writes the meta.json +
+    /// default_mod.json (FileSwaps game path → blob path) folder under the sync staging dir,
+    /// copies it into Penumbra's mod root and AddMod's it (never auto-enabled). Refuses when
+    /// any blob is missing.</summary>
+    private HttpResponse HandleSyncAssemble(HttpRequest req)
+    {
+        JObject json;
+        try { json = JObject.Parse(req.Body); }
+        catch { return new(400, new { error = "Invalid JSON body." }); }
+        var manifest = TransferManifest.FromJson(json["manifest"]?.ToString());
+        if (manifest is null)
+            return new(400, new { error = "Invalid manifest." });
+        var root = _penumbra.ModRoot();
+        if (string.IsNullOrWhiteSpace(root))
+            return new(409, new { error = "Penumbra mod directory not available." });
+        var source = json.Value<string>("source");
+        var nameOverride = json.Value<string>("name");
+        var built = new List<object>();
+        var plan = _syncStore.Assemble(manifest, _penumbra.ModList().Keys, nameOverride);
+        if (plan is null)
+            return new(409, new { error = "A blob in the manifest is not cached." });
+        try
+        {
+            var staging = _syncStore.WriteSyntheticMod(plan, source);
+            var target = Path.Combine(root, plan.FolderName);
+            // Folders are collision-safe (UniqueFolderName); never overwrite an existing one.
+            if (Directory.Exists(target))
+                return new(409, new { error = $"Mod folder '{plan.FolderName}' already exists." });
+            CopyDir(staging, target);
+            var ec = _penumbra.AddMod(plan.FolderName);
+            if (ec != PenumbraApiEc.Success && ec != PenumbraApiEc.NothingChanged)
+            {
+                try { Directory.Delete(target, true); } catch { /* best effort */ }
+                return new(409, new { error = $"Penumbra returned {ec} while adding '{plan.FolderName}'." });
+            }
+            _syncStore.RegisterMod(plan.FolderName, plan.Name, plan.Author, plan.Version, plan.BlobHashes);
+            built.Add(new { folder = plan.FolderName, files = plan.Files.Count });
+            return new(200, new { ok = true, mods = built });
+        }
+        catch (Exception e)
+        {
+            return new(500, new { error = e.Message });
+        }
+    }
+
+    private static void CopyDir(string source, string target)
+    {
+        Directory.CreateDirectory(target);
+        foreach (var file in Directory.GetFiles(source))
+            File.Copy(file, Path.Combine(target, Path.GetFileName(file)), overwrite: false);
+    }
+
+    /// <summary>POST /sync/gc { confirm: true } — the user-triggered cleanup: sweeps every
+    /// blob no synthetic mod references. Without { confirm: true } it only REPORTS (same as
+    /// GET) and never deletes.</summary>
+    private HttpResponse HandleSyncGc(HttpRequest req)
+    {
+        var confirm = false;
+        try { confirm = JObject.Parse(req.Body)["confirm"]?.Value<bool>() == true; }
+        catch { return new(400, new { error = "Invalid JSON body." }); }
+        var plan = _syncStore.GcPlan();
+        if (!confirm)
+            return new(200, new { ok = true, reclaimed = false, reclaimable = plan.Reclaimable, bytes = plan.ReclaimableBytes });
+        var freed = _syncStore.SweepGc();
+        return new(200, new { ok = true, reclaimed = true, reclaimable = plan.Reclaimable, bytes = freed });
+    }
+
     private HttpResponse HandleDuplicates(HttpRequest req)
     {
         lock (_duplicateScanLock)
