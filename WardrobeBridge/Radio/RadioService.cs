@@ -290,7 +290,12 @@ internal sealed class DalamudRadioOutput : IRadioOutput
         var specs = new DalamudAudio.RawAudioSpecification(RadioCore.SampleRate, RadioCore.Channels, DalamudAudio.SampleFormat.Float32);
         var options = new DalamudAudio.AudioPlayOptions
         {
-            Mixer = DalamudAudio.MixerType.Bgm,
+            // SYSTEM BUS (user directive): playback rides the game's System mixer instead of Bgm.
+            // It is no longer governed by the game's Music slider — a user with game music muted
+            // (very common) previously heard NOTHING (the Overture app looked broken); system
+            // sounds stay audible at every sensible config. The game's own OST keeps playing on
+            // the Bgm bus underneath; gating between them is a separate decision.
+            Mixer = DalamudAudio.MixerType.System,
             Volume = volume,
             Loop = null,
             FadeIn = TimeSpan.Zero,
