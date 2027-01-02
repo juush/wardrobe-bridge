@@ -1926,7 +1926,9 @@ internal sealed class MessagesScreen
         }
 
         // Wrap the body to the bubble width (BMP catalog emoji drop their VS16 for drawing).
-        var wrapped = WrapText(EmojiForDisplay(m.Body), bubbleMaxW - pad * 2f);
+        // WordWrap hard-breaks tokens wider than the column (pasted URLs) so the bubble can
+        // never overflow the chat column on an unbreakable line.
+        var wrapped = WordWrap.Wrap(EmojiForDisplay(m.Body), bubbleMaxW - pad * 2f, t => ImGui.CalcTextSize(t).X);
         var lines = wrapped.Split('\n');
         var textW = 0f;
         foreach (var l in lines) textW = MathF.Max(textW, ImGui.CalcTextSize(l).X);
@@ -2525,7 +2527,7 @@ internal sealed class MessagesScreen
         if (IsWholeBodyEmoji(EmojiCatalog.StripVariationSelectors(m.Body).Trim(), out var emojiSize))
             return emojiSize + pad * 1.6f + 6f * scale;
         // Text bubble: same wrap as DrawMessage (emoji-substituted, bubble width minus padding).
-        var wrapped = WrapText(EmojiForDisplay(m.Body), bubbleMaxW - pad * 2f);
+        var wrapped = WordWrap.Wrap(EmojiForDisplay(m.Body), bubbleMaxW - pad * 2f, t => ImGui.CalcTextSize(t).X);
         var lines = wrapped.Split('\n');
         // Marketplace link chips drawn under the bubble (same layout helper as the draw).
         return lines.Length * lineH + pad * 1.6f + ChipsBlockHeight(LinksFor(m, width, bubbleMaxW, scale), bubbleMaxW, scale) + 6f * scale;
@@ -2569,27 +2571,6 @@ internal sealed class MessagesScreen
         foreach (var c in s)
             if (char.IsSurrogate(c)) return true;
         return false;
-    }
-
-    private static string WrapText(string text, float width)
-    {
-        if (width <= 10f) return text;
-        var words = text.Split(' ');
-        var lines = new List<string>();
-        var cur = string.Empty;
-        foreach (var w in words)
-        {
-            var attempt = cur.Length == 0 ? w : cur + " " + w;
-            if (ImGui.CalcTextSize(attempt).X <= width || cur.Length == 0)
-                cur = attempt;
-            else
-            {
-                lines.Add(cur);
-                cur = w;
-            }
-        }
-        if (cur.Length > 0) lines.Add(cur);
-        return string.Join("\n", lines);
     }
 
     /// <summary>
