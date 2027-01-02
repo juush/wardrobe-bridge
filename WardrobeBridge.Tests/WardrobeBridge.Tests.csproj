@@ -144,6 +144,9 @@
     <!-- Outfit document carried alongside a P2P mod transfer (name/design + optional C+/heels
          legs) + received-outfit storage helpers. Pure. -->
     <Compile Include="../WardrobeBridge/Security/TransferOutfit.cs" Link="TransferOutfit.cs" />
+    <!-- Swarm seeding pure rules: request/reply id matching, first-wins, have-set bookkeeping,
+         bounded concurrency, per-peer acceptance gate. Pure. -->
+    <Compile Include="../WardrobeBridge/Security/SwarmRouting.cs" Link="SwarmRouting.cs" />
   </ItemGroup>
 
 </Project>
