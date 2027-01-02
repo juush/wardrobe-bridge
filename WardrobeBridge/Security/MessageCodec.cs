@@ -33,11 +33,15 @@ public static class MessageCodec
     /// corrupt reassembly, so the encoder never emits one.</summary>
     public const int MaxChunkChars = 180;
 
-    /// <summary>Upper bound on chunk count: a message needing more is rejected instead of spamming.</summary>
+    /// <summary>Hard cap: a wire line claiming more chunks than this is never decoded. The
+    /// encoder only ever emits ONE wire line since multi-message chunking was removed; the
+    /// legacy 12-chunk value stays so old chunked packets in flight still reassemble.</summary>
     public const int MaxChunks = 12;
 
-    /// <summary>Longest message text (UTF-16 chars) the composer accepts — a sane cap for chat.</summary>
-    public const int MaxMessageChars = 1000;
+    /// <summary>Longest message text (UTF-16 chars) the composer accepts — a sane cap for chat.
+    /// A message is a SINGLE tell: the composer clamps to this, the encoder truncates to it, and
+    /// whatever of the capped text cannot fit one wire line is dropped (no splitting).</summary>
+    public const int MaxMessageChars = 500;
 
     /// <summary>Largest plaintext (UTF-8 bytes) a messsenger packet may decompress to.</summary>
     public const int MaxMessageBytes = 1400;
@@ -55,8 +59,10 @@ public static class MessageCodec
         => !string.IsNullOrEmpty(text) && text.StartsWith(Marker, StringComparison.Ordinal);
 
     /// <summary>
-    /// Encodes a message into 1..MaxChunks wire chunks. Returns an empty list when the message
-    /// is empty, too long, or would need more than <see cref="MaxChunks"/> chunks.
+    /// Encodes a message as ONE wire line. A single message is a single tell: the text is capped
+    /// at <see cref="MaxMessageChars"/> and the payload is never split across several chunks, so
+    /// the encoded text must fit one wire line. Returns exactly one chunk, or an empty list when
+    /// the message is empty, whitespace, or — after capping — cannot be carried in one line.
     /// </summary>
     public static IReadOnlyList<Chunk> Encode(string? text)
     {
@@ -69,23 +75,16 @@ public static class MessageCodec
         var bytes = Utf8.GetBytes(trimmed);
         var payload = EncodePayload(bytes);
         // What's left for payload after the header fields. The header is 4 separators + an 8-char
-        // id + up to 2 digits for seq and 2 for total = 16 chars; the marker is 8 chars.
+        // id + one digit seq + one digit total = 14 chars; the marker is 8 chars.
         var perChunk = MaxChunkChars - Marker.Length - 16;
-        var total = (payload.Length + perChunk - 1) / perChunk;
-        if (total > MaxChunks)
+        // No multi-message support: a payload that needs more than one line is refused, never
+        // split. Incompressible text can hit this inside the 500-char cap — see MaxMessageChars.
+        if (payload.Length > perChunk)
             return Array.Empty<Chunk>();
 
         var id = NewId();
-        var chunks = new List<Chunk>(total);
-        for (var seq = 1; seq <= total; seq++)
-        {
-            var start = (seq - 1) * perChunk;
-            var len = Math.Min(perChunk, payload.Length - start);
-            var part = payload.Substring(start, len);
-            var wire = Marker + Separator + id + Separator + seq + Separator + total + Separator + part;
-            chunks.Add(new Chunk(wire, id, seq, total));
-        }
-        return chunks;
+        var wire = Marker + Separator + id + Separator + 1 + Separator + 1 + Separator + payload;
+        return new[] { new Chunk(wire, id, 1, 1) };
     }
 
     /// <summary>

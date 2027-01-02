@@ -76,78 +76,73 @@ public class MessengerCodecTests
     }
 
     [Fact]
-    public void Long_message_chunks_and_reassembles()
+    public void A_message_is_never_split_across_multiple_wire_lines()
     {
-        // Incompressible-ish long text (varying words + unicode) forces multiple chunks.
-        var text = NoisyText(260);
-        var chunks = MessageCodec.Encode(text);
-        Assert.True(chunks.Count > 1, $"expected multiple chunks, got {chunks.Count}");
-        Assert.All(chunks, c => Assert.Equal(chunks.Count, c.Total));
-        Assert.All(chunks, c => Assert.Equal(chunks[0].Id, c.Id));
-        Assert.Equal(text, ReassembleAll(chunks));
+        // Multi-message support is gone: even a compress-free long message must come back as
+        // at most ONE chunk (empty when it cannot fit a single line) — never seq 1..N.
+        var chunks = MessageCodec.Encode(NoisyText(260));
+        Assert.True(chunks.Count <= 1, $"expected at most one chunk, got {chunks.Count}");
+        Assert.DoesNotContain(chunks, c => c.Total != 1);
     }
 
     [Fact]
-    public void Mixed_text_chunks_and_reassembles()
+    public void Mixed_text_round_trips_within_one_line()
     {
-        var text = string.Concat(Enumerable.Repeat("The quick brown fox jumps over the lazy dog. 😄 ", 12));
+        var text = string.Concat(Enumerable.Repeat("The quick brown fox jumps over the lazy dog. 😄 ", 6));
         var chunks = MessageCodec.Encode(text);
-        Assert.NotEmpty(chunks);
+        Assert.Single(chunks);
         Assert.Equal(text, ReassembleAll(chunks));
     }
 
     [Fact]
     public void Highly_repetitive_text_deflates_and_still_round_trips()
     {
-        // 900 chars: under the MaxMessageChars cap, but raw base64 would need ~10 chunks (and
-        // 1000+ chars would exceed MaxChunks); deflate compresses it to a small handful.
-        var text = string.Concat(Enumerable.Repeat("la la la la la la ", 45));
+        // Under the 500-char cap; deflate compresses it into one wire line.
+        var text = string.Concat(Enumerable.Repeat("la la la la la la ", 25));
         var chunks = MessageCodec.Encode(text);
-        Assert.NotEmpty(chunks);
-        Assert.True(chunks.Count <= 5, $"expected <=5 chunks, got {chunks.Count}");
+        Assert.Single(chunks);
         Assert.Equal(text, ReassembleAll(chunks));
     }
 
     [Fact]
-    public void Every_chunk_stays_within_the_chat_length_budget()
+    public void Every_wire_line_stays_within_the_chat_length_budget()
     {
-        var text = string.Concat(Enumerable.Repeat("some fairly long words here to force chunking ", 30));
-        var chunks = MessageCodec.Encode(text);
+        var chunks = MessageCodec.Encode(new string('x', MessageCodec.MaxMessageChars));
         Assert.NotEmpty(chunks);
         Assert.All(chunks, c => Assert.True(c.Wire.Length <= MessageCodec.MaxChunkChars,
             $"chunk wire length {c.Wire.Length} exceeds cap {MessageCodec.MaxChunkChars}"));
     }
 
     [Fact]
-    public void MaxMessageChars_is_capped()
+    public void MaxMessageChars_is_500_and_longer_text_is_capped_not_split()
     {
+        Assert.Equal(500, MessageCodec.MaxMessageChars);
+        // A message shorter than the cap always fits.
+        Assert.Single(MessageCodec.Encode(new string('y', MessageCodec.MaxMessageChars / 2)));
+        // Text past the cap is truncated to the cap (never split): the decoded body is the
+        // first MaxMessageChars chars of the input.
         var text = new string('x', MessageCodec.MaxMessageChars + 500);
         var chunks = MessageCodec.Encode(text);
-        // The cap may itself be too big to fit in MaxChunks when incompressible: then nothing.
-        if (chunks.Count > 0) // chunks exist only if the whole capped text fit
-        {
-            var decoded = ReassembleAll(chunks);
-            Assert.True(decoded.Length <= MessageCodec.MaxMessageChars);
-        }
-        // A message shorter than the cap always fits.
-        Assert.NotEmpty(MessageCodec.Encode(new string('y', MessageCodec.MaxMessageChars / 2)));
+        Assert.Single(chunks);
+        var decoded = ReassembleAll(chunks);
+        Assert.Equal(MessageCodec.MaxMessageChars, decoded.Length);
+        Assert.Equal(text[..MessageCodec.MaxMessageChars], decoded);
     }
 
     [Fact]
-    public void Message_needing_more_than_MaxChunks_is_rejected()
+    public void Message_that_cannot_fit_one_wire_line_is_refused_not_split()
     {
-        // ~1000 random unicode chars won't compress; at our chunk budget this must exceed MaxChunks.
+        // 500 random unicode chars won't compress and won't fit a single wire line: refused.
         var sb = new StringBuilder();
         var rng = new Random(1234);
-        for (var i = 0; i < 1000; i++)
+        for (var i = 0; i < 500; i++)
             sb.Append((char)rng.Next(0x4E00, 0x9FFF));
-        var chunks = MessageCodec.Encode(sb.ToString());
-        Assert.Empty(chunks);
+        Assert.Empty(MessageCodec.Encode(sb.ToString()));
     }
 
-    // ---- reassembly tolerance -----------------------------------------------------------
+    // ---- legacy chunked inbound (decode only) -------------------------------------------
 
-    /// <summary>A pseudo-random (incompressible) long string that reliably needs several chunks.</summary>
+    /// <summary>A pseudo-random (incompressible) long string.</summary>
     private static string NoisyText(int chars, int seed = 99)
     {
         var rng = new Random(seed);
@@ -157,71 +152,98 @@ public class MessengerCodecTests
         return sb.ToString();
     }
 
-    [Fact]
-    public void Out_of_order_chunks_reassemble()
+    /// <summary>Builds a legacy multi-chunk packet the way the pre-500 encoder did: a payload
+    /// split across seq 1..total wire lines sharing one id. The encoder can no longer emit
+    /// this, so the decode path is pinned with hand-built wire lines.</summary>
+    private static List<MessageCodec.Chunk> LegacyChunks(string id, string payload, int total)
     {
-        var text = NoisyText(260);
-        var chunks = MessageCodec.Encode(text);
-        Assert.True(chunks.Count >= 3, $"chars={chunks.Count}");
-        var reversed = chunks.AsEnumerable().Reverse().ToList();
-        Assert.Equal(text, ReassembleAll(reversed));
+        var perChunk = MessageCodec.MaxChunkChars - MessageCodec.Marker.Length - 16;
+        var list = new List<MessageCodec.Chunk>(total);
+        for (var seq = 1; seq <= total; seq++)
+        {
+            var start = (seq - 1) * perChunk;
+            var len = Math.Min(perChunk, payload.Length - start);
+            var wire = MessageCodec.Marker + "│" + id + "│" + seq + "│" + total + "│" + payload.Substring(start, len);
+            Assert.True(MessageCodec.TryDecodeChunk(wire, out var chunk), $"legacy chunk {seq}/{total} must decode");
+            Assert.Equal(seq, chunk.Seq);
+            Assert.Equal(total, chunk.Total);
+            list.Add(chunk);
+        }
+        return list;
+    }
+
+    /// <summary>Raw-tagged base64url payload for a short ASCII text (a legacy 'A' chunk body).</summary>
+    private static string RawPayload(string text)
+    {
+        var b64 = Convert.ToBase64String(Encoding.UTF8.GetBytes(text)).TrimEnd('=');
+        return "A" + b64.Replace('+', '-').Replace('/', '_');
     }
 
     [Fact]
-    public void Duplicate_chunks_are_ignored()
+    public void Legacy_multi_chunk_message_still_decodes_and_reassembles()
     {
-        var text = NoisyText(260, 7);
-        var chunks = MessageCodec.Encode(text);
-        Assert.True(chunks.Count >= 2);
+        // A peer running an old build may still have a multi-chunk message in flight: the
+        // decode path keeps working even though the encoder never emits one any more.
+        var payload = RawPayload("hello legacy world");
+        var chunks = LegacyChunks("abcd1234", payload, 1);
+        Assert.Single(chunks);
         var assembler = new ChunkAssembler();
-        // Feed the first chunk twice, then the rest.
-        Assert.Null(assembler.Feed("Peer@World", chunks[0].Wire));
-        Assert.Null(assembler.Feed("Peer@World", chunks[0].Wire));
-        string? result = null;
-        foreach (var c in chunks.Skip(1))
-            result = assembler.Feed("Peer@World", c.Wire) ?? result;
-        Assert.Equal(text, result);
+        Assert.Equal("hello legacy world", assembler.Feed("Peer@World", chunks[0].Wire));
     }
 
     [Fact]
-    public void Missing_chunk_keeps_message_pending_and_returns_null()
+    public void Legacy_two_chunk_message_reassembles_out_of_order_through_the_assembler()
     {
-        var text = NoisyText(260, 11);
-        var chunks = MessageCodec.Encode(text);
-        Assert.True(chunks.Count >= 2);
+        // Split a raw payload in half across two wire lines sharing one id.
+        var full = RawPayload(new string('a', 20)); // "A" + base64 of 20 'a's
+        Assert.True(full.Length > 2);
+        var half = full.Length / 2;
+        var p1 = full[..half];
+        var p2 = full[half..];
+        var wire1 = MessageCodec.Marker + "│abcd1234│1│2│" + p1;
+        var wire2 = MessageCodec.Marker + "│abcd1234│2│2│" + p2;
+
         var assembler = new ChunkAssembler();
-        foreach (var c in chunks.Skip(1)) // drop the first
-            Assert.Null(assembler.Feed("Peer@World", c.Wire));
-        Assert.True(assembler.PendingCount >= 1);
+        // Out of order, and a duplicate chunk interleaved: legacy tolerance is unchanged.
+        Assert.Null(assembler.Feed("Peer@World", wire2));
+        Assert.Null(assembler.Feed("Peer@World", wire2));
+        Assert.Equal(new string('a', 20), assembler.Feed("Peer@World", wire1));
     }
 
     [Fact]
-    public void Chunks_for_two_peers_do_not_collide()
+    public void Legacy_chunk_claiming_more_than_MaxChunks_is_rejected()
     {
-        var text = NoisyText(260, 13);
-        var chunks = MessageCodec.Encode(text);
-        Assert.True(chunks.Count >= 2);
-        var assembler = new ChunkAssembler();
-        // Split the chunks between two different peer keys.
-        var half = chunks.Count / 2;
-        foreach (var c in chunks.Take(half))
-            Assert.Null(assembler.Feed("Alice@World", c.Wire));
-        foreach (var c in chunks.Skip(half))
-            Assert.Null(assembler.Feed("Bob@World", c.Wire));
-        // No message completed because each peer only got part of the same message.
-        Assert.True(assembler.PendingCount >= 2);
+        // The decoder's old chunk-count bound stays: a hostile line can't claim 13 chunks.
+        var wire = MessageCodec.Marker + "│abcd1234│1│13│" + RawPayload("x");
+        Assert.False(MessageCodec.TryDecodeChunk(wire, out _));
+        Assert.Null(MessageCodec.TryDecodeWhole(wire));
+        Assert.Null(new ChunkAssembler().Feed("Peer@World", wire));
     }
 
     [Fact]
     public void Stale_partials_are_pruned_after_timeout()
     {
-        var chunks = MessageCodec.Encode(NoisyText(260, 17));
-        Assert.True(chunks.Count >= 2);
+        var payload = RawPayload("partial text");
+        var wire = MessageCodec.Marker + "│abcd1234│1│2│" + payload;
         var assembler = new ChunkAssembler { Timeout = TimeSpan.FromMilliseconds(1) };
-        assembler.Feed("Peer@World", chunks[0].Wire);
+        Assert.Null(assembler.Feed("Peer@World", wire));
+        Assert.True(assembler.PendingCount >= 1);
         Thread.Sleep(20);
         assembler.Prune();
         Assert.Equal(0, assembler.PendingCount);
+    }
+
+    [Fact]
+    public void Chunks_for_two_peers_do_not_collide()
+    {
+        var payload = RawPayload("half a message");
+        var wire1 = MessageCodec.Marker + "│abcd1234│1│2│" + payload;
+        var wire2 = MessageCodec.Marker + "│abcd1234│2│2│" + payload;
+        var assembler = new ChunkAssembler();
+        // Same id split across two peers: each holds its own partial.
+        Assert.Null(assembler.Feed("Alice@World", wire1));
+        Assert.Null(assembler.Feed("Bob@World", wire2));
+        Assert.True(assembler.PendingCount >= 2);
     }
 
     // ---- ordinary tells must not decode ------------------------------------------------
