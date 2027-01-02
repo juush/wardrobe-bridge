@@ -80,6 +80,7 @@ public sealed class TabletPanel : IUiPanel
     private readonly KupoScreen _kupo;
     private readonly MessagesScreen _messages;
     private readonly ProfileCard _profileCard;
+    private readonly TransferCard _transferCard = new();
     private readonly Radio.RadioService? _radio;
     /// <summary>The conversations popped out into their own floating windows (one per peer).</summary>
     private readonly MessagePopout _popout = new();
@@ -200,7 +201,15 @@ public sealed class TabletPanel : IUiPanel
                 if (_messenger is null || _messages.SelectedPeer is not { } peer)
                     return;
                 if (pillId == SyncPrompt.IdTxAccept)
-                    _messenger.AcceptTransfer(peer);
+                {
+                    // Open the review card: the receiver sees name/author/size/cap BEFORE
+                    // Accept (never one-click accept inside the header).
+                    var info = _messenger.TransferOfferOf(peer);
+                    if (info is not null)
+                        _transferCard.Model.Open(info);
+                    else
+                        _messenger.AcceptTransfer(peer);
+                }
                 else if (pillId == SyncPrompt.IdTxDecline)
                     _messenger.DeclineTransfer(peer);
                 else if (pillId == SyncPrompt.IdTxCancel)
@@ -225,6 +234,14 @@ public sealed class TabletPanel : IUiPanel
         if (messenger is not null)
             messenger.IsPeerVisible = peer => _popout.IsVisible(peer, SelectedPeer);
         _profileCard = new ProfileCard(textures, log);
+        _transferCard.Messenger = messenger;
+        _transferCard.Accept = peer => _messenger?.AcceptTransfer(peer);
+        _transferCard.Decline = peer => _messenger?.DeclineTransfer(peer);
+        _transferCard.Storage = () =>
+        {
+            var cap = _config.SyncStorageCapBytes > 0 ? _config.SyncStorageCapBytes : Security.BlobStore.DefaultCapBytes;
+            return (cap, 0);
+        };
     }
 
     /// <summary>Peers floating in their own windows, in the order they were popped out.</summary>
@@ -912,6 +929,7 @@ public sealed class TabletPanel : IUiPanel
             // (The Android-style bottom nav bar is retired: close-the-app moved into the status
             // pill's "×" chip, and the pill itself handles minimize.)
             _profileCard.Draw(tabletTop + new Vector2(TabletChrome.Bezel), baseSize - new Vector2(TabletChrome.Bezel * 2f), scale);
+            _transferCard.Draw(tabletTop + new Vector2(TabletChrome.Bezel), baseSize - new Vector2(TabletChrome.Bezel * 2f), scale);
 
             // Drag the tablet by its bezel frame: the strips around the screen, not the screen
             // content itself (apps/buttons live there).

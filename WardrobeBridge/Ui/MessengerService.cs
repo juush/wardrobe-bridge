@@ -63,6 +63,21 @@ internal sealed class MessengerService
     /// <summary>The mod-send pending queue (the HttpBridge /sync/pending routes read it).</summary>
     public ModSendQueue ModSendQueue => _modSendQueue;
 
+    /// <summary>The incoming offer's review-card summary for a peer (the header's Accept pill
+    /// opens the card with this; null when there is no pending incoming offer). The transfer
+    /// id ties the card to the current offer.</summary>
+    public TransferCardModel.Offer? TransferOfferOf(string peer)
+    {
+        lock (_txGate)
+        {
+            if (!_transfers.TryGetValue(peer, out var tx) || tx.Current != TransferState.State.OfferedIn)
+                return null;
+            if (!_offerInfo.TryGetValue(peer, out var info))
+                return null;
+            return new TransferCardModel.Offer(peer, tx.TransferId ?? "", info.Mod, info.Author, info.Files, info.Bytes);
+        }
+    }
+
     /// <summary>Live receiver storage cap (from Configuration.SyncStorageCapBytes): the
     /// accepted-row snapshot records it so the app shows the same number the card showed and
     /// never silently raises it.</summary>

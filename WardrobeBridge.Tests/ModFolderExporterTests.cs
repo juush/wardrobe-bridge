@@ -351,3 +351,75 @@ public class ModSendQueueTests
         Assert.NotEmpty(q.Rows);
     }
 }
+
+
+/// <summary>Receiver's incoming-mod review card: the cap requirement shown BEFORE Accept is
+/// the receiver's own cap (never silently raised), and the card closes when the offer ends.</summary>
+public class TransferCardModelTests
+{
+    private static TransferCardModel.Offer Offer(string tx = "0123456789abcdef")
+        => new("nyx@ravana", tx, "Halcyon Top", "Nyx", 7, 12_400_000);
+
+    [Fact]
+    public void Describe_fits_and_over_cap_copy()
+    {
+        var fits = TransferCardModel.Describe(Offer(), 2L * 1024 * 1024 * 1024, 0);
+        Assert.True(fits.Fits);
+        Assert.Equal("Halcyon Top by Nyx", fits.Title);
+        Assert.Contains("7 files", fits.Detail);
+        Assert.Contains("11.8 MB", fits.Detail);
+        Assert.Contains("Lucarne storage", fits.CapLine);
+
+        var over = TransferCardModel.Describe(Offer(), 4 * 1024 * 1024, 0);
+        Assert.False(over.Fits);
+        Assert.Contains("would exceed", over.CapLine);
+        Assert.Contains("Raise the limit", over.CapLine);
+    }
+
+    [Fact]
+    public void Describe_handles_missing_name_and_counts()
+    {
+        var c = TransferCardModel.Describe(new("p", "tx", "", "", 0, 0), 0, 0);
+        Assert.Equal("A mod", c.Title);
+        Assert.Equal("No details supplied by the sender", c.Detail);
+        Assert.True(c.Fits);
+    }
+
+    [Fact]
+    public void Open_close_roundtrip_and_one_card_at_a_time()
+    {
+        var m = new TransferCardModel();
+        Assert.False(m.Open(new("", "0123456789abcdef", "x", "", 1, 1)));
+        Assert.False(m.Open(new("p", "", "x", "", 1, 1)));
+        Assert.True(m.Open(Offer()));
+        Assert.Equal("nyx@ravana", m.OpenPeer);
+        Assert.NotNull(m.ForPeer("nyx@ravana"));
+        Assert.True(m.Open(new TransferCardModel.Offer("fox@ravana", "1123456789abcdef", "Other", "", 1, 1)));
+        Assert.Equal("fox@ravana", m.OpenPeer);
+        Assert.Null(m.ForPeer("nyx@ravana"));
+        Assert.True(m.Close("fox@ravana"));
+        Assert.Null(m.OpenPeer);
+    }
+
+    [Fact]
+    public void ShouldClose_when_the_offer_changed_or_state_moved_on()
+    {
+        var m = new TransferCardModel();
+        m.Open(Offer());
+        Assert.False(m.ShouldClose("nyx@ravana", TransferState.State.OfferedIn, "0123456789abcdef"));
+        Assert.True(m.ShouldClose("nyx@ravana", TransferState.State.Accepted, "0123456789abcdef"));
+        Assert.True(m.ShouldClose("nyx@ravana", TransferState.State.OfferedIn, "1123456789abcdef"));
+        Assert.True(m.ShouldClose("nyx@ravana", TransferState.State.Idle, null));
+        Assert.False(m.ShouldClose("nobody@ravana", TransferState.State.Idle, null));
+    }
+
+    [Fact]
+    public void TransferFormat_matches_the_app_formatter()
+    {
+        Assert.Equal("0 B", TransferFormat.Bytes(0));
+        Assert.Equal("512 B", TransferFormat.Bytes(512));
+        Assert.Equal("1.50 KB", TransferFormat.Bytes(1536));
+        Assert.Equal("12.0 MB", TransferFormat.Bytes(12 * 1024 * 1024));
+        Assert.Equal("3.00 GB", TransferFormat.Bytes(3L * 1024 * 1024 * 1024));
+    }
+}
