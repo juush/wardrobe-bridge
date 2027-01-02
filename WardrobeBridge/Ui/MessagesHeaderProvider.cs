@@ -51,6 +51,12 @@ internal sealed class MessagesHeaderProvider : AppHeader.IAppHeaderProvider
         /// <summary>Seconds left on the selected peer's pending outgoing request (for the
         /// "Requested Ns" countdown); null/absent when not waiting.</summary>
         public Func<string, int?>? SyncSecondsLeft { get; init; }
+        /// <summary>The selected peer's P2P mod-transfer state (null = transfer pills unsupported).</summary>
+        public Func<string, TransferState.State>? TransferState { get; init; }
+        /// <summary>Seconds left on the transfer offer/stall timer (countdown pill).</summary>
+        public Func<string, int?>? TransferSecondsLeft { get; init; }
+        /// <summary>A transfer pill click (approve bit is true only for Accept).</summary>
+        public Action<string, bool>? TransferPill { get; init; }
     }
 
     private readonly Callbacks _callbacks;
@@ -191,6 +197,36 @@ internal sealed class MessagesHeaderProvider : AppHeader.IAppHeaderProvider
                         Invoked = () => _callbacks.SyncPill?.Invoke(id, !isDeny),
                     });
                 }
+            }
+        }
+
+        // Transfer pills (sync.tx.* control plane): Accept/Decline on an incoming mod offer,
+        // a countdown on our outgoing offer, Cancel while transferring. They sit AFTER the
+        // sync pills (order 50+) and vanish for Idle/terminal states. Progress is reported
+        // as system lines in the transcript, not here.
+        if (selected is not null && _callbacks.TransferState is not null)
+        {
+            var txState = _callbacks.TransferState(selected);
+            var txPills = SyncPrompt.TransferPills(txState, _callbacks.TransferSecondsLeft?.Invoke(selected!));
+            for (var i = 0; i < txPills.Count; i++)
+            {
+                var (id, label) = txPills[i];
+                var destructive = id != SyncPrompt.IdTxAccept;
+                var glyph = iconsOnly
+                    ? id switch { SyncPrompt.IdTxAccept => "✓", SyncPrompt.IdTxDecline => "✕", _ => "⏹" }
+                    : "";
+                actions.Add(new AppHeader.AppHeaderAction
+                {
+                    Id = "tx-" + id,
+                    Glyph = glyph,
+                    Label = iconsOnly ? null : label,
+                    Kind = destructive ? AppHeader.ActionKind.Primary : AppHeader.ActionKind.Toggle,
+                    Order = 50 + i,
+                    Enabled = true,
+                    Tone = destructive ? AppHeader.ActionTone.Destructive : AppHeader.ActionTone.Emphasised,
+                    Tooltip = SyncPrompt.TransferTooltip(id),
+                    Invoked = () => _callbacks.TransferPill?.Invoke(id, id == SyncPrompt.IdTxAccept),
+                });
             }
         }
 

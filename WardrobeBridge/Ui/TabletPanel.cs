@@ -194,6 +194,19 @@ public sealed class TabletPanel : IUiPanel
                 if (reply is not null)
                     _messenger.SendEnvelope(peer, reply);
             },
+            TransferState = peer => _messenger?.TransferStateOf(peer) ?? TransferState.State.Idle,
+            TransferSecondsLeft = peer => _messenger?.TransferSecondsLeft(peer),
+            TransferPill = (pillId, accept) =>
+            {
+                if (_messenger is null || _messages.SelectedPeer is not { } peer)
+                    return;
+                if (pillId == SyncPrompt.IdTxAccept)
+                    _messenger.AcceptTransfer(peer);
+                else if (pillId == SyncPrompt.IdTxDecline)
+                    _messenger.DeclineTransfer(peer);
+                else if (pillId == SyncPrompt.IdTxCancel)
+                    _messenger.CancelTransfer(peer, local: true);
+            },
         });
         AppHeaderRegistry.Register(_messagesHeader);
         if (messenger is not null)

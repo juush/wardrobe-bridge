@@ -43,6 +43,292 @@ internal sealed class MessengerService
     /// <summary>The sync-pair inbox (UI binds request/approve/block controls to it).</summary>
     public SyncInbox Sync => _sync;
 
+    /// <summary>Per-peer P2P mod-transfer machines (control plane: sync.tx.* envelopes).</summary>
+    private readonly Dictionary<string, TransferState> _transfers = new(StringComparer.OrdinalIgnoreCase);
+    private readonly object _txGate = new();
+
+    /// <summary>The current transfer state for a peer (Idle when none).</summary>
+    public TransferState.State TransferStateOf(string peer)
+    {
+        lock (_txGate)
+            return _transfers.TryGetValue(peer, out var t) ? t.Current : TransferState.State.Idle;
+    }
+
+    /// <summary>Seconds until the peer's current offer/stall times out (countdown pill).</summary>
+    public int? TransferSecondsLeft(string peer)
+    {
+        lock (_txGate)
+            return _transfers.TryGetValue(peer, out var t) ? t.SecondsLeft : null;
+    }
+
+    /// <summary>Bearer of the peer's current transfer (null while Idle).</summary>
+    public string? TransferIdOf(string peer)
+    {
+        lock (_txGate)
+            return _transfers.TryGetValue(peer, out var t) ? t.TransferId : null;
+    }
+
+    /// <summary>True when the peer is the SENDER of the active transfer.</summary>
+    public bool TransferIsSender(string peer)
+    {
+        lock (_txGate)
+            return _transfers.TryGetValue(peer, out var t) && t.IsSender;
+    }
+
+    /// <summary>Raised whenever a transfer's state changes (the Messages screen refreshes).</summary>
+    public event Action<string>? TransferChanged;
+
+    private TransferState TxFor(string peer)
+    {
+        if (!_transfers.TryGetValue(peer, out var t))
+        {
+            t = new TransferState();
+            _transfers[peer] = t;
+        }
+        return t;
+    }
+
+    /// <summary>Send a transfer reply envelope (accept/decline/cancel/done) for a tx id and
+    /// note it as a system line for the sender. Returns false when the peer is not paired.</summary>
+    private bool SendTxReply(string peer, string name, string kind, string txId, string? note)
+    {
+        var env = TransferEnvelopes.BuildReply(kind, txId);
+        if (env is null)
+            return false;
+        var ok = SendEnvelopeQuiet(peer, env);
+        if (ok && note is not null)
+            AddMessage(peer, name, outgoing: false, body: note, system: true);
+        return ok;
+    }
+
+    /// <summary>Quiet envelope send: like <see cref="SendEnvelope"/> but no generic SyncNote.</summary>
+    private bool SendEnvelopeQuiet(string peer, string envelope)
+    {
+        if (!_messagingEnabled() || Plugin.Objects.LocalPlayer is null)
+            return false;
+        var chunks = MessageCodec.Encode(envelope);
+        if (chunks.Count == 0)
+            return false;
+        lock (_gate)
+            foreach (var c in chunks)
+                _outbox.Enqueue((peer, c.Wire));
+        return true;
+    }
+
+    /// <summary>Local user proposes a mod transfer to a paired peer (the sender side of the
+    /// control plane). The manifest summary + per-transfer key + relay channel travel in the
+    /// sync.tx.offer envelope; the app data plane (relay) streams the files once accepted.</summary>
+    public bool ProposeTransfer(string peer, int mods, int files, long bytes)
+    {
+        if (_sync.StateOf(peer) != SyncPairs.PairState.Paired)
+            return false;
+        if (_sync.BlocksFor(peer).HasFlag(SyncPairs.Blocked.ModData))
+            return false;
+        lock (_txGate)
+        {
+            var tx = TxFor(peer);
+            var id = Guid.NewGuid().ToString("n")[..16];
+            var o = tx.Propose(id);
+            if (o.Reply != TransferState.Reply.SendOffer)
+                return false;
+            var env = TransferEnvelopes.BuildOffer(id, TransferCrypto.GenerateKeyHex(), TransferEnvelopes.ChannelPrefix + id, mods, files, bytes);
+            if (env is null)
+            {
+                tx.Reset();
+                return false;
+            }
+            TransferChanged?.Invoke(peer);
+            var sent = SendEnvelopeQuiet(peer, env);
+            if (!sent)
+            {
+                tx.Reset();
+                return false;
+            }
+            AddMessage(peer, null, outgoing: false, body: "you offered to send mod files", system: true);
+            return true;
+        }
+    }
+
+    /// <summary>Local user accepts an incoming transfer offer (the receiver side): replies
+    /// sync.tx.accept; the app data plane then joins the relay channel named in the offer.</summary>
+    public bool AcceptTransfer(string peer)
+    {
+        lock (_txGate)
+        {
+            var tx = TxFor(peer);
+            if (tx.Current != TransferState.State.OfferedIn)
+                return false;
+            var id = tx.TransferId!;
+            var o = tx.Accept(local: true);
+            if (o.Reply != TransferState.Reply.SendAccept)
+                return false;
+            TransferChanged?.Invoke(peer);
+            return SendTxReply(peer, "", SyncEnvelope.KindTxAccept, id, "you accepted the mod transfer");
+        }
+    }
+
+    /// <summary>Local user declines an incoming transfer offer.</summary>
+    public bool DeclineTransfer(string peer)
+    {
+        lock (_txGate)
+        {
+            var tx = TxFor(peer);
+            if (tx.Current != TransferState.State.OfferedIn)
+                return false;
+            var id = tx.TransferId!;
+            var o = tx.LocalDecline();
+            if (o.Reply != TransferState.Reply.SendDecline)
+                return false;
+            TransferChanged?.Invoke(peer);
+            return SendTxReply(peer, "", SyncEnvelope.KindTxDecline, id, "you declined the mod transfer");
+        }
+    }
+
+    /// <summary>Either side cancels the current transfer (also used when the pair is revoked).</summary>
+    public bool CancelTransfer(string peer, bool local = true)
+    {
+        lock (_txGate)
+        {
+            var tx = TxFor(peer);
+            if (tx.Current == TransferState.State.Idle)
+                return false;
+            var id = tx.TransferId ?? "";
+            var o = tx.Cancel(local);
+            TransferChanged?.Invoke(peer);
+            return o.Reply == TransferState.Reply.SendCancel && TransferEnvelopes.IsValidTransferId(id)
+                && SendTxReply(peer, "", SyncEnvelope.KindTxCancel, id, "mod transfer cancelled");
+        }
+    }
+
+    /// <summary>Dismiss a terminal transfer result back to Idle.</summary>
+    public void AcknowledgeTransfer(string peer)
+    {
+        lock (_txGate)
+        {
+            if (_transfers.TryGetValue(peer, out var tx) && tx.IsTerminal)
+            {
+                tx.Acknowledge();
+                TransferChanged?.Invoke(peer);
+            }
+        }
+    }
+
+    /// <summary>Human system line for a transfer state transition.</summary>
+    private static string? TxNote(TransferState.State s, string? name)
+    {
+        var who = string.IsNullOrWhiteSpace(name) ? "they" : name;
+        return s switch
+        {
+            TransferState.State.OfferedIn => "offered to send mod files (answer it in the Messages header)",
+            TransferState.State.Accepted => "accepted the mod transfer",
+            TransferState.State.Transferring => "mod transfer started",
+            TransferState.State.Verified => "mod transfer finished",
+            TransferState.State.Cancelled => "mod transfer cancelled",
+            TransferState.State.Failed => "mod transfer failed",
+            _ => null,
+        };
+    }
+
+    /// <summary>Handles a sync.tx.* envelope arrived from the peer. Mirrors the pair machine:
+    /// only PAIRED peers may propose; a peer with Blocked.ModData is refused silently (no
+    /// reply, no state). Every transition that moves state lands a system line.</summary>
+    private void HandleTransferEnvelope(string peer, string name, string kind, string? data)
+    {
+        var paired = _sync.StateOf(peer) == SyncPairs.PairState.Paired;
+        lock (_txGate)
+        {
+            var tx = TxFor(peer);
+            string? txId = null;
+            TransferEnvelopes.OfferPayload? offer = null;
+            if (kind == SyncEnvelope.KindTxOffer)
+            {
+                offer = TransferEnvelopes.ParseOffer(data);
+                if (offer is null) return;
+                txId = offer.Tx;
+            }
+            else
+            {
+                txId = TransferEnvelopes.ParseReplyTx(data);
+                if (txId is null) return;
+            }
+
+            // Only a live pair may transfer; a blocked ModData peer's offer is refused (their
+            // side times out / sees the lack of accept; no reply keeps the block silent).
+            if (!paired)
+                return;
+            if (tx.Current == TransferState.State.Idle && _sync.BlocksFor(peer).HasFlag(SyncPairs.Blocked.ModData))
+                return;
+
+            var before = tx.Current;
+            switch (kind)
+            {
+                case SyncEnvelope.KindTxOffer:
+                    if (tx.Current != TransferState.State.Idle)
+                        return; // one active offer per peer
+                    var ro = tx.ReceiveOffer(txId!);
+                    if (ro.State != before)
+                        AddMessage(peer, name, outgoing: false, body: TxNote(ro.State, name)!, system: true);
+                    break;
+                case SyncEnvelope.KindTxAccept:
+                    if (tx.TransferId != txId) return;
+                    var ao = tx.Accept(local: false);
+                    if (ao.State != before)
+                        AddMessage(peer, name, outgoing: false, body: "accepted the mod transfer", system: true);
+                    break;
+                case SyncEnvelope.KindTxDecline:
+                    if (tx.TransferId != txId) return;
+                    var dox = tx.Decline();
+                    if (dox.State != before)
+                        AddMessage(peer, name, outgoing: false, body: "declined the mod transfer", system: true);
+                    break;
+                case SyncEnvelope.KindTxCancel:
+                    if (tx.TransferId != txId) return;
+                    var co = tx.Cancel(local: false);
+                    if (co.State != before)
+                        AddMessage(peer, name, outgoing: false, body: "cancelled the mod transfer", system: true);
+                    break;
+                case SyncEnvelope.KindTxDone:
+                    if (tx.TransferId != txId) return;
+                    var fo = tx.Complete(local: false);
+                    if (fo.State != before)
+                        AddMessage(peer, name, outgoing: false, body: "mod transfer finished", system: true);
+                    break;
+                default:
+                    return;
+            }
+            TransferChanged?.Invoke(peer);
+        }
+    }
+
+    /// <summary>Framework tick hook for transfer timeouts: expires overdue offers/stalls,
+    /// tells the peer via sync.tx.cancel and lands a "failed" system line.</summary>
+    private void TickTransfers()
+    {
+        List<(string Peer, TransferState.Outcome Outcome)>? expired = null;
+        lock (_txGate)
+        {
+            foreach (var (peer, tx) in _transfers)
+            {
+                if (tx.Current is TransferState.State.Idle or TransferState.State.Verified
+                    or TransferState.State.Failed or TransferState.State.Cancelled)
+                    continue;
+                var o = tx.Tick();
+                if (o.State == TransferState.State.Failed && o.PreviousState != TransferState.State.Failed)
+                    (expired ??= new()).Add((peer, o));
+            }
+        }
+        if (expired is null) return;
+        foreach (var (peer, o) in expired)
+        {
+            TransferChanged?.Invoke(peer);
+            var id = TransferIdOf(peer);
+            if (o.Reply == TransferState.Reply.SendCancel && id is not null)
+                SendTxReply(peer, "", SyncEnvelope.KindTxCancel, id, "mod transfer failed (timed out)");
+            else
+                AddMessage(peer, null, outgoing: false, body: "mod transfer failed (timed out)", system: true);
+        }
+    }
+
     /// <summary>Seconds until a pending outgoing sync request expires (null when not waiting).
     /// Drives the header's "Requested Ns" countdown pill.</summary>
     public int? SyncRequestSecondsLeft(string peer) => _sync.SecondsLeft(peer);
@@ -441,8 +727,8 @@ internal sealed class MessengerService
                     // through as an ordinary (encoded) message. Outgoing envelopes are echoed
                     // back by the game, but our own tell was already processed at send time, so
                     // the echo hits the outgoing guard above and never reaches here.
-                    if (SyncEnvelope.TryParse(decoded, out var kind, out _))
-                        HandleSyncEnvelope(peer, name, outgoing, kind);
+                    if (SyncEnvelope.TryParse(decoded, out var kind, out var data))
+                        HandleSyncEnvelope(peer, name, outgoing, kind, data);
                     else
                         AddMessage(peer, name, outgoing, decoded);
                 }
@@ -467,11 +753,16 @@ internal sealed class MessengerService
     /// hostile replays (the inbox decides): a system line only lands when the envelope
     /// actually moved the pair state, so duplicates never spam the transcript.
     /// </summary>
-    private void HandleSyncEnvelope(string peer, string name, bool outgoing, string kind)
+    private void HandleSyncEnvelope(string peer, string name, bool outgoing, string kind, string? data = null)
     {
         // Outgoing echoes were already excluded upstream; treat everything here as inbound.
         if (outgoing)
             return;
+        if (kind.StartsWith("sync.tx.", StringComparison.Ordinal))
+        {
+            HandleTransferEnvelope(peer, name, kind, data);
+            return;
+        }
         var before = _sync.StateOf(peer);
         var reply = _sync.OnEnvelope(peer, kind);
         if (reply is not null)
@@ -498,6 +789,7 @@ internal sealed class MessengerService
                 break;
             case (SyncPairs.PairState.Paired, SyncEnvelope.KindSyncCancel):
                 AddMessage(peer, name, outgoing: false, body: "revoked the sync pair", system: true);
+                CancelTransfer(peer, local: false);
                 break;
         }
     }
@@ -549,6 +841,7 @@ internal sealed class MessengerService
             // the same outbox queue as every other tell).
             foreach (var (peer, env) in _sync.ExpireOverdue())
                 SendEnvelope(peer, env);
+            TickTransfers();
             if (_outbox.Count == 0)
                 return;
             var now = DateTime.UtcNow;

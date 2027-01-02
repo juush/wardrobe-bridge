@@ -138,6 +138,9 @@ public sealed class SyncInbox
         Changed?.Invoke();
     }
 
+    /// <summary>The canonical peer key form used by the inbox (trimmed lowercase).</summary>
+    public static string NormalizePeerKey(string peer) => NormKey(peer);
+
     /// <summary>A local user action: request sync with a peer, approve/deny their incoming
     /// request, or revoke a live pair. Returns the envelope to SEND (null when the action was
     /// a no-op — duplicate request, deny with nothing pending, …). Caller transmits it; the

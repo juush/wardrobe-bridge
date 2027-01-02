@@ -105,6 +105,36 @@ public static class SyncPrompt
         };
     }
 
+    /// <summary>Transfer pill ids (sync.tx.* control plane, shown IN ADDITION to the sync
+    /// pills while a transfer is active): Accept/Decline on an incoming offer, Requested Ns
+    /// countdown (click = cancel) on our outgoing offer, Cancel while accepted/transferring.
+    /// The % progress is a system line in the transcript, not a pill.</summary>
+    public const string IdTxAccept = "tx-accept";
+    public const string IdTxDecline = "tx-decline";
+    public const string IdTxCancel = "tx-cancel";
+
+    /// <summary>Pills for the peer's transfer state, appended after the sync pills in strip
+    /// order. Idle/terminal states yield none.</summary>
+    public static IReadOnlyList<(string Id, string Label)> TransferPills(TransferState.State state, int? secondsLeft = null)
+    {
+        return state switch
+        {
+            TransferState.State.OfferedIn => [(IdTxAccept, "Accept"), (IdTxDecline, "Decline")],
+            TransferState.State.OfferedOut => [(IdTxCancel, secondsLeft is { } s && s > 0 ? $"Mod offer {s}s" : "Mod offer")],
+            TransferState.State.Accepted or TransferState.State.Transferring => [(IdTxCancel, "Cancel transfer")],
+            _ => [],
+        };
+    }
+
+    /// <summary>Tooltip for a transfer pill id (null for unknown ids).</summary>
+    public static string? TransferTooltip(string pillId) => pillId switch
+    {
+        IdTxAccept => "Accept the incoming mod transfer",
+        IdTxDecline => "Decline the mod transfer",
+        IdTxCancel => "Stop the mod transfer",
+        _ => null,
+    };
+
     /// <summary>True when the state's primary pill opens the block menu rather than sending a
     /// signal. Only the PAIRED state's pill does (the caller shows <see cref="SyncMenu"/>
     /// rows under it).</summary>
