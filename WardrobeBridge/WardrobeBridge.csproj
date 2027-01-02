@@ -44,4 +44,7 @@
     <EmbeddedResource Include="Assets/emoji-atlas.txt" LogicalName="WardrobeBridge.emoji-atlas.txt" />
   </ItemGroup>
 
+  <ItemGroup>
+    <None Include="..\docs\sync-p2p-implementation.md" Link="sync-p2p-implementation.md" />
+  </ItemGroup>
 </Project>
