@@ -236,7 +236,13 @@ public sealed class SyncStore
         {
             var taken = new HashSet<string>(existingFolders, StringComparer.OrdinalIgnoreCase);
             foreach (var f in _refs.Keys) taken.Add(f);
-            var baseName = (modName ?? "").Trim() + SyntheticSuffix;
+            var clean = (modName ?? "").Trim();
+            // Folder names must be valid plain folder parts (no separators / invalid chars);
+            // an unusable name falls back to a stable generic label. Penumbra's meta Name is
+            // the source name; the folder is just the key on disk.
+            if (!BridgeGuard.IsValidFolderPart(clean) || clean.Length > 60)
+                clean = "Wardrobe sync mod";
+            var baseName = clean + SyntheticSuffix;
             var candidate = baseName;
             var n = 2;
             while (taken.Contains(candidate) || Directory.Exists(Path.Combine(ModsDir, candidate)))
@@ -248,28 +254,45 @@ public sealed class SyncStore
         }
     }
 
-    /// <summary>Plan an assembly: the synthetic folder name for each manifest mod + the
-    /// per-file blob paths. Null (fail closed) when any blob in the manifest is not cached.
-    /// Caller performs the folder write + Penumbra.AddMod for each plane.</summary>
+    /// <summary>Plan an assembly: the synthetic folder name + per-file blob paths for one
+    /// manifest mod. Null (fail closed) when any blob in the manifest is not cached. The
+    /// caller performs the folder write + Penumbra.AddMod for each plan.</summary>
     public sealed record AssemblePlan(string FolderName, string StagingDir, List<AssembledFile> Files,
         string Name, string Author, string Version, List<string> BlobHashes);
     public sealed record AssembledFile(string GamePath, string BlobPath, string Hash);
 
     public AssemblePlan? Assemble(TransferManifest manifest, IEnumerable<string> existingFolders, string? nameOverride = null)
     {
+        var all = AssembleAll(manifest, existingFolders, nameOverride);
+        return all is { Count: > 0 } ? all[0] : null;
+    }
+
+    /// <summary>Plan EVERY mod in the manifest (one synthetic Penumbra mod per manifest mod,
+    /// each with its own collision-safe folder and FileSwaps redirects). Null when any blob is
+    /// not cached (fail closed).</summary>
+    public List<AssemblePlan>? AssembleAll(TransferManifest manifest, IEnumerable<string> existingFolders, string? nameOverride = null)
+    {
         if (!Available) return null;
-        var mod = manifest.Mods is { Count: > 0 } ? manifest.Mods[0] : null;
-        if (mod is null) return null;
-        foreach (var f in mod.Files)
+        if (manifest.Mods is null || manifest.Mods.Count == 0) return null;
+        foreach (var m in manifest.Mods)
+            foreach (var f in m.Files)
+            {
+                var p = BlobStore.BlobPath(ConfigDir, f.Hash);
+                if (p is null || !File.Exists(p)) return null;
+            }
+        var taken = existingFolders.ToList();
+        var plans = new List<AssemblePlan>();
+        for (var i = 0; i < manifest.Mods.Count; i++)
         {
-            var p = BlobStore.BlobPath(ConfigDir, f.Hash);
-            if (p is null || !File.Exists(p)) return null;
+            var mod = manifest.Mods[i];
+            var name = i == 0 && !string.IsNullOrWhiteSpace(nameOverride) ? nameOverride! : mod.Name;
+            var folder = UniqueFolderName(name, taken);
+            taken.Add(folder);
+            var files = mod.Files.Select(f => new AssembledFile(f.GamePath, BlobStore.BlobPath(ConfigDir, f.Hash)!, f.Hash)).ToList();
+            plans.Add(new AssemblePlan(folder, Path.Combine(ModsDir, folder), files, name, mod.Author, mod.Version,
+                mod.Files.Select(f => f.Hash).Distinct(StringComparer.Ordinal).ToList()));
         }
-        var folder = UniqueFolderName(nameOverride ?? mod.Name, existingFolders);
-        var files = mod.Files.Select(f => new AssembledFile(f.GamePath, BlobStore.BlobPath(ConfigDir, f.Hash)!, f.Hash)).ToList();
-        var staging = Path.Combine(ModsDir, folder);
-        return new AssemblePlan(folder, staging, files, nameOverride ?? mod.Name, mod.Author, mod.Version,
-            mod.Files.Select(f => f.Hash).Distinct(StringComparer.Ordinal).ToList());
+        return plans;
     }
 
     /// <summary>Record a tracked synthetic mod (after its folder is placed + added to

@@ -1695,25 +1695,29 @@ public sealed class HttpBridge : IDisposable
         var source = json.Value<string>("source");
         var nameOverride = json.Value<string>("name");
         var built = new List<object>();
-        var plan = _syncStore.Assemble(manifest, _penumbra.ModList().Keys, nameOverride);
-        if (plan is null)
+        var plans = _syncStore.AssembleAll(manifest, _penumbra.ModList().Keys, nameOverride);
+        if (plans is null)
             return new(409, new { error = "A blob in the manifest is not cached." });
         try
         {
-            var staging = _syncStore.WriteSyntheticMod(plan, source);
-            var target = Path.Combine(root, plan.FolderName);
-            // Folders are collision-safe (UniqueFolderName); never overwrite an existing one.
-            if (Directory.Exists(target))
-                return new(409, new { error = $"Mod folder '{plan.FolderName}' already exists." });
-            CopyDir(staging, target);
-            var ec = _penumbra.AddMod(plan.FolderName);
-            if (ec != PenumbraApiEc.Success && ec != PenumbraApiEc.NothingChanged)
+            var rootFull = Path.GetFullPath(root);
+            foreach (var plan in plans)
             {
-                try { Directory.Delete(target, true); } catch { /* best effort */ }
-                return new(409, new { error = $"Penumbra returned {ec} while adding '{plan.FolderName}'." });
+                var staging = _syncStore.WriteSyntheticMod(plan, source);
+                var target = Path.GetFullPath(Path.Combine(rootFull, plan.FolderName));
+                // Folders are collision-safe (UniqueFolderName) and must stay under the root.
+                if (!target.StartsWith(rootFull, StringComparison.OrdinalIgnoreCase) || Directory.Exists(target))
+                    return new(409, new { error = $"Mod folder '{plan.FolderName}' already exists." });
+                CopyDir(staging, target);
+                var ec = _penumbra.AddMod(plan.FolderName);
+                if (ec != PenumbraApiEc.Success && ec != PenumbraApiEc.NothingChanged)
+                {
+                    try { Directory.Delete(target, true); } catch { /* best effort */ }
+                    return new(409, new { error = $"Penumbra returned {ec} while adding '{plan.FolderName}'." });
+                }
+                _syncStore.RegisterMod(plan.FolderName, plan.Name, plan.Author, plan.Version, plan.BlobHashes);
+                built.Add(new { folder = plan.FolderName, files = plan.Files.Count });
             }
-            _syncStore.RegisterMod(plan.FolderName, plan.Name, plan.Author, plan.Version, plan.BlobHashes);
-            built.Add(new { folder = plan.FolderName, files = plan.Files.Count });
             return new(200, new { ok = true, mods = built });
         }
         catch (Exception e)

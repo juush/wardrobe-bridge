@@ -610,6 +610,19 @@ public class SyncStoreRecordTests
             // A second assembly collides with the existing name -> numbered variant.
             var plan2 = n.Assemble(manifest, new[] { "Test Mod", "Test Mod (sync)" });
             Assert.Equal("Test Mod (sync) 2", plan2!.FolderName);
+            // Names that are not valid folder parts fall back to a safe generic label.
+            var weird = n.Assemble(manifest, Array.Empty<string>(), "a/b:c")!;
+            Assert.Equal("Wardrobe sync mod (sync)", weird.FolderName);
+            // Every manifest mod gets its own plan with distinct folders.
+            var two = SampleManifest(h1, h2);
+            two.Mods.Add(new TransferManifest.ModEntry
+            {
+                Name = "Test Mod", Author = "Someone", Version = "1.0",
+                Files = { new TransferManifest.FileEntry { Hash = h1, Size = 3, GamePath = "chara/equipment/e0001/model/z.mdl" } },
+            });
+            var plans = n.AssembleAll(two, new[] { "Test Mod (sync)" })!;
+            Assert.Equal(2, plans.Count);
+            Assert.NotEqual(plans[0].FolderName, plans[1].FolderName);
             // Both plans reference the same blobs -> nothing reclaimable once registered.
             n.RegisterMod(plan.FolderName, "Test Mod", "", "", plan.BlobHashes);
             Assert.Empty(n.GcPlan().Reclaimable);
