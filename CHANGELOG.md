@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Tablet
+- **Overture now has Radio and Twitch tabs** — a segmented control at the top of the Overture window switches the card between the radio player and the Twitch test strip; no other behaviour changed.
 - **Outfits captured in game now keep their Customize+ bone data** — before, the capture quietly dropped the bone edits and a saved outfit's Customize+ & Heels tab always read "saved without data"; capturing an outfit again now stores the profile, and nothing else changed for users.
 
 ### Whisper

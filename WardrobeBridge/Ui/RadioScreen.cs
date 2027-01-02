@@ -62,6 +62,21 @@ internal sealed class RadioScreen
             ? playT
             : _playFillT + (playT - _playFillT) * MathF.Min(1f, ImGui.GetIO().DeltaTime / 0.18f);
 
+        // ---- Source tabs: [ Radio | Twitch ] -----------------------------------------------
+        // Segmented control at the top of the card; the selection snaps instantly (reduced
+        // motion — no slide or fade). Radio keeps the player card below; Twitch shows its
+        // test strip instead.
+        y = DrawSourceTabs(dl, x, w, y, scale) + gap;
+        if (_tab != 0)
+        {
+            // ---- Twitch (test) strip --------------------------------------------------------
+            // Paste a Twitch link, resolve it through the pinned yt-dlp, see the facts.
+            y = _twitch.Draw(new Vector2(x, y), w, y, scale);
+            y += gap * 0.5f;
+            ImGui.SetCursorScreenPos(new Vector2(contentPos.X, MathF.Max(y, contentPos.Y + contentSize.Y)));
+            return;
+        }
+
         // ---- Optional media setup panel (first Radio open; never gates the player) ---------
         // Additive: rows for the platform's missing components sit above the player; the stream
         // below stays fully usable whether the panel is open, dismissed, or done.
@@ -134,17 +149,61 @@ internal sealed class RadioScreen
             y += ImGui.GetTextLineHeight();
         }
 
-        // ---- Twitch (test) strip ------------------------------------------------------------
-        // A small harness under the radio card: paste a Twitch link, resolve it through the
-        // pinned yt-dlp, see the facts. The Play button is wired but deferred until the decoder
-        // lands (TwitchTestRow.PlaybackHost) — with no host it reads "Play (not wired yet)".
-        y += gap;
-        y = _twitch.Draw(new Vector2(x, y), w, y, scale);
-        y += gap * 0.5f;
-
-        // Register the content height so the app's scroll child can hold it (mirrors the other apps'
-        // GetCursorPosY bookkeeping; harmless when the content fits).
+        // ---- Twitch (test) strip (moved into the Twitch tab above) --------------------------
         ImGui.SetCursorScreenPos(new Vector2(contentPos.X, MathF.Max(y, contentPos.Y + contentSize.Y)));
+    }
+
+    private int _tab;
+
+    /// <summary>Draws the [ Radio | Twitch ] segmented control and hit-tests a click to switch
+    /// tabs. Pure geometry from SegmentedControl; draw uses the shared TabletChrome tokens.
+    /// Returns the Y just below the control.</summary>
+    private float DrawSourceTabs(ImDrawListPtr dl, float x, float w, float y, float scale)
+    {
+        const int tabs = 2;
+        var h = 26f * U(scale);
+        var layout = new SegmentedControl.Layout(new Vector2(x, y), new Vector2(x + w, y + h), tabs);
+        var radius = layout.Radius;
+        var outline = TabletChrome.OutlineFor();
+
+        // Container: themed track fill + the shared hairline/stroke outline.
+        dl.AddRectFilled(layout.Min, layout.Max, Col(TrackColor()), radius);
+        dl.AddRect(layout.Min, layout.Max, Col(outline.Hairline), radius, ImDrawFlags.RoundCornersAll, 3f * scale);
+        dl.AddRect(layout.Min, layout.Max, Col(outline.Stroke), radius, ImDrawFlags.RoundCornersAll, 1.5f * scale);
+
+        // Highlight on the selected segment (accent tint over the track).
+        var (hlMin, hlMax) = layout.Highlight(_tab);
+        dl.AddRectFilled(hlMin, hlMax, Col(TabletChrome.WithAlpha(AccentColor(), 0.35f)), h * 0.4f);
+
+        // Dividers between segments (inset quarter-height).
+        for (var j = 0; j < tabs - 1; j++)
+        {
+            var (dvMin, dvMax) = layout.Divider(j);
+            dl.AddRectFilled(dvMin, dvMax, Col(TabletChrome.Muted), 0f);
+        }
+
+        // Labels centred in each segment.
+        var labels = new[] { "Radio", "Twitch" };
+        var th = ImGui.GetTextLineHeight();
+        for (var i = 0; i < tabs; i++)
+        {
+            var (segMin, segMax) = layout.Segment(i);
+            var lw = ImGui.CalcTextSize(labels[i]).X;
+            dl.AddText(new Vector2(segMin.X + (segMax.X - segMin.X - lw) * 0.5f, y + (h - th) * 0.5f),
+                Col(i == _tab ? TextColor() : MutedColor()), labels[i]);
+        }
+
+        // Hit-test: click anywhere in the control switches tabs (snap, no animation). The click
+        // point is clamped into the rect so a slightly-dragged release still lands on a segment.
+        ImGui.SetCursorScreenPos(layout.Min);
+        if (ImGui.InvisibleButton("##overture-tabs", new Vector2(w, h)))
+        {
+            var m = ImGui.GetIO().MousePos;
+            var p = new Vector2(Math.Clamp(m.X, layout.Min.X, layout.Max.X), Math.Clamp(m.Y, layout.Min.Y, layout.Max.Y));
+            var hit = layout.Hit(p);
+            if (hit >= 0 && hit != _tab) _tab = hit;
+        }
+        return y + h;
     }
 
     private float _playFillT;

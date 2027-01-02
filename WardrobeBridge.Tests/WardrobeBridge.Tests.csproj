@@ -99,6 +99,8 @@
     <Compile Include="../WardrobeBridge/Security/TabletFontPolicy.cs" Link="TabletFontPolicy.cs" />
     <!-- Messages pilot header provider: pure action-list decisions (in-app back, pop-out glyph). Pure. -->
     <Compile Include="../WardrobeBridge/Ui/MessagesHeaderProvider.cs" Link="MessagesHeaderProvider.cs" />
+    <!-- Messages app settings cog + dropdown: row model, geometry, slide, dismissal rules. Pure. -->
+    <Compile Include="../WardrobeBridge/Security/MessagesSettingsMenu.cs" Link="MessagesSettingsMenu.cs" />
     <!-- Messages list close-button geometry: row/close hit zones, row-click yields to the ✕. Pure. -->
     <Compile Include="../WardrobeBridge/Ui/ConversationRowHit.cs" Link="ConversationRowHit.cs" />
     <!-- Clock time formatting: single 12/24-hour rule shared by the bar, mini device and apps. Pure. -->
@@ -179,6 +181,7 @@
     <Compile Include="../WardrobeBridge/Security/TabletClosePill.cs" Link="TabletClosePill.cs" />
     <Compile Include="../WardrobeBridge/Security/StatusBarCapsule.cs" Link="StatusBarCapsule.cs" />
     <Compile Include="../WardrobeBridge/Security/TileSpring.cs" Link="TileSpring.cs" />
+    <Compile Include="../WardrobeBridge/Security/SegmentedControl.cs" Link="SegmentedControl.cs" />
     <!-- Optical centring of a symbol glyph inside a pill (ink box vs the pill centre). Pure. -->
     <Compile Include="../WardrobeBridge/Security/PillInk.cs" Link="PillInk.cs" />
     <!-- Messages "send a mod" picker pure logic: search filter, order, subtitle. Pure. -->
