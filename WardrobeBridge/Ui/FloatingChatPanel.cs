@@ -147,6 +147,10 @@ internal sealed class FloatingChatPanel : IUiPanel
                     ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse;
         ImGui.SetNextWindowSize(size, ImGuiCond.Always);
         ImGui.SetNextWindowPos(pos, ImGuiCond.Always);
+        // Publish the card's occupied rect for the tablet's drag occlusion test
+        // (Ui/TabletPanel.cs HandleDrag): a press on the card — including mid-drag, when the
+        // pointer has drifted past the card's edge — belongs to the card, never to the tablet.
+        FloatingWindowRects.Add(pos, pos + size);
         var (baseColors, baseVars) = TabletChrome.StyleDepth();
         // One window name per peer: ImGui keys its window state (id, focus, child windows)
         // by this name, so it must be unique per card. "##" keeps the title hidden anyway

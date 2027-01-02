@@ -159,6 +159,10 @@ internal sealed class WhatsNewScreen : IUiPanel
         ImGui.SetNextWindowSize(size, ImGuiCond.Always);
         var center = ImGui.GetMainViewport().GetCenter();
         ImGui.SetNextWindowPos(center, ImGuiCond.Always, new Vector2(0.5f, 0.5f));
+        // The What's New card covers whatever tablet part is under it: publish its rect so the
+        // tablet's bezel drag cannot start from a press on the card. The card is centred and
+        // sized before Begin, so the rect is computable here (pos - half size .. + half size).
+        FloatingWindowRects.Add(center - size * 0.5f, center + size * 0.5f);
 
         var (baseColors, baseVars) = TabletChrome.StyleDepth();
         var stylePushed = false;

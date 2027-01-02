@@ -41,6 +41,9 @@ internal sealed class ProfileCard
             var cardH = screenSize.Y * 0.86f;
             var cardMin = new Vector2(screenPos.X + (screenSize.X - cardW) * 0.5f, screenPos.Y + (screenSize.Y - cardH) * 0.5f);
             var cardMax = cardMin + new Vector2(cardW, cardH);
+            // The card covers the tablet under it: publish its rect so the tablet's bezel drag
+            // cannot start from a press on the card.
+            FloatingWindowRects.Add(cardMin, cardMax);
 
             // Click outside the card (on the dimmed area) closes it, like the app's backdrop.
             // Checked before the card window is begun so clicks inside it never reach this.

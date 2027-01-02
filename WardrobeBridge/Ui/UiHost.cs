@@ -32,6 +32,11 @@ public sealed class UiHost
         // bleed into the rest of the UI. Costs two counter reads per frame.
         var (baseColors, baseVars) = TabletChrome.StyleDepth();
         var baseFonts = TabletChrome.FontStackDepth();
+        // Floating windows (chat popout, What's New, profile card, image preview) publish their
+        // rects into this registry every frame; the tablet's drag hit-test consults it so a press
+        // on a window covering the tablet never starts the tablet drag. Cleared before the panels
+        // draw so stale rects can never accumulate.
+        FloatingWindowRects.BeginFrame();
         try
         {
             foreach (var panel in _panels)

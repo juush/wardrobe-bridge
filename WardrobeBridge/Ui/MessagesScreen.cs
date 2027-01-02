@@ -1943,6 +1943,9 @@ internal sealed class MessagesScreen
         var areaMax = areaPos + areaSize;
         ImGui.SetNextWindowPos(areaPos);
         ImGui.SetNextWindowSize(areaSize);
+        // The preview covers the whole work area (tablet included): publish it so the tablet's
+        // bezel drag cannot start from a press on the preview.
+        FloatingWindowRects.Add(areaPos, areaMax);
         var win = ImGui.Begin("##wardrobe-image-preview",
             ImGuiWindowFlags.NoDecoration | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoSavedSettings |
             ImGuiWindowFlags.NoBringToFrontOnFocus | ImGuiWindowFlags.NoNav | ImGuiWindowFlags.NoBackground);

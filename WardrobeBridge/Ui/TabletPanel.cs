@@ -1034,7 +1034,8 @@ public sealed class TabletPanel : IUiPanel
             var hovered = mouse.X >= p.X && mouse.X <= p.X + w && mouse.Y >= p.Y && mouse.Y <= p.Y + h;
             var threshold = MiniDevice.DragThreshold * scale;
             if (ImGui.IsMouseClicked(ImGuiMouseButton.Left) && hovered && !NotificationsProvider.Instance.ClickSwallowHeld
-                && !NotificationsProvider.Instance.MouseOnPanel(mouse) && !OnStatusHeaderAction(mouse))
+                && !NotificationsProvider.Instance.MouseOnPanel(mouse) && !OnStatusHeaderAction(mouse)
+                && !Security.DragOcclusion.Blocked(mouse, FloatingWindowRects.Current))
             {
                 _miniPressActive = true;
                 _miniDragging = false;
@@ -1224,9 +1225,14 @@ public sealed class TabletPanel : IUiPanel
     {
         var io = ImGui.GetIO();
         // A click on the open notifications panel belongs to the panel (swallowed, see
-        // Security/NotifyPanelHit.cs): the bezel drag must not start from it either.
+        // Security/NotifyPanelHit.cs): the bezel drag must not start from it either. A click
+        // inside a floating window that sits ON TOP of the tablet (chat popout, What's New,
+        // profile card, image preview) belongs to that window too — that part of the tablet
+        // is behind the window and must never start the bezel drag (Security/DragOcclusion.cs,
+        // rects published each frame by the windows themselves into Ui/FloatingWindowRects).
         if (ImGui.IsMouseClicked(ImGuiMouseButton.Left) && !ImGui.IsAnyItemHovered()
-            && !NotificationsProvider.Instance.ClickSwallowHeld && !NotificationsProvider.Instance.MouseOnPanel(io.MousePos))
+            && !NotificationsProvider.Instance.ClickSwallowHeld && !NotificationsProvider.Instance.MouseOnPanel(io.MousePos)
+            && !Security.DragOcclusion.Blocked(io.MousePos, FloatingWindowRects.Current))
         {
             var mouse = io.MousePos;
             foreach (var (min, max) in _dragRects)
